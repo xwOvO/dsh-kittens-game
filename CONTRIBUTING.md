@@ -75,4 +75,4 @@ if (choice) {
 1. 项目按文件名放行 Git 路径。新增源码时同步更新 `.gitignore` 和 `scripts/audit.mjs` 中的项目清单。只有运行插件所需文件才列入 `package.json` 的 `files` 和审计脚本的安装包清单。
 2. 先运行 `npm run test:unit`（无需游戏源码）；有本地原版源码时再运行 `npm run check` 和 `npm run test:adapter`，涉及 DSH 注册、打包或安装的改动再运行 `npm run test:dsh`。缺少源码时请留意跳过的测试数量。GitHub Actions 会按上面的四个任务自动重复这些检查。
 3. 运行 `npm pack` 检查插件安装包。构建与打包无需下载原版游戏。不要将 `dist/`、压缩包、任何原版文件、截图、存档、指纹绑定或 DSH 配置加入 Git。
-4. 用 `git diff --cached --check` 和 `git diff --cached` 检查实际提交内容。遵循 [README 的许可说明](./README.md#许可)，只提交有权按项目许可分享的内容。
+4. 用 `git diff --cached --check` 和 `git diff --cached` 检查实际提交内容。遵循 [README 的许可说明](./README.zh.md#许可)，只提交有权按项目许可分享的内容。

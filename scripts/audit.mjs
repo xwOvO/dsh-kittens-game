@@ -8,7 +8,7 @@ import { npmPack } from './platform.mjs'
 // cannot quietly add a checkout, test save, host credential or screenshot.
 const bundle = 'dist/client.js'
 const release = [
-  'LICENSE', 'README.md', 'package.json', bundle, 'index.js', 'icon.svg', 'cordis.patch.yml',
+  'LICENSE', 'README.md', 'README.zh.md', 'package.json', bundle, 'index.js', 'icon.svg', 'cordis.patch.yml',
   'locale/en.json', 'locale/zh.json', 'scripts/source.mjs',
   'host/service.js', 'host/storage.js', 'host/worker.js', 'host/updates.js',
   'engine/source.js', 'engine/runtime.js', 'engine/definitions.js', 'engine/adapter.js', 'engine/catalog.js',

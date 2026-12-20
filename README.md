@@ -1,42 +1,44 @@
 # dsh-kittens-game
 
-在 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) 的对话页里玩 [Kittens Game](https://github.com/nuclear-unicorn/kittensgame)。
+English | [中文](README.zh.md)
 
-这是一个非官方 DSH 插件。它在「对话」「轨迹」旁加一个 **kittens** 标签，用原生 React 重画本机 Kittens Game 的界面，沿用原版的资源、建造、日历和存档逻辑。同一宿主里的所有对话、工作区和窗口共享一局游戏。
+Play [Kittens Game](https://github.com/nuclear-unicorn/kittensgame) on the conversation page of [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness).
 
-> **游戏本体不随插件提供。** 本仓库和安装包不含 Kittens Game，也不会自动下载。请自行准备一份有权使用的原版 Web 源码，并先读 [许可说明](#许可)。
+This is an unofficial DSH plugin. It adds a **kittens** tab beside Conversation and Trajectory and renders a local Kittens Game interface in native React. It uses the original game's resources, buildings, calendar, and save logic. All conversations, workspaces, and windows in the same host share one game.
 
-## 能做什么
+> **The game is not included with the plugin.** This repository and package do not contain Kittens Game, nor will they download it. Prepare your own copy of the original Web source that you have the right to use, and read the [License](#license) first.
 
-- **一个对话旁的游戏标签**　与「对话」「轨迹」同一排。单按 <kbd>&#96;</kbd> 切回当前对话，聊天草稿会保留。
-- **原版三栏布局**　左侧资源和快捷合成，中间操作，右侧日历、日志和队列。支持 960 × 608 窗口、中英文、DSH 主题和原版浅色。
-- **本地存档**　可导入原版导出的存档。导入、重置和更新引擎前都会保留备份。
-- **切走也继续**　宿主仍在运行时，切回对话或最小化，生产和自动保存照常进行。电脑休眠或宿主退出期间会停下，恢复时沿用[原版离线进度规则](https://github.com/nuclear-unicorn/kittensgame/blob/d67497d5bf9306720825f9f255a687abbbdee59b/js/time.js#L233-L312)。新局默认关闭离线进度，需要时在「选项 → 更多选项」中启用并保存。
-- **可选的 Agent 提议**　其他受信任的宿主插件可以读取状态、建议操作；只有你确认后才会执行一次，默认没有后台自动操作。
+## What it does
 
-## 开始之前
+- **A game tab beside the conversation** — in the same row as Conversation and Trajectory. Press <kbd>&#96;</kbd> alone to switch back to the current conversation; chat drafts are kept.
+- **Original three-column layout** — resources and quick crafting on the left, actions in the middle, calendar, log, and queue on the right. Supports 960 × 608 windows, Chinese and English, the DSH theme, and the original light theme.
+- **Local saves** — import saves exported from the original game. A backup is kept before an import, reset, or engine update.
+- **Keeps running when you switch away** — while the host is running, production and autosave continue when you switch back to the conversation or minimize the window. They pause while the computer sleeps or the host exits, and resume using the [original offline progress rules](https://github.com/nuclear-unicorn/kittensgame/blob/d67497d5bf9306720825f9f255a687abbbdee59b/js/time.js#L233-L312). New games start with offline progress disabled; enable and save it in Options → More options when needed.
+- **Optional Agent proposals** — other trusted host plugins can read state and propose actions; an action runs once only after you confirm. No background operations happen by default.
 
-- **Kittens Game Web 源码**，放在单独目录。插件会执行所选目录中的代码，请只使用可信来源。
+## Before you start
 
-## 安装
+- **Kittens Game Web source**, in a separate directory. The plugin runs code from the selected directory, so use only a trusted source.
 
-任选一种方式：
+## Installation
 
-- **用 DSH 的添加插件功能**　打开「插件」→「添加插件」→「安装第三方插件」，填入本仓库的 GitHub 地址或本机插件目录的绝对路径，按提示安装并启用。
-- **用创造模式安装**　新建一个创造模式会话，把本仓库地址或本机插件目录发给 Agent，让它安装。例如发送：`请安装这个 DSH 插件：<仓库地址或本地路径>`。
+Choose one method:
 
-## 存档与数据
+- **Use DSH's add-plugin UI** — open Plugins → Add plugin → Install a third-party plugin, enter this repository's GitHub URL or the absolute path of a local plugin directory, and install and enable it when prompted.
+- **Install in a Creator mode conversation** — start a new Creator mode conversation, send this repository URL or local plugin directory to the agent, and ask it to install. For example: `Please install this DSH plugin: <repository URL or local path>`.
 
-原版网页和插件各自保存进度。想继续原版的进度，在原版导出存档，再到插件的「选项」中导入文本或文件，勾选「备份并替换插件当前存档」后确认。导出时也可复制文本或下载文件。
+## Saves and data
 
-## 参与开发
+The original web page and the plugin keep progress separately. To continue from your original game, export its save, then import the text or file from the plugin's Options, check "Replace the plugin save after making a backup", and confirm. When exporting, you can also copy the text or download a file.
 
-架构、Agent 提议接口、测试矩阵和提交规范见 [CONTRIBUTING.md](./CONTRIBUTING.md)。
+## Contributing
 
-## 许可
+Architecture, the Agent proposal interface, the test matrix, and contribution rules are in [CONTRIBUTING.md](./CONTRIBUTING.md) (in Chinese).
 
-本插件为非官方项目，与 Kittens Game、DeepSeek Harness 的开发者及权利人无隶属、授权或背书关系。[MIT 许可](./LICENSE) 仅适用于插件自有代码、文档和图标。再分发时须保留版权声明和许可文本。游戏及其他第三方作品、商标的权利归相应权利人所有。
+## License
 
-Kittens Game 由 bloodrizer 和[贡献者](https://github.com/nuclear-unicorn/kittensgame/graphs/contributors)开发（[官网](https://kittensgame.com/)）（[原仓库 Kittens Game](https://github.com/nuclear-unicorn/kittensgame)）。[WET PAWS LICENSE](https://github.com/nuclear-unicorn/kittensgame/blob/d67497d5bf9306720825f9f255a687abbbdee59b/license.txt)，允许为个人或教育目的修改代码，禁止使用游戏代码牟利或创作衍生作品，托管翻译版须保留全部链接。请以所用版本的 `license.txt` 为准。
+This is an unofficial project. It is not affiliated with, authorized by, or endorsed by the developers or rights holders of Kittens Game or DeepSeek Harness. The [MIT License](./LICENSE) covers only the plugin's own code, documentation, and icon. Keep the copyright notice and license text when redistributing. All rights in the game and other third-party works and trademarks belong to their respective owners.
 
-仓库和安装包仅提供适配层和 React 界面，游戏需由用户自行从可信来源取得，插件在本机读取并执行指定目录中的脚本。请勿将原版源码、语言包、素材、存档或截图加入提交、附件或发布包，也勿将本地预览用作公共游戏站点。公开分发插件前，建议向原作权利人确认界面复现和运行时集成的授权范围。
+Kittens Game was created by bloodrizer and its [contributors](https://github.com/nuclear-unicorn/kittensgame/graphs/contributors); see its [website](https://kittensgame.com/) and the [original Kittens Game repository](https://github.com/nuclear-unicorn/kittensgame). The [WET PAWS LICENSE](https://github.com/nuclear-unicorn/kittensgame/blob/d67497d5bf9306720825f9f255a687abbbdee59b/license.txt) permits code modification for personal or educational purposes and prohibits making money from or creating derivative works of the game code; hosted translations must keep all its links. The `license.txt` of the version you use is authoritative.
+
+This repository and package only provide the adapter layer and React interface. The user must obtain the game from a trusted source; the plugin reads and runs scripts from the directory you select on your machine. Do not include original source code, language files, assets, saves, or screenshots in commits, attachments, or packages, and do not use the local preview as a public game site. Before distributing the plugin publicly, we recommend confirming with the original rights holders the authorization for reproducing the interface and integrating the runtime.

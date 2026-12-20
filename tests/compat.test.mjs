@@ -39,6 +39,17 @@ test('the manifest declares a loadable DSH bundle and client entry', () => {
   assert.equal(workflow.includes('node-version: 22'), false)
 })
 
+test('README language variants link to each other and keep the same sections', () => {
+  const en = readFileSync(new URL('../README.md', import.meta.url), 'utf8')
+  const zh = readFileSync(new URL('../README.zh.md', import.meta.url), 'utf8')
+  assert.match(en, /^English \| \[中文\]\(README\.zh\.md\)$/m)
+  assert.match(zh, /^\[English\]\(README\.md\) \| 中文$/m)
+  const headings = text => [...text.matchAll(/^## (.+)$/gm)].map(match => match[1])
+  assert.equal(headings(en).length, 6)
+  assert.equal(headings(zh).length, headings(en).length)
+  assert.equal(pkg.files.includes('README.zh.md'), true, 'ship the Chinese README in the package')
+})
+
 test('DSH host entry registers a restricted service and its disposer unloads it', async () => {
   let agent, route, cleanup
   assert.deepEqual(inject, ['connection'])

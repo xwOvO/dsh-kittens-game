@@ -8,6 +8,7 @@
 !/.gitignore
 !/LICENSE
 !/README.md
+!/README.zh.md
 !/CONTRIBUTING.md
 !/package.json
 !/package-lock.json
