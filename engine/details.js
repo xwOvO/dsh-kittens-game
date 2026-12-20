@@ -33,24 +33,88 @@ export function craftDetail({g,t}, recipe, count, id) {
     note:plain(t('workshop.craft.effectiveness',[g.getDisplayValueExt(gain*100)]))}
 }
 
-export function toolbarDetail({g,t,language}, id, toolbar) {
+// The calendar's date and cycle marker each have their own tooltip upstream.
+// They are plain hover details rather than button models, so reproduce the
+// upstream visibility and text rules directly from the calendar state.
+export function calendarDetail(runtime, id) {
+  const { g, t } = runtime
+  const cal = g.calendar
+  if (id === 'calendar:date') {
+    const lines = []
+    if (cal.year > 100000) lines.push({label:plain(t('calendar.year.tooltip')), value:cal.year.toLocaleString()})
+    if (g.science.get('paradoxalKnowledge').researched) {
+      const trueYear = Math.trunc(cal.trueYear())
+      lines.push({label:plain(t('calendar.trueYear')),
+        value:trueYear > 100000 ? trueYear.toLocaleString() : String(trueYear)})
+    }
+    return lines.length ? {id, title:'', lines} : undefined
+  }
+  if (id === 'calendar:cycle') {
+    const cycle = cal.cycles[cal.cycle]
+    if (!cycle || !g.science.get('astronomy').researched) return
+    const lines = []
+    const percent = value => (value > 1 ? '+' : '') + ((value - 1) * 100).toFixed(0) + '%'
+    const effects = (heading, list) => {
+      lines.push({label:plain(heading), value:''})
+      for (const [effect, value] of Object.entries(list)) {
+        lines.push({label:plain(g.getEffectMeta(effect).title) + ':', value:percent(value)})
+      }
+    }
+    if (g.prestige.getPerk('numerology').researched) effects(t('cycle.effects.title') + ':', cycle.effects)
+    if (g.prestige.getPerk('numeromancy').researched && cal.festivalDays) {
+      effects(t('cycle.effects.festival.title'), cycle.festivalEffects)
+    }
+    return {id, title:plain(cycle.title) + ' (' + t('calendar.year') + ' ' + cal.cycleYear + ')', lines}
+  }
+}
+
+export function pollutionNotice({g,t}) {
+  // The original's unread state changes with the warning, not with the ppm.
+  const bld = g.bld
+  const pollution = bld.cathPollution
+  const eqPol = bld.getEquilibriumPollution()
+  const eqLvl = bld.getPollutionLevel(eqPol)
+  const level = bld.getPollutionLevel()
+  const shown = bld.getPollutionLevel(pollution * 2)
+  const warnings = []
+  if (level >= 4) {
+    warnings.push(t('pollution.level1'), t('pollution.level2'),
+      t('pollution.level3', [g.villageTab.getVillageTitle()]), t('pollution.level4'))
+  } else if (shown === 3 || level === 3) {
+    warnings.push(t('pollution.level1'), t('pollution.level2'),
+      t('pollution.level3', [g.villageTab.getVillageTitle()]))
+  } else if (shown === 2) warnings.push(t('pollution.level1'), t('pollution.level2'))
+  else if (shown === 1) warnings.push(t('pollution.level1'))
+  else warnings.push(t('pollution.level0'))
+  const warnLevel = bld.getPollutionLevel(pollution * 4)
+  if (warnLevel >= 1 && warnLevel <= 4 && warnLevel > shown && warnLevel <= eqLvl) {
+    warnings.push(t('pollution.level' + warnLevel + '.warning'))
+  }
+  if (pollution * 1.5 < eqPol || eqLvl > level) warnings.push(t('pollution.increasing'))
+  else if (pollution >= 0 && bld.cathPollutionPerTick <= 0 && eqLvl < level) warnings.push(t('pollution.cleaning'))
+  else if (eqLvl === level && eqPol > 0) warnings.push(t('pollution.equilibrium'))
+  else warnings.push(t('pollution.pristine'))
+  return warnings.map(plain).join('\n')
+}
+
+export function toolbarDetail({g,t}, id, toolbar) {
   const v = g.village
   const pool = g.resPool
   const lines = []
   const line = (label,value,depth = 0) => lines.push({label:plain(label).replace(/[:：]$/,''),value:plain(value),depth})
-  const percent = value => g.getDisplayValueExt(value,true) + '%'
-  if (id === 'toolbar:energy') {
-    const watts = value => g.getDisplayValueExt(value,true) + t('unit.watt')
-    line(t('navbar.energy.prod.short'), watts(pool.energyProd))
-    line(t('navbar.energy.cons.short'), watts(-pool.energyCons))
-    line(language === 'en' ? 'Winter' : '冬季结余', watts(pool.energyWinterProd - pool.energyCons))
-    if (pool.energyCons > pool.energyProd) line(t('navbar.energy.penalty'), percent((pool.getEnergyDelta()-1)*100))
-    return {id, title:language === 'en' ? 'Energy' : '能量', summary:toolbar.energy, lines}
+  if (id === 'toolbar:energy' && toolbar.energy) {
+    line(t('navbar.energy.prod.short'), g.getDisplayValueExt(pool.energyProd,true,false) + t('unit.watt'))
+    line(t('navbar.energy.cons.short'), '-' + g.getDisplayValueExt(pool.energyCons) + t('unit.watt'))
+    if (pool.energyCons > pool.energyProd) {
+      line(t('navbar.energy.penalty'), '-' + Math.floor((1-pool.getEnergyDelta())*100) + '%')
+    }
+    return {id, title:'', lines}
   }
   if (id === 'toolbar:pollution' && toolbar.pollution) {
-    return {id, title:toolbar.pollution.label, lines, note:plain(g.bld.getDetailedPollutionInfo())}
+    const ppm = toolbar.pollution.value || t('pollution.unspecified')
+    return {id, title:'', lines, note:toolbar.pollutionNotice + '\nCO₂: ' + ppm}
   }
-  if (id === 'toolbar:happiness') {
+  if (id === 'toolbar:happiness' && toolbar.happiness) {
     const part = (label, amount, sign = '', depth = 0) =>
       line(t('village.happiness.' + label), sign + g.getDisplayValueExt(amount,false,false,0) + '%',depth)
     part('base',100 + g.getEffect('challengeHappiness'))
@@ -69,6 +133,6 @@ export function toolbarDetail({g,t,language}, id, toolbar) {
     part('penalty.mitigated',-reduction,'',1)
     part('environment',v.getEnvironmentEffect())
     if (v.getOverpopulation() > 0) part('overpopulation',2 * v.getOverpopulation(),'-')
-    return {id, title:t('village.census.lbl.happiness'), summary:toolbar.happiness, lines}
+    return {id, title:'', lines}
   }
 }

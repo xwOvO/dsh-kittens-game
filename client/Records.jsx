@@ -39,14 +39,14 @@ function Kitten({ row, act, labels }) {
   </div>
 }
 
-export function Census({ section, act, labels, changeView }) {
+export function Census({ section, act, labels, changeView, bindCensus }) {
   const { census, rows, note } = section
   const pages = Math.max(1, Math.ceil(census.total / 10))
   const navigate = (page, label) => <button disabled={page < 0 || page >= pages || page === census.page}
     onClick={() => changeView({ census:page })}>{label}</button>
   return <>
     <Government census={census} note={note} act={act}/>
-    <div className="kg-census">
+    <div className="kg-census" ref={bindCensus}>
       {Object.entries(census.filters).map(([key,choices]) =>
         <select key={key} data-filter={key} aria-label={choices[0].label} value={census.selected[key]}
           onChange={e => changeView({ [key]:e.target.value, census:0 })}>

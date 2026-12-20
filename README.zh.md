@@ -4,14 +4,14 @@
 
 在 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) 的对话页里玩 [Kittens Game](https://github.com/nuclear-unicorn/kittensgame)。
 
-这是一个非官方 DSH 插件。它在「对话」「轨迹」旁加一个 **kittens** 标签，用原生 React 重画本机 Kittens Game 的界面，沿用原版的资源、建造、日历和存档逻辑。同一宿主里的所有对话、工作区和窗口共享一局游戏。
+这是一个非官方 DSH 插件。它在「对话」「轨迹」旁加一个 **kittens** 标签，用原生 React 重画本机 Kittens Game 的界面，沿用原版的资源、建造、日历和存档逻辑。
 
 > **安装后直接打开 kittens 标签即可。** 本仓库和安装包不含 Kittens Game。请先读 [许可说明](#许可)。
 
 ## 能做什么
 
 - **一个对话旁的游戏标签**　与「对话」「轨迹」同一排。单按 <kbd>&#96;</kbd> 切回当前对话，聊天草稿会保留。
-- **原版三栏布局**　左侧资源和快捷合成，中间操作，右侧日历、日志和队列。支持 960 × 608 窗口、中英文、DSH 主题和原版浅色。
+- **原版三栏布局**　左侧资源和快捷合成，中间操作，右侧日历、日志和队列。支持小窗口、中英文、DSH 主题和原版浅色。
 - **本地存档**　可导入原版导出的存档。导入、重置和更新引擎前都会保留备份。
 - **切走也继续**　宿主仍在运行时，切回对话或最小化，生产和自动保存照常进行。电脑休眠或宿主退出期间会停下，恢复时沿用[原版离线进度规则](https://github.com/nuclear-unicorn/kittensgame/blob/d67497d5bf9306720825f9f255a687abbbdee59b/js/time.js#L233-L312)。新局默认关闭离线进度，需要时在「选项 → 更多选项」中启用并保存。
 - **可选的 Agent 提议**　其他受信任的宿主插件可以读取状态、建议操作；只有你确认后才会执行一次，默认没有后台自动操作。
@@ -37,7 +37,7 @@
 
 ## 许可
 
-本插件为非官方项目，与 Kittens Game、DeepSeek Harness 的开发者及权利人无隶属、授权或背书关系。[MIT 许可](./LICENSE) 仅适用于插件自有代码、文档和图标。再分发时须保留版权声明和许可文本。游戏及其他第三方作品、商标的权利归相应权利人所有。
+[MIT 许可](./LICENSE) 仅适用于插件自有代码、文档和图标。再分发时须保留版权声明和许可文本。游戏及其他第三方作品、商标的权利归相应权利人所有。
 
 Kittens Game 由 bloodrizer 和[贡献者](https://github.com/nuclear-unicorn/kittensgame/graphs/contributors)开发（[官网](https://kittensgame.com/)）（[原仓库 Kittens Game](https://github.com/nuclear-unicorn/kittensgame)）。[WET PAWS LICENSE](https://github.com/nuclear-unicorn/kittensgame/blob/d67497d5bf9306720825f9f255a687abbbdee59b/license.txt)，允许为个人或教育目的修改代码，禁止使用游戏代码牟利或创作衍生作品，托管翻译版须保留全部链接。请以所用版本的 `license.txt` 为准。
 

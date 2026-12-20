@@ -129,9 +129,17 @@ export function createAdapter(ctx, g, config) {
     kittenName: kitten => plain(styledName(kitten)),
     tabs() {
       for (const tab of [g.villageTab, g.workshopTab, g.diplomacyTab]) tab.updateTab()
+      // Upstream marks the tab affected by the leader's trait with
+      // traitLeaderBonus plus the trait name. Keep that mapping in the tab
+      // state so the client can show the same relationship.
+      const leaderTrait = g.village.leader?.trait?.name
+      const leaderTab = { engineer:'Workshop', metallurgist:'Workshop', chemist:'Workshop',
+        merchant:'Trade', manager:'Village', scientist:'Science', wise:'Religion' }[leaderTrait]
       return g.tabs.flatMap((tab, slot) => tab.visible ? [{
         id: tab.tabId, slot, label: plain(tab.tabName),
-        warning: /genericWarning/.test(tab.tabName) ? plain(ctx.$I('common.warning')) : ''
+        warning: /genericWarning/.test(tab.tabName) ? plain(ctx.$I('common.warning')) : '',
+        ...(leaderTab === tab.tabId ? { leaderTrait,
+          leaderTip: plain(g.village.leader.trait.title + ' · ' + ctx.$I('village.bonus.desc.' + leaderTrait)) } : {})
       }] : [])
     },
     control(kind, opts) { return { controller: new controllers[kind](g), opts } },
@@ -276,6 +284,42 @@ export function describeQueue(runtime, entry, item, view) {
     ...extended(runtime, info.controller, info.model, view) }
 }
 
+// Upstream's sell controllers register the undo entry after the (blocking)
+// confirm returns. Emulate that continuation when the plugin's prompt is
+// answered later.
+function sellUndo(runtime, controller, model, event) {
+  const { g, ctx, signals } = runtime
+  const types = ctx.classes.ui
+  let undo
+  if (controller instanceof types.btn.BuildingBtnModernController) undo = { manager: g.bld.id, action: 'sell' }
+  else if (controller instanceof types.space.PlanetBuildingBtnController) undo = { manager: g.space.id, action: 'sell' }
+  else if (controller instanceof ctx.com.nuclearunicorn.game.ui.ReligionBtnController) undo = { manager: g.religion.id, action: 'sellRU' }
+  if (!undo) return controller.sell(event, model)
+  const before = model.metadata.val
+  const previous = signals.prompt
+  const result = controller.sell(event, model)
+  const prompt = signals.prompt
+  if (prompt && prompt !== previous) prompt.after.push(accepted => {
+    if (!accepted) return
+    const sold = before - model.metadata.val
+    if (sold <= 0) return
+    const change = g.registerUndoChange()
+    change.addEvent(undo.manager, { action: undo.action, metaId: model.metadata.name, val: sold },
+      ctx.$I('ui.undo.bld.sell', [sold, model.metadata.label]))
+  })
+  return result
+}
+
+// Single-link batch fields are created in ascending order, while the Web
+// view inserts its right-floating anchors in the opposite order. The client
+// lays links out with row-reverse, so restore the Web view's DOM order.
+const batchLinkOrder = [
+  ['allLink', 'halfLink', 'fifthLink'],
+  ['x100Link', 'x10Link'],
+  ['hundredLink', 'twentyFiveLink', 'fiveLink'],
+  ['tenErasLink', 'previousCycleLink', 'nextCycleLink']
+]
+
 export function describe(runtime, actions, id, button, view, quote) {
   const { g, ctx } = runtime
   const focus = view.focus
@@ -286,10 +330,13 @@ export function describe(runtime, actions, id, button, view, quote) {
   // A few callbacks read their owning button's current model. Only temporary
   // declarations may hold it. Never write it into a live panel.
   if (button.collected) button.model = m
+  // The village supplies a plain name including both "> name <" markers.
+  // Parsing the wrapped model HTML would swallow the trailing < with </span>.
   const item = {
-    id, label: plain(m.name), enabled: !!m.enabled, limited: !!m.resourceIsLimited,
+    id, label: opts.loadout ? opts.name : plain(m.name), enabled: !!m.enabled, limited: !!m.resourceIsLimited,
     togglable: !!m.togglable, links: [], prices: []
   }
+  if (opts.loadout) item.selected = !!opts.loadout.lastSelected
   if (quote) {
     item.prices = (m.prices ?? []).map(p => ({
       id: p.name, name: plain(g.resPool.get(p.name).title), amount: p.val,
@@ -309,7 +356,20 @@ export function describe(runtime, actions, id, button, view, quote) {
   }
   if (item.enabled) actions.set(id, event => {
     ctx.event = event
-    try { return c.buyItem(m, event) } finally { delete ctx.event }
+    // The adore handler registers its undo entry with the pre-callback
+    // faithRatio because window.confirm used to run the callback before it
+    // continued. Repair that value after the deferred callback has run.
+    const adore = id === 'religion:adoreBtn' ? { prompt: runtime.signals.prompt, ratio: g.religion.faithRatio } : null
+    try {
+      const result = c.buyItem(m, event)
+      const prompt = runtime.signals.prompt
+      if (adore && prompt && prompt !== adore.prompt) prompt.after.push(accepted => {
+        if (!accepted) return
+        const entry = g.undoChange?.events?.find(e => e.managerId === g.religion.id && e.data?.action === 'adore')
+        if (entry) entry.data.epiphanyGained = g.religion.faithRatio - adore.ratio
+      })
+      return result
+    } finally { delete ctx.event }
   })
   function link(key, label, handler, tip, disabled = false, group, style) {
     const linkId = id + '/' + key
@@ -317,14 +377,15 @@ export function describe(runtime, actions, id, button, view, quote) {
     if (!disabled) actions.set(linkId, handler)
   }
   if (m.showSellLink) {
-    link('sell', ctx.$I('btn.sell.minor'), e => c.sell(e, m))
+    link('sell', ctx.$I('btn.sell.minor'), e => sellUndo(runtime, c, m, e))
     if (focus === id + '/sell') {
       const lines = collectLines(ctx, () => ctx.ButtonModernHelper.getSellTooltip(g,m))
       item.sell = { id:focus, label:item.label, description:lines.map(plain).join('\n'), prices:[] }
     }
   }
-  if (m.togglable && m.metadata.val > 0) {
-    for (const [dir,sign,disabled] of [['off','−',!m.on], ['on','+',m.on === m.metadata.val]]) {
+  if (m.togglable) {
+    const count = m.metadata.val
+    for (const [dir,sign,disabled] of [['off','−',!count || !m.on], ['on','+',!count || m.on === count]]) {
       const all = () => c[dir+'All'](m)
       // The small +/- links always change one unit. Modifiers apply to the
       // main purchase button, while 25/all have their own explicit links.
@@ -339,8 +400,16 @@ export function describe(runtime, actions, id, button, view, quote) {
     for (const [index, entry] of options.entries()) {
       if (!entry || entry.visible === false || typeof entry.handler !== 'function' || !entry.title) continue
       link(key + index, entry.title, event => entry.handler.call(receiver, event, () => {}), entry.tooltip,
-        entry.enabled === false, key, entry.cssClass)
+        false, key, entry.cssClass)
     }
+  }
+  for (const order of batchLinkOrder) {
+    const slots = []
+    item.links.forEach((entry, index) => { if (order.includes(entry.group)) slots.push(index) })
+    if (slots.length < 2) continue
+    const links = slots.map(index => item.links[index])
+      .sort((a, b) => order.indexOf(a.group) - order.indexOf(b.group))
+    slots.forEach((slot, index) => { item.links[slot] = links[index] })
   }
   return item
 }

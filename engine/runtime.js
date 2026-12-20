@@ -77,6 +77,8 @@ export function boot(source, { save, language = 'zh' } = {}) {
   lang.updateLanguage(language)
   const messages = file => JSON.parse(source.contents.get('res/i18n/' + file + '.json') || '{}')
   lang.messages = Object.assign(messages('en'), messages(language), messages('crowdin/' + language))
+  // Web's native confirm ignores the title. Both dictionaries leave it empty.
+  lang.messages['sell.all.confirmation.title'] ||= language === 'en' ? 'Sell all' : '全部出售'
   for (const file of ['core.js', ...managers, 'game.js']) run(file)
 
   const g = ctx.game = ctx.gamePage = new ctx.com.nuclearunicorn.game.ui.GamePage()
@@ -84,11 +86,20 @@ export function boot(source, { save, language = 'zh' } = {}) {
   // Web dialogs invoke callbacks with the game window as their receiver.
   // Some reset handlers use both the closed-over game and this.game.
   function dialog(title, text, ok, cancel, input = false) {
-    signals.prompt = { id: ++signals.serial, title, text, input, answer(accept, value) {
-      if (input) return ok.call(ctx.window, accept ? value : null)
-      return (accept ? ok : cancel)?.call(ctx.window)
-    } }
+    const prompt = signals.prompt = { id: ++signals.serial, title, text, input, after: [],
+      answer(accept, value) {
+        const result = input ? ok.call(ctx.window, accept ? value : null)
+          : (accept ? ok : cancel)?.call(ctx.window)
+        // Web confirm() is blocking, so callers continue synchronously after
+        // the callback. Run the same continuation hooks once the callback is done.
+        for (const hook of prompt.after) hook(accept === true)
+        return result
+      } }
   }
+  // The original Village tab signals real census rebuilds here (e.g. after
+  // arrivals and deaths). Let the headless session consume the same signal,
+  // without rendering a real panel or replacing an upstream method.
+  const censusPanel = g.villageTab.censusPanel = { needsRefresh:false }
   const ui = {
     defaultSchemes: [...config.defaultSchemes], allSchemes: config.schemes,
     setGame(game) { this.game = game },
@@ -103,7 +114,8 @@ export function boot(source, { save, language = 'zh' } = {}) {
       return '\n' // A nonempty result tells the engine that this stack was shown.
     },
     isEffectMultiplierEnabled: () => !!signals.totals,
-    render: noop, update: noop, load: noop, updateOptions: noop, renderFilters: noop,
+    render() { censusPanel.needsRefresh = true },
+    update: noop, load: noop, updateOptions: noop, renderFilters: noop,
     notifyLogEvent: noop, renderConsoleLog: noop, displayAutosave: noop, observeCallback: noop,
     observeClear: noop, checkForUpdates: noop, pulse: noop, updateCalendar: noop
   }
@@ -125,8 +137,14 @@ export function boot(source, { save, language = 'zh' } = {}) {
   adapter.tabs()
   g._publish('game/start')
   g.checkEldermass?.()
+  censusPanel.needsRefresh = false
   return {
     g, ctx, signals, language, source, adapter, t: ctx.$I, messages: lang.messages,
+    consumeCensusRefresh() {
+      const refresh = censusPanel.needsRefresh
+      censusPanel.needsRefresh = false
+      return refresh
+    },
     readSave: () => storage[saveKey],
     serialize() {
       if (g.currentSaveIsBroken) throw new Error('存档损坏，已停止写入')

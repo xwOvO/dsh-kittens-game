@@ -27,9 +27,19 @@ function Connecting() {
   </div>
 }
 
+// Read/unread is local to this toolbar, just like the original browser.
+function Pollution({ icon, notice, reading, hover }) {
+  const [seen, setSeen] = useState({ notice, unread:false })
+  if (notice !== seen.notice || reading && seen.unread) {
+    setSeen({ notice, unread:!reading })
+  }
+  return icon && <span tabIndex={0} aria-label={icon.label} data-pollution=""
+    data-alert={seen.unread ? 'danger' : undefined} {...hover('toolbar:pollution')}>☁︎ {icon.value}</span>
+}
+
 function Header({ open }) {
-  const { state, send, hover } = useContext(Game)
-  const { happiness, energy, energyAlert, pollution, sorrow, sorrowMax } = state.toolbar
+  const { state, view, send, hover } = useContext(Game)
+  const { happiness, energy, energyAlert, pollution, pollutionNotice, sorrow, sorrowMax } = state.toolbar
   const l = state.labels
   const [saved, setSaved] = useState(false)
   const previous = useRef(state.lastSaved)
@@ -45,7 +55,8 @@ function Header({ open }) {
       <External href={home+'alpha'}>α</External><External href={home+'beta'}>β</External><External href={home+'web'}>ML</External></small>
     </div>
     <div className="kg-summary">
-      {pollution && <span tabIndex={0} aria-label={pollution.label} {...hover('toolbar:pollution')}>☁︎ {pollution.value}</span>}
+      {pollutionNotice && <Pollution key={state.generation} icon={pollution} notice={pollutionNotice}
+        reading={view.focus === 'toolbar:pollution'} hover={hover}/>}
       {happiness && <span tabIndex={0} data-mood="" {...hover('toolbar:happiness')}><i aria-hidden="true"/> {happiness}</span>}
       {energy && <span tabIndex={0} data-alert={energyAlert} {...hover('toolbar:energy')}>⚡︎ {energy}</span>}
       {sorrow && <span className={sorrowMax ? 'kg-stars' : ''} title={l['resources.sorrow.full']}>{sorrow}</span>}
@@ -185,7 +196,7 @@ function Proposal() {
 
 export function GamePanel({ request }) {
   const session = useSession(request)
-  const { state, changeView, send, error, clearError } = session
+  const { state, changeView, bindCensus, send, error, clearError } = session
   const host = useRef(null)
   const [theme, setTheme] = usePreference('theme', 'host')
   const [modal, open] = useState('')
@@ -237,11 +248,12 @@ export function GamePanel({ request }) {
       } }
   }, [changeView])
   const commands = useMemo(() => ({
-    act: (id, event) => send({op:'act', id, ...modifiers(event)}), hover, changeView, selectTab
-  }), [send, hover, changeView, selectTab])
+    act: (id, event) => send({op:'act', id, ...modifiers(event)}), hover, changeView, selectTab, bindCensus
+  }), [send, hover, changeView, selectTab, bindCensus])
   return <Commands.Provider value={commands}><Game.Provider value={{...session, ...commands}}>
     <style>{css}</style>
-    <div className="kg-root" data-theme={theme} lang={state?.language} ref={host} onClickCapture={state ? session.countClick : undefined}>
+    <div className="kg-root" data-theme={theme} lang={state?.language} ref={host}
+      onClickCapture={state && !state.prompt ? session.countClick : undefined}>
       {!state ? <Connecting/> : <>
         <Header open={dialog}/>
         <div className="kg-board" data-centered={centered} onScrollCapture={() => {

@@ -60,7 +60,10 @@ parentPort.on('message', async ({ seq, op, payload }) => {
     }
     let value
     switch (op) {
-      case 'request': value = updates.request(payload); break
+      case 'request':
+        session.renewCensus(payload)
+        value = updates.request(payload)
+        break
       case 'inspect': value = session.inspect(payload); break
       case 'propose':
         value = session.propose(payload)

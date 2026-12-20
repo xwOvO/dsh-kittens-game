@@ -8,6 +8,15 @@ export function identity(entity, type = 'kitten') {
   return type + ':' + identities.get(entity)
 }
 
+export function sortCensus(sim, sort) {
+  switch (sort) {
+    case 'favorite': return sim.sortKittensByFavorite()
+    case 'color': return sim.sortKittensByColor()
+    case 'variety': return sim.sortKittensByVariety()
+    default: return sim.sortKittensByExp()
+  }
+}
+
 export function censusModel({g,t,adapter}, view, register) {
   const village = g.village
   const sim = village.sim
@@ -24,26 +33,30 @@ export function censusModel({g,t,adapter}, view, register) {
   }
   const selected = Object.fromEntries(Object.entries(filters).map(([key,list]) =>
     [key, list.find(item => item.id === view[key])?.id ?? list[0].id]))
-  // Upstream sorts in place. Use the game's sorters on a detached list.
-  const sorted = Object.create(sim)
-  sorted.kittens = sim.kittens.filter(k => census.matches(k, selected))
-  const methods = new Map([
-    ['exp',sim.sortKittensByExp], ['favorite',sim.sortKittensByFavorite],
-    ['color',sim.sortKittensByColor], ['variety',sim.sortKittensByVariety]
-  ])
-  methods.get(selected.sort)?.call(sorted)
-  const kittens = sorted.kittens.reverse()
+  const sort = () => sortCensus(sim, selected.sort)
+  register('census:sort', '', sort)
+  // Display sorting stays read-only. The session handles actual census renders
+  // and the actions below reproduce the corresponding upstream row refreshes.
+  const display = Object.assign(Object.create(sim), { kittens: sim.kittens.slice() })
+  sortCensus(display, selected.sort)
+  const kittens = display.kittens.filter(k => census.matches(k, selected)).reverse()
   const page = Math.max(0, Math.min(Number.isSafeInteger(view.census) ? view.census : 0, Math.ceil(kittens.length / 10) - 1))
   function management(k, government = false) {
     const controls = []
     if (sim.canPromote(k)) {
       const label = government ? t('village.census.leader.propmote',
         [g.getDisplayValueExt(village.getRankExp(k.rank).toFixed()), 25 * (k.rank + 1)]) : t('village.census.btn.promote')
-      controls.push(register(identity(k) + '/promote', label, () => sim.promote(k)))
+      // The government shortcut only updates its display; the row control
+      // triggers an upstream census re-render and sorts the simulation.
+      controls.push(register(identity(k) + (government ? '/promoteLeader' : '/promote'), label, () => {
+        sim.promote(k)
+        if (!government) sort()
+      }))
     }
     if (k.job) controls.push(register(identity(k) + '/unassign', t(government ? 'village.btn.unassign' : 'village.btn.unassign.job'), () => {
       village.unassignJob(k)
       village.updateResourceProduction()
+      sort()
     }))
     return controls
   }
@@ -52,9 +65,12 @@ export function censusModel({g,t,adapter}, view, register) {
     const id = identity(k)
     const controls = management(k)
     if (!k.isLeader && !g.challenges.isActive('anarchy')) {
-      controls.push(register(id + '/leader', t('village.census.btn.leader'), () => village.makeLeader(k)))
+      controls.push(register(id + '/leader', t('village.census.btn.leader'), () => {
+        village.makeLeader(k)
+        sort()
+      }))
     }
-    controls.push(register(id + '/favorite', k.favorite ? '★' : '☆', () => { k.favorite = !k.favorite }))
+    controls.push(register(id + '/favorite', k.favorite ? '★' : '☆', () => { k.favorite = !k.favorite; sort() }))
     const age = (hidden ? '???' : k.age) + ' ' + t('village.census.age')
     const trait = hidden ? '???' : k.trait?.title
     const rank = k.rank ? t('village.census.rank') + ' ' + k.rank : ''

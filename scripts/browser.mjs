@@ -98,6 +98,26 @@ try {
   await importText(advancedSave())
   await find('.kg-modal').waitFor({state:'hidden'})
   await find('.kg-tabs button').nth(10).waitFor()
+  async function censusVisibility(open, trigger, sort) {
+    const response = page.waitForResponse(r => {
+      if (r.request().method() !== 'POST') return false
+      const { payload } = r.request().postDataJSON()
+      return payload?.op === 'census' && payload.open === open && (!sort || payload.view.sort === sort)
+    })
+    await trigger()
+    const reply = await response
+    assert.ok((await reply.json()).result.ok)
+    return reply.request().postDataJSON().payload.censusPanel
+  }
+  const censusHeading = '[data-section=census] .kg-heading'
+  const censusPanel = await censusVisibility(true,() => click('[data-tab=Village]'))
+  assert.ok(censusPanel)
+  assert.equal(await censusVisibility(true,() => find('.kg-census [data-filter=sort]').selectOption('favorite'),'favorite'),censusPanel)
+  assert.equal(await censusVisibility(false,() => click(censusHeading)),censusPanel)
+  assert.equal(await find('.kg-census').count(),0)
+  assert.equal(await censusVisibility(true,() => click(censusHeading),'favorite'),censusPanel)
+  assert.equal(await censusVisibility(false,() => click('[data-tab=Bonfire]')),censusPanel)
+  await find('[data-tab=Bonfire][aria-pressed=true]').waitFor()
   const stock = find('[data-resource=catnip] .kg-res-name button')
   const edit = find('.kg-stock-tools button[aria-pressed]').first()
   const mac = process.platform === 'darwin'

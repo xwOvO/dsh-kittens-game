@@ -309,3 +309,481 @@ test('sell refunds, embassy chances and leader details remain read-only even on 
   assert.equal(ctx.dojo,original)
   ctx.ButtonModernHelper.getSellTooltip = old
 })
+
+test('pending confirmations freeze ticks, production and undo TTL until answered', integration, t => {
+  const { s, g, send, panel } = fixture(t)
+  const field = g.bld.get('field')
+  const undo = g.registerUndoChange()
+  undo.ttl = 95
+  const sell = panel('Bonfire','buildings').items.find(i => i.id === 'buildings:field').links.find(l => l.id.endsWith('/sell'))
+  const state = send('act', { view:{tab:'Bonfire'}, id:sell.id, shift:true })
+  assert.ok(state.prompt)
+  const frozen = { ticks:g.ticks, catnip:g.resPool.get('catnip').value, day:g.calendar.day, val:field.val, ttl:undo.ttl }
+  for (let i = 0; i < 20; i++) s.tick()
+  assert.deepEqual({ ticks:g.ticks, catnip:g.resPool.get('catnip').value, day:g.calendar.day, val:field.val, ttl:undo.ttl }, frozen)
+  const after = send('answer', { id:state.prompt.id, accept:false })
+  assert.equal(after.prompt, null)
+  assert.equal(g.undoChange, undo)
+  assert.equal(field.val, frozen.val)
+  s.tick()
+  assert.equal(g.ticks, frozen.ticks + 1)
+  assert.equal(undo.ttl, frozen.ttl - 1)
+})
+
+test('shift sell confirmations create the original restorable undo for every sell controller', integration, t => {
+  const cases = [
+    { tab:'Bonfire', id:'buildings:mine', action:'sell', manager:'bld', value:g => g.bld.get('mine').val,
+      label:g => g.bld.get('mine').label },
+    { tab:'Space', id:'spaceBuilding:spaceElevator', action:'sell', manager:'space',
+      value:g => g.space.getBuilding('spaceElevator').val, label:g => g.space.getBuilding('spaceElevator').label },
+    { tab:'Religion', id:'religion:solarchant', action:'sellRU', manager:'religion',
+      value:g => g.religion.getRU('solarchant').val, label:g => g.religion.getRU('solarchant').label }
+  ]
+  for (const c of cases) {
+    const { s, g, ctx, send } = fixture(t)
+    const st = s.state({ tab:c.tab })
+    const item = st.sections.flatMap(section => section.items).find(i => i.id === c.id)
+    const link = item.links.find(l => l.id.endsWith('/sell'))
+    const before = c.value(g)
+    const prompt = send('act', { view:{tab:c.tab}, id:link.id, shift:true }).prompt
+    assert.equal(prompt.title, '全部出售', c.id)
+    assert.equal(prompt.text, ctx.$I('sell.all.confirmation.msg'))
+    assert.equal(c.value(g), before)
+    send('answer', { id:prompt.id, accept:true })
+    const sold = before - c.value(g)
+    assert.ok(sold > 0, c.id)
+    assert.equal(g.undoChange.events.length, 1)
+    const event = g.undoChange.events[0]
+    assert.equal(event.managerId, c.manager)
+    assert.deepEqual(event.data, { action:c.action, metaId:c.id.split(':')[1], val:sold })
+    assert.equal(event.description, ctx.$I('ui.undo.bld.sell', [sold, c.label(g)]))
+    send('undo')
+    assert.equal(c.value(g), before)
+    assert.equal(g.undoChange, null)
+  }
+})
+
+test('the English sell-all prompt has a title and cancelling keeps the building', integration, t => {
+  const { g, send, t:msg } = fixture(t, { save:advancedSave(), language:'en' })
+  const mine = g.bld.get('mine')
+  const before = mine.val
+  const { prompt } = send('act', { view:{tab:'Bonfire'}, id:'buildings:mine/sell', shift:true })
+  assert.equal(prompt.title, 'Sell all')
+  assert.equal(prompt.text, msg('sell.all.confirmation.msg'))
+  send('answer', { id:prompt.id, accept:false })
+  assert.equal(mine.val, before)
+})
+
+test('empty buildings keep both disabled activation menus without exposing actions', integration, t => {
+  const { s, g, send } = fixture(t)
+  for (const [tab,id] of [['Bonfire','buildings:brewery'], ['Religion','transcendenceUpgrades:holyGenocide'],
+    ['Time','chronoforge:temporalPress']]) {
+    const view = {tab}
+    const item = s.state(view).sections.flatMap(section => section.items).find(i => i.id === id)
+    const controls = item.links.filter(l => l.group === 'off' || l.group === 'on')
+    assert.deepEqual(controls.map(l => l.id.slice(id.length+1)), ['off','off25','offAll','on','on25','onAll'])
+    assert.ok(controls.every(l => l.disabled))
+    for (const link of controls) assert.throws(() => send('act', {view,id:link.id}), /不可用/)
+  }
+  const brewery = g.bld.get('brewery')
+  const links = () => s.state().sections.flatMap(section => section.items)
+    .find(i => i.id === 'buildings:brewery').links.filter(l => !l.disabled).map(l => l.group)
+  Object.assign(brewery, {val:1,on:0})
+  assert.ok(links().includes('on') && !links().includes('off'))
+  send('act', {id:'buildings:brewery/on'})
+  assert.equal(brewery.on,1)
+  assert.ok(!links().includes('on') && links().includes('off'))
+})
+
+test('pinned trade resources and loadout selection survive a save and a language change', integration, t => {
+  const { s, g, ctx, send } = fixture(t)
+  const zebras = g.diplomacy.get('zebras')
+  zebras.embassyLevel = 1
+  const pin = () => send('act', {view:{tab:'Trade'}, id:'embassyButton:zebras/pin'})
+  const trade = state => state.pins.find(p => p.id === 'pinned:zebras')
+  const resources = trade(pin()).trade
+  assert.deepEqual(resources.map(r => r.id), ['slab','iron'])
+  assert.deepEqual(resources.map(r => r.label), ['slab','iron'].map(id => g.resPool.get(id).title))
+  assert.equal(trade(pin()),undefined)
+  pin()
+  for (const title of ['Team A','Team B']) {
+    const loadout = new ctx.com.nuclearunicorn.game.village.Loadout(g)
+    Object.assign(loadout,{title,pinned:true})
+    g.village.loadoutController.loadouts.push(loadout)
+  }
+  const view = {tab:'Village'}
+  const loadouts = () => s.state(view).sections.find(s => s.id === 'loadouts').items.filter(i => i.selected !== undefined)
+  const pinned = () => s.state().pins.filter(p => p.id.startsWith('pinned:loadout:'))
+  send('act',{view,id:loadouts()[0].id})
+  assert.deepEqual(Array.from(loadouts(),i => i.label),['> Team A <','Team B'])
+  assert.deepEqual(pinned().map(p => p.selected),[true,false])
+  send('act',{id:pinned()[1].id})
+  send('language',{language:'en'})
+  assert.deepEqual(Array.from(loadouts(),i => i.label),['Team A','> Team B <'])
+  assert.deepEqual(pinned().map(p => [p.label,p.selected]),[['Set loadout Team A',false],['Set loadout Team B',true]])
+  assert.deepEqual(trade(s.state()).trade.map(r => r.id),['slab','iron'])
+})
+
+test('building automation links work before the first copy is built', integration, t => {
+  const { s, g, send } = fixture(t)
+  const cfu = g.time.getCFU('temporalPress')
+  assert.equal(cfu.val, 0)
+  const item = s.state({ tab:'Time' }).sections.flatMap(section => section.items).find(i => i.id === 'chronoforge:temporalPress')
+  const link = item.links.find(l => l.id.includes('toggleAutomationLink'))
+  assert.ok(link)
+  assert.equal(link.disabled, false)
+  send('act', { view:{tab:'Time'}, id:link.id })
+  assert.equal(cfu.isAutomationEnabled, true)
+})
+
+test('batch quick links use the same DOM order as the original Web view', integration, t => {
+  const { s, g } = fixture(t)
+  const groups = (tab, id) => s.state({tab}).sections.flatMap(section => section.items)
+    .find(i => i.id === id).links.map(link => link.group)
+  assert.deepEqual(groups('Village','village:huntBtn'), ['allLink','halfLink','fifthLink'])
+  assert.deepEqual(groups('Village','village:festivalBtn'), ['x100Link','x10Link'])
+  assert.deepEqual(groups('Religion','religion:sacrificeBtn'), ['allLink','halfLink','fifthLink'])
+  assert.deepEqual(groups('Religion','religion:sacrificeAlicornsBtn'), ['allLink','halfLink','fifthLink'])
+  assert.deepEqual(groups('Religion','religion:refineTCBtn'), ['allLink','halfLink','fifthLink'])
+  assert.deepEqual(groups('Time','chronoforge:0'), ['tenErasLink','previousCycleLink','nextCycleLink'])
+  g.opts.showNonApplicableButtons = true
+  assert.deepEqual(groups('Religion','religion:refineBtn'), ['hundredLink','twentyFiveLink','fiveLink'])
+})
+
+test('census sorting changes the live kitten order used by later actions', integration, t => {
+  const { s, g } = fixture(t)
+  const sim = g.village.sim
+  const before = sim.kittens.slice()
+  assert.equal(before.filter(k => k.favorite).length, 0)
+  sim.kittens[5].favorite = true
+  const sort = key => s.execute({op:'census', generation:s.generation, censusPanel:'test', open:true, view:{tab:'Village',sort:key}})
+  const expected = sim.kittens.slice().sort((a,b) => a.rank - b.rank || a.exp - b.exp)
+  expected.sort((a,b) => a.favorite === b.favorite ? 0 : a.favorite ? 1 : -1)
+  const page = s.state({ tab:'Village', sort:'favorite' }).sections.find(section => section.census)
+  assert.ok(sim.kittens.every((k, i) => k === before[i]))
+  sort('favorite')
+  assert.ok(sim.kittens.every((k, i) => k === expected[i]))
+  assert.ok(sim.kittens.some((k, i) => k !== before[i]))
+  assert.ok(page.rows[0].label.includes(expected.at(-1).name))
+  s.state({ tab:'Village', sort:'exp' })
+  s.inspect('Village')
+  assert.ok(sim.kittens.every((k, i) => k === expected[i]))
+  const copy = new Session(source, {save:s.runtime.serialize()})
+  t.after(() => copy.runtime.dispose())
+  assert.equal(copy.runtime.g.village.sim.kittens.findIndex(k => k.favorite), before.length - 1)
+  const byExp = expected.slice().sort((a,b) => a.rank-b.rank || a.exp-b.exp)
+  sort('exp')
+  assert.ok(sim.kittens.every((k, i) => k === byExp[i]))
+})
+
+test('census refresh follows real population events only while a census is open', integration, t => {
+  const { s, g, send } = fixture(t)
+  let now = Date.now()
+  t.mock.method(Date, 'now', () => now)
+  g.isPaused = true
+  const sim = g.village.sim
+  const favorite = sim.kittens[5]
+  favorite.favorite = true
+  const command = (censusPanel, sort, open = true) => ({ censusPanel, open, view:{tab:'Village', sort} })
+  const visit = (...args) => send('census', command(...args))
+  const add = () => { sim.addKitten(); return sim.kittens.at(-1) }
+
+  visit('main','favorite')
+  assert.equal(sim.kittens.at(-1), favorite)
+  const born = add()
+  g.villageTab.requestCensusRefresh()
+  s.state({tab:'Village',sort:'color'})
+  s.inspect('Village')
+  assert.equal(sim.kittens.at(-1), born, 'ordinary reads never apply the pending refresh')
+  s.tick()
+  assert.equal(sim.kittens.at(-1), favorite, 'new arrivals must be sorted by the active census')
+
+  const second = sim.kittens.find(k => k !== favorite && k.rank > 0)
+  assert.ok(second)
+  second.favorite = true
+  const original = sim.kittens.slice()
+  for (const { id:tab } of s.state().tabs) s.state({tab})
+  s.inspect('Village')
+  s.tick()
+  assert.ok(original.every((k,i) => k === sim.kittens[i]), 'unrelated reads and ticks do not re-sort')
+
+  visit('another','exp')
+  assert.notEqual(sim.kittens.at(-1), favorite)
+  visit('another','exp',false)
+  now += 2000
+  s.renewCensus({...command('main','favorite'),generation:s.generation})
+  now += 2000
+  add()
+  s.tick()
+  assert.ok(sim.kittens.at(-1).favorite, 'closing another pane preserves the live favorite sort')
+
+  now += 4000
+  const afterDisconnect = add()
+  s.tick()
+  assert.equal(sim.kittens.at(-1), afterDisconnect, 'stale panes cannot keep sorting after disconnect')
+  visit('main','favorite')
+  assert.ok(sim.kittens.at(-1).favorite, 'reopening applies the visible sort')
+  visit('main','favorite',false)
+  const afterClose = add()
+  s.tick()
+  assert.equal(sim.kittens.at(-1), afterClose, 'closing the final census restores background behavior')
+})
+
+test('census row promotion reorders real cats but the government shortcut only updates its display', integration, t => {
+  const { s, g, send, panel } = fixture(t)
+  const view = {tab:'Village',sort:'exp'}
+  send('census',{censusPanel:'main',open:true,view})
+  const sim = g.village.sim
+  const census = () => panel('Village','census',view)
+  const index = census().rows.findIndex((row,i) => i > 0 && row.controls.some(c => c.id.endsWith('/promote')))
+  assert.ok(index > 0)
+  const kitten = sim.kittens.at(-1-index)
+  const rank = kitten.rank
+  g.village.makeLeader(kitten)
+  const government = census().census.leader.find(c => c.id.endsWith('/promoteLeader'))
+  const row = census().rows[index].controls.find(c => c.id.endsWith('/promote'))
+  assert.ok(government && row && government.id !== row.id)
+  send('act',{id:government.id,view})
+  assert.equal(kitten.rank,rank+1)
+  assert.equal(sim.kittens.at(-1-index),kitten, 'the government link does not re-sort the real herd')
+  // Give the same leader enough XP to make the row action available again.
+  kitten.exp = g.village.getRankExp(kitten.rank) + 100
+  send('act',{id:row.id,view})
+  assert.equal(kitten.rank,rank+2)
+  assert.equal(sim.kittens.at(-1),kitten, 'row promotion triggers the original census sort')
+})
+
+test('adore confirmation repairs the undo entry with the epiphany gained after the callback', integration, t => {
+  const { s, g, send } = fixture(t)
+  const ratio = g.religion.faithRatio
+  const prompt = send('act', { view:{tab:'Religion'}, id:'religion:adoreBtn' }).prompt
+  assert.ok(prompt)
+  send('answer', { id:prompt.id, accept:true })
+  const gain = g.religion.faithRatio - ratio
+  assert.ok(gain > 0)
+  const event = g.undoChange.events.find(e => e.managerId === g.religion.id && e.data.action === 'adore')
+  assert.equal(event.data.epiphanyGained, gain)
+  send('undo')
+  assert.ok(Math.abs(g.religion.faithRatio - ratio) <= Math.abs(ratio) * 1e-12)
+})
+
+test('waiting in a build-all confirmation does not add resources or buildings', integration, t => {
+  const s = new Session(source)
+  t.after(() => s.runtime.dispose())
+  const g = s.runtime.g
+  const send = (op, args = {}) => s.execute({ op, generation:s.generation, ...args })
+  for (let i = 0; i < 15; i++) send('act', { id:'gather' })
+  for (let i = 0; i < 12; i++) s.tick()
+  send('act', { id:'buildings:field' })
+  assert.equal(g.bld.get('field').val, 1)
+  const field = s.state({ tab:'Bonfire', focus:'buildings:field' }).sections
+    .flatMap(section => section.items).find(i => i.id === 'buildings:field')
+  g.resPool.get('catnip').value = field.prices[0].amount
+  send('act', { view:{tab:'Bonfire'}, id:'buildings:field', shift:true })
+  assert.ok(s.state().prompt)
+  for (let i = 0; i < 20; i++) s.tick()
+  send('answer', { id:s.state().prompt.id, accept:true })
+  assert.equal(g.bld.get('field').val, 2)
+})
+
+test('there is no calendar tooltip without date details', integration, t => {
+  const { s, g, t:msg } = fixture(t, {})
+  const date = () => s.state({focus:'calendar:date'}).detail
+  assert.equal(date(),undefined)
+  g.calendar.year = 100001
+  assert.deepEqual(date().lines,[{label:msg('calendar.year.tooltip'),value:g.calendar.year.toLocaleString()}])
+})
+
+test('calendar hover details expose the real year, cycle effects, festival effects and cycle color', integration, t => {
+  const { s, g, t: msg } = fixture(t)
+  const cal = g.calendar
+  const date = s.state({ focus:'calendar:date' })
+  assert.equal(date.calendar.fullYear, msg('calendar.year.tooltip') + ' ' + cal.year.toLocaleString() + '\n' +
+    msg('calendar.trueYear') + ' ' + Math.trunc(cal.trueYear()))
+  assert.deepEqual(date.detail.lines, [
+    {label:msg('calendar.year.tooltip'), value:cal.year.toLocaleString()},
+    {label:msg('calendar.trueYear'), value:String(Math.trunc(cal.trueYear()))},
+  ])
+  const cycle = cal.cycles[cal.cycle]
+  const percent = value => (value > 1 ? '+' : '') + ((value - 1) * 100).toFixed(0) + '%'
+  const expected = [
+    {label:msg('cycle.effects.title') + ':', value:''},
+    ...Object.entries(cycle.effects).map(([effect, value]) =>
+      ({label:g.getEffectMeta(effect).title + ':', value:percent(value)})),
+    {label:msg('cycle.effects.festival.title'), value:''},
+    ...Object.entries(cycle.festivalEffects).map(([effect, value]) =>
+      ({label:g.getEffectMeta(effect).title + ':', value:percent(value)})),
+  ]
+  const cycleDetail = s.state({ focus:'calendar:cycle' }).detail
+  assert.equal(cycleDetail.title, s.state().calendar.cycle)
+  assert.deepEqual(cycleDetail.lines, expected)
+  const oldColor = s.state().calendar.cycleColor
+  assert.equal(oldColor, cal.cycleYearColor())
+  g.prestige.getPerk('numerology').researched = false
+  assert.ok(!s.state({ focus:'calendar:cycle' }).detail.lines.some(line => line.label === msg('cycle.effects.title') + ':'))
+  g.prestige.getPerk('numerology').researched = true
+  const days = cal.festivalDays
+  cal.festivalDays = 0
+  assert.ok(!s.state({ focus:'calendar:cycle' }).detail.lines.some(line => line.label === msg('cycle.effects.festival.title')))
+  cal.festivalDays = days
+  const knowledge = g.science.get('paradoxalKnowledge')
+  knowledge.researched = false
+  assert.equal(s.state({ focus:'calendar:date' }).detail.lines.length, 1)
+  knowledge.researched = true
+  cal.cycleYear = (cal.cycleYear + 1) % cal.cycleYearColors.length
+  assert.notEqual(s.state().calendar.cycleColor, oldColor)
+  assert.equal(s.state().calendar.cycleColor, cal.cycleYearColor())
+})
+
+test('craft resource hover includes engineer output, consumption and depletion forecasts', integration, t => {
+  const { s, g, t: msg } = fixture(t)
+  assert.ok(s.state().crafts.some(row => row.id === 'thorium'))
+  const thorium = s.state({ focus:'resource:thorium' }).detail
+  const production = thorium.lines.find(line => line.label.includes(msg('res.stack.engineer')))
+  assert.ok(production)
+  assert.match(production.value, /^\+/)
+  assert.ok(thorium.note.includes(msg('res.toZero')))
+  const uranium = s.state({ focus:'resource:uranium' }).detail
+  const consumption = uranium.lines.find(line => line.label.includes(msg('res.stack.engineer')))
+  assert.ok(consumption)
+  assert.match(consumption.value, /^-/)
+  assert.ok(uranium.note.includes(msg('res.toCap')))
+  assert.ok(g.workshop.getConsumptionEngineers().uranium < 0)
+})
+
+test('pollution hover uses localized upstream levels, trend and warnings', integration, t => {
+  const { s, g, t: msg } = fixture(t)
+  const note = () => s.state({ focus:'toolbar:pollution' }).detail.note
+  const amount = () => 'CO₂: ' + g.getDisplayValueExt(g.bld.cathPollution / g.bld.getPollutionLevelBase() * 100) + 'ppm'
+  assert.equal(note(), [msg('pollution.level0'), msg('pollution.increasing'), amount()].join('\n'))
+  assert.ok(!/Pollution is|Polution per tick|Pollution level/.test(note()))
+  g.bld.cathPollution = 3e6
+  assert.ok(note().includes(msg('pollution.level1.warning')))
+  assert.ok(note().includes(msg('pollution.increasing')))
+  g.bld.cathPollution = 1e8
+  assert.ok(note().includes(msg('pollution.level1')))
+  assert.ok(note().includes(msg('pollution.level2')))
+  assert.ok(!note().startsWith('Pollution'))
+})
+
+test('pollution notice follows localized warning transitions, not every ppm change', integration, t => {
+  const {s,g,t:msg} = fixture(t)
+  g.science.get('ecology').researched = true
+  const tool = () => s.state({focus:'toolbar:pollution'})
+  g.bld.cathPollution = 4970000
+  const before = tool()
+  assert.ok(before.toolbar.pollutionNotice)
+  g.bld.cathPollution = 4995000
+  assert.equal(tool().toolbar.pollutionNotice,before.toolbar.pollutionNotice)
+  assert.notEqual(tool().toolbar.pollution.value,before.toolbar.pollution.value)
+  g.bld.cathPollution = 5005000
+  const after = tool()
+  assert.notEqual(after.toolbar.pollutionNotice,before.toolbar.pollutionNotice)
+  assert.ok(after.toolbar.pollutionNotice.includes(msg('pollution.level1')))
+  assert.equal(after.detail.note,after.toolbar.pollutionNotice + '\nCO₂: ' + after.toolbar.pollution.value)
+  g.opts.disablePollution = true
+  assert.equal(tool().toolbar.pollutionNotice,'')
+  assert.equal(tool().detail,undefined)
+})
+
+test('event history retains its limit, original filter order and live filter semantics', integration, t => {
+  const {s,g,send} = fixture(t)
+  g.clearLog()
+  g.science.get('calendar').researched = true
+  g.calendar.year = 42
+  for (let i=0; i<g.console.maxMessages+3; i++) {
+    g.msg('Event '+i,i===42?'urgent':'notice',['trade','craft','hunt'][i%3],i===42)
+  }
+  const history = s.state()
+  assert.equal(history.logLimit,g.console.maxMessages)
+  assert.equal(history.messages.length,g.console.maxMessages)
+  assert.deepEqual(Array.from(history.messages,m => [m.text,m.type,m.bullet]).slice(0,2),
+    [['Event 42','urgent',false],['Event 41','notice',true]])
+  assert.equal(history.messages.at(-1).text,'Event 3')
+  assert.ok(history.messages.every(m => m.date === history.messages[0].date))
+  assert.ok(history.messages[0].date.includes('42'))
+  assert.deepEqual(history.filters.map(f => f.id),history.filters.map(f => f.id).sort())
+
+  send('filter',{id:'trade',enabled:false})
+  g.msg('Muted event','important','trade')
+  assert.deepEqual(s.state().messages,history.messages,'a filter only suppresses new events')
+  send('filter',{id:'trade',enabled:true})
+  g.msg('Unmuted event','alert','trade')
+  assert.equal(s.state().messages[0].text,'Unmuted event')
+  assert.equal(send('clear').messages.length,0)
+})
+
+test('undo hover shows the description of the event it will reverse', integration, t => {
+  const { s, g, send, t: msg } = fixture(t)
+  assert.equal(s.state().undoDescription, '')
+  const undo = g.registerUndoChange()
+  undo.addEvent(g.bld.id, { action:'sell', metaId:'mine', val:3 }, msg('ui.undo.bld.sell', [3, g.bld.get('mine').label]))
+  const view = s.state({ focus:'undo' })
+  assert.equal(view.undoDescription, undo.getEventDescription(undo.events[0]))
+  assert.equal(view.detail.id, 'undo')
+  assert.equal(view.detail.title, view.undoDescription)
+  assert.ok(view.undoDescription.includes('3'))
+  send('undo')
+  assert.equal(s.state().undoDescription, '')
+})
+
+test('the leader trait marks exactly the affected tab', integration, t => {
+  const { s, g, t: msg } = fixture(t)
+  const affected = { engineer:'Workshop', metallurgist:'Workshop', chemist:'Workshop', merchant:'Trade',
+    manager:'Village', scientist:'Science', wise:'Religion' }
+  for (const [name, tab] of Object.entries(affected)) {
+    g.village.leader.trait = g.village.traits.find(trait => trait.name === name)
+    const marked = s.state().tabs.filter(tab => tab.leaderTrait)
+    assert.equal(marked.length, 1, name)
+    assert.equal(marked[0].id, tab, name)
+    assert.equal(marked[0].leaderTrait, name)
+    assert.ok(marked[0].leaderTip.includes(msg('village.bonus.desc.' + name)))
+  }
+  g.village.leader.trait = g.village.traits.find(trait => trait.name === 'none')
+  assert.equal(s.state().tabs.filter(tab => tab.leaderTrait).length, 0)
+})
+
+test('trade panel collapse writes the upstream race.collapsed field and survives reload', integration, t => {
+  const { s, g } = fixture(t)
+  const trade = () => s.state({ tab:'Trade' }).sections.filter(section => section.collapseAction)
+  const zebras = trade().find(section => section.id === 'zebras')
+  assert.equal(zebras.collapsed, false)
+  s.execute({ op:'act', generation:s.generation, view:{ tab:'Trade' }, id:zebras.collapseAction })
+  assert.equal(g.diplomacy.get('zebras').collapsed, true)
+  assert.equal(trade().find(section => section.id === 'zebras').collapsed, true)
+  const saved = JSON.parse(s.runtime.serialize())
+  assert.equal(saved.diplomacy.races.find(race => race.name === 'zebras').collapsed, true)
+  const reloaded = new Session(source, { save:s.runtime.serialize() })
+  t.after(() => reloaded.runtime.dispose())
+  assert.equal(reloaded.state({ tab:'Trade' }).sections.find(section => section.id === 'zebras').collapsed, true)
+  s.execute({ op:'act', generation:s.generation, view:{ tab:'Trade' }, id:'trade:expandAll' })
+  assert.ok(trade().every(section => !section.collapsed))
+  s.execute({ op:'act', generation:s.generation, view:{ tab:'Trade' }, id:'trade:collapseAll' })
+  assert.ok(trade().every(section => section.collapsed))
+  s.execute({ op:'act', generation:s.generation, view:{ tab:'Trade' }, id:trade()[0].collapseAction })
+  assert.equal(g.diplomacy.get(trade()[0].id).collapsed, false)
+})
+
+test('toolbar visibility follows the five-kitten boundary and electricity research, not watts', integration, t => {
+  const { s, g } = fixture(t)
+  const sim = g.village.sim
+  sim.kittens.splice(6)
+  assert.notEqual(s.state().toolbar.happiness, '')
+  sim.kittens.pop()
+  assert.equal(s.state().toolbar.happiness, '')
+  assert.equal(s.state({focus:'toolbar:happiness'}).detail, undefined)
+  const tech = g.science.get('electricity')
+  const pool = g.resPool
+  tech.researched = false
+  Object.assign(pool, {energyProd:2,energyCons:3,energyWinterProd:0})
+  assert.equal(s.state().toolbar.energy, '')
+  assert.equal(s.state({focus:'toolbar:energy'}).detail, undefined)
+  tech.researched = true
+  const data = s.state({focus:'toolbar:energy'})
+  assert.equal(data.toolbar.energyAlert, 'danger')
+  assert.equal(data.detail.lines.at(-1).value, '-' + Math.floor((1-pool.getEnergyDelta())*100) + '%')
+  assert.equal(data.detail.lines.length, 3)
+  Object.assign(pool, {energyProd:0,energyCons:0,energyWinterProd:0})
+  assert.ok(s.state().toolbar.energy.startsWith('0'))
+  assert.equal(s.state({focus:'toolbar:energy'}).detail.lines.length, 2)
+})

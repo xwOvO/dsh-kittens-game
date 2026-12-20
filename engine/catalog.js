@@ -64,6 +64,7 @@ export function catalog(runtime, view = {}, quote) {
       }
       if (management) section('management', management.name, buttons('village', management.controls), { note: management.note })
       if (census) section('census', census, [], censusModel(runtime, view, register))
+      else actions.set('census:sort', () => {}) // The Village tab can unlock before the census.
       break
     }
     case 'Science': {
@@ -116,6 +117,8 @@ export function catalog(runtime, view = {}, quote) {
     case 'Trade': {
       const { bonus, races, explore } = adapter.trade()
       section('effectiveness', '', [], { note: bonus })
+      actions.set('trade:expandAll', () => { for (const { race } of races) race.collapsed = false })
+      actions.set('trade:collapseAll', () => { for (const { race } of races) race.collapsed = true })
       for (const panel of races) {
         const { race, terms, title } = panel
         const controls = panel.controls.map(([key, b]) => button(key + ':' + race.name, b))
@@ -138,8 +141,10 @@ export function catalog(runtime, view = {}, quote) {
           const pin = register(embassy.id + '/pin', race.pinned ? '[v]' : '[ ]', () => { race.pinned = !race.pinned }, enabled)
           embassy.links.push({ ...pin, disabled: !enabled, tip: t(race.pinned ? 'trade.embassy.pinned' : 'trade.embassy.unpinned') })
         }
+        const collapseAction = 'trade:collapse:' + race.name
+        actions.set(collapseAction, () => { race.collapsed = !race.collapsed })
         section(race.name, title, controls, { terms, quote: panel.quote, offers:panel.offers,
-          race: plain(race.title), collapsed: !!race.collapsed })
+          race: plain(race.title), collapsed: !!race.collapsed, collapseAction })
       }
       section('explore', '', [button('explore', explore)])
       break

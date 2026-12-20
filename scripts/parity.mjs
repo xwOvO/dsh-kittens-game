@@ -18,6 +18,80 @@ const send = (op, args) => session.execute({ op, generation: session.generation,
 const act = (tab, id, batch = false) => send('act', { view: { tab }, id, batch })
 const section = (tab, id) => session.state({ tab }).sections.find(s => s.id === id)
 
+function prepareBirth(game) {
+  const hut = game.bld.get('hut')
+  hut.val++
+  hut.on++
+  game.calculateAllEffects()
+  game.village.sim.nextKittenProgress = 1
+}
+
+function prepareStarvation(game) {
+  game.village.clearJobs(true)
+  game.village.updateResourceProduction()
+  Object.assign(game.bld.get('field'), {on:0,val:0})
+  game.calculateAllEffects()
+  game.updateResources()
+  game.resPool.get('catnip').value = 0
+  game.village.deathTimeout = 0
+}
+
+async function compareCensusOutcome(change) {
+  const plugin = new Session(source,{save:copy})
+  const web = await reference(browser,copy,errors)
+  const sim = plugin.runtime.g.village.sim
+  const view = {tab:'Village',sort:'exp'}
+  const doPlugin = cmd => plugin.execute({generation:plugin.generation,view,...cmd})
+  const name = k => k.name + ' ' + k.surname
+  try {
+    const ticks = await freezeGame(web)
+    for (let i=0; i<ticks; i++) plugin.tick()
+    await web.evaluate(() => { game.ui.activeTabId = 'Village'; game.ui.render(); game.ui.update() })
+    doPlugin({op:'census',censusPanel:'oracle',open:true})
+    let newborn
+    if (change === 'birth') {
+      await web.evaluate(`(${prepareBirth})(game)`)
+      const old = new Set(sim.kittens)
+      const webBirths = await web.evaluate(() => {
+        const sim = game.village.sim, old = new Set(sim.kittens)
+        game.tick()
+        window.censusTestNewborn = sim.kittens.find(k => !old.has(k))
+        return sim.kittens.length - old.size
+      })
+      prepareBirth(plugin.runtime.g)
+      plugin.tick()
+      newborn = sim.kittens.find(k => !old.has(k))
+      assert.equal(webBirths,1)
+      assert.equal(sim.kittens.length - old.size,1)
+      assert.ok(newborn)
+    } else {
+      const rows = plugin.state(view).sections.find(p => p.census).rows
+      const i = rows.findIndex((r,i) => i > 0 && r.controls.some(c => c.id.endsWith('/promote')))
+      assert.ok(i > 0)
+      await web.locator('.census-block .promoteHref').nth(i).click()
+      await web.evaluate(() => game.ui.update())
+      doPlugin({op:'act',id:rows[i].controls.find(c => c.id.endsWith('/promote')).id})
+    }
+    const webOutcome = await web.evaluate(`(() => {
+      (${prepareStarvation})(game)
+      const { kittens } = game.village.sim, k = kittens.at(-1), count = kittens.length
+      game.tick()
+      return { name:k.name + ' ' + k.surname, lost:count - kittens.length,
+        lostLast:!kittens.includes(k), keptNewborn:window.censusTestNewborn ? kittens.includes(window.censusTestNewborn) : null }
+    })()`)
+    prepareStarvation(plugin.runtime.g)
+    const last = sim.kittens.at(-1), count = sim.kittens.length
+    plugin.tick()
+    const pluginOutcome = {name:name(last),lost:count-sim.kittens.length,lostLast:!sim.kittens.includes(last),
+      keptNewborn:newborn ? sim.kittens.includes(newborn) : null}
+    assert.equal(webOutcome.lost,1)
+    assert.ok(webOutcome.lostLast)
+    if (change === 'birth') assert.ok(webOutcome.keptNewborn)
+    assert.deepEqual(pluginOutcome,webOutcome)
+    console.log('Web and plugin agree · ' + change + ' followed by starvation, both lose ' + webOutcome.name)
+  } finally { plugin.runtime.dispose(); await web.context().close() }
+}
+
 try {
   browser = await launchBrowser()
   const page = await reference(browser, copy, errors)
@@ -208,6 +282,207 @@ try {
   assert.equal(!!g.village.leader, after.leader)
   assert.equal(g.challenges.reserves.reserveCryochambers, after.cryos)
   assert.deepEqual({...g.challenges.reserves.reserveResources}, after.reserves)
+
+  const ops = new Session(source, { save: advancedSave() })
+  const opsPage = await reference(browser, advancedSave(), errors)
+  try {
+    const ticks = await freezeGame(opsPage)
+    for (let i = 0; i < ticks; i++) ops.tick()
+    const labels = (tab, id) => ops.state({tab}).sections.flatMap(s => s.items)
+      .find(i => i.id === id).links.map(l => l.label.replace(/\s/g,''))
+    const webLinks = await opsPage.evaluate(() => {
+      const open = id => { game.ui.activeTabId=id; game.ui.render(); game.ui.update(); return game.tabs.find(tab=>tab.tabId===id) }
+      const read = button => [...button.domNode.querySelectorAll('a')].map(a=>a.textContent.replace(/\s/g,''))
+      const village=open('Village')
+      const hunt=read(village.huntBtn), festival=read(village.festivalBtn)
+      const religion=open('Religion')
+      const sacrifice=read(religion.sacrificeBtn), alicorns=read(religion.sacrificeAlicornsBtn), refineTC=read(religion.refineTCBtn)
+      const time=open('Time')
+      const shatter=read(time.cfPanel.children[0].children[0])
+      return {hunt,festival,sacrifice,alicorns,refineTC,shatter}
+    })
+    assert.deepEqual(labels('Village','village:huntBtn'), webLinks.hunt)
+    assert.deepEqual(labels('Village','village:festivalBtn'), webLinks.festival)
+    assert.deepEqual(labels('Religion','religion:sacrificeBtn'), webLinks.sacrifice)
+    assert.deepEqual(labels('Religion','religion:sacrificeAlicornsBtn'), webLinks.alicorns)
+    assert.deepEqual(labels('Religion','religion:refineTCBtn'), webLinks.refineTC)
+    assert.deepEqual(labels('Time','chronoforge:0'), webLinks.shatter)
+    console.log('Web and plugin agree · six batch link rows in their original DOM order')
+
+    const automation = await opsPage.evaluate(() => {
+      const tab=game.tabs.find(tab=>tab.tabId==='Time')
+      let button
+      const walk = node => { for (const child of node.children ?? []) { if (child.model?.metadata?.name==='temporalPress') button=child; walk(child) } }
+      walk(tab)
+      const before=button.model.metadata.isAutomationEnabled
+      button.toggleAutomation.link.dispatchEvent(new MouseEvent('click',{bubbles:true}))
+      return {before, after:button.model.metadata.isAutomationEnabled}
+    })
+    const cfu = ops.runtime.g.time.getCFU('temporalPress')
+    assert.equal(cfu.isAutomationEnabled, automation.before)
+    const automationItem = ops.state({tab:'Time'}).sections.flatMap(s => s.items).find(i=>i.id==='chronoforge:temporalPress')
+    const automationLink = automationItem.links.find(l => l.id.includes('toggleAutomationLink'))
+    assert.equal(automationLink.disabled, false)
+    ops.execute({op:'act', generation:ops.generation, view:{tab:'Time'}, id:automationLink.id})
+    assert.equal(cfu.isAutomationEnabled, automation.after)
+    assert.equal(automation.after, true)
+    console.log('Web and plugin agree · a zero-count automation link stays clickable')
+
+    const initialOrder = Array.from(ops.runtime.g.village.sim.kittens, k=>k.name+' '+k.surname)
+    const webOrder = await opsPage.evaluate(() => {
+      game.village.sim.kittens[5].favorite=true
+      game.ui.activeTabId='Village'; game.ui.render(); game.ui.update()
+      const select=[...document.querySelectorAll('.censusFilters select')].find(s=>[...s.options].some(o=>o.value==='favorite'))
+      select.value='favorite'
+      select.dispatchEvent(new Event('change',{bubbles:true}))
+      return game.village.sim.kittens.map(k=>k.name+' '+k.surname)
+    })
+    ops.runtime.g.village.sim.kittens[5].favorite=true
+    ops.execute({op:'census', generation:ops.generation, censusPanel:'parity', open:true, view:{tab:'Village',sort:'favorite'}})
+    const pageCensus = ops.state({tab:'Village', sort:'favorite'}).sections.find(section=>section.census)
+    assert.deepEqual(Array.from(ops.runtime.g.village.sim.kittens, k=>k.name+' '+k.surname), webOrder)
+    assert.notDeepEqual(webOrder, initialOrder)
+    assert.equal(pageCensus.rows.length, 10)
+    console.log('Web and plugin agree · census sort reorders the live kitten list')
+  } finally {
+    ops.runtime.dispose()
+    await opsPage.close()
+  }
+
+  await compareCensusOutcome('promotion')
+  await compareCensusOutcome('birth')
+
+  const ticking = await reference(browser, advancedSave(), errors)
+  try {
+    await ticking.waitForFunction(() => window.game?.ticks > 0)
+    const dialogPromise = new Promise(resolve => ticking.once('dialog', resolve))
+    const clicked = ticking.evaluate(() => {
+      game.ui.activeTabId='Bonfire'; game.ui.render(); game.ui.update()
+      const button = game.bldTab.children.find(b => b.model?.metadata?.name==='mine')
+      window.__tickBeforeDialog=game.ticks
+      window.__mineBeforeDialog=game.bld.get('mine').val
+      button.sellHref.link.dispatchEvent(new MouseEvent('click',{bubbles:true, shiftKey:true}))
+      window.__tickAfterDialog=game.ticks
+      window.__mineAfterDialog=game.bld.get('mine').val
+      window.__undoAfterDialog = game.undoChange ? JSON.parse(JSON.stringify(game.undoChange.events)) : null
+    })
+    const dialog=await dialogPromise
+    const message = dialog.message()
+    await new Promise(resolve=>setTimeout(resolve,600))
+    await dialog.accept()
+    await clicked
+    const confirmed=await ticking.evaluate(() => ({
+      tickBefore:window.__tickBeforeDialog, tickAfter:window.__tickAfterDialog,
+      mineBefore:window.__mineBeforeDialog, mineAfter:window.__mineAfterDialog, undo:window.__undoAfterDialog
+    }))
+    assert.equal(confirmed.tickAfter, confirmed.tickBefore)
+    assert.ok(confirmed.mineBefore > 0 && confirmed.mineAfter === 0)
+    assert.equal(confirmed.undo?.[0]?.data?.action, 'sell')
+    assert.equal(confirmed.undo?.[0]?.data?.val, confirmed.mineBefore)
+    assert.equal(confirmed.undo?.[0]?.data?.metaId, 'mine')
+    await ticking.waitForFunction(tick => game.ticks > tick, confirmed.tickAfter)
+
+    const frozen = new Session(source, {save: advancedSave()})
+    try {
+      const view = {tab:'Bonfire'}
+      const mine = frozen.state(view).sections.flatMap(s=>s.items).find(i=>i.id==='buildings:mine')
+      const sell = mine.links.find(l=>l.id.endsWith('/sell'))
+      frozen.execute({op:'act', generation:frozen.generation, view, id:sell.id, shift:true})
+      const prompt = frozen.state().prompt
+      assert.equal(prompt.text.replace(/\s/g,''), message.replace(/\s/g,''))
+      const beforeTick = frozen.runtime.g.ticks
+      const beforeMine = frozen.runtime.g.bld.get('mine').val
+      for (let i=0;i<20;i++) frozen.tick()
+      assert.equal(frozen.runtime.g.ticks, beforeTick)
+      assert.equal(frozen.runtime.g.bld.get('mine').val, beforeMine)
+      frozen.execute({op:'answer', generation:frozen.generation, id:prompt.id, accept:true})
+      assert.equal(frozen.runtime.g.bld.get('mine').val, confirmed.mineAfter)
+      assert.deepEqual(JSON.parse(JSON.stringify(frozen.runtime.g.undoChange.events)), confirmed.undo)
+      frozen.execute({op:'undo', generation:frozen.generation})
+      assert.equal(frozen.runtime.g.bld.get('mine').val, confirmed.mineBefore)
+      await ticking.evaluate(() => game.undo())
+      assert.equal(await ticking.evaluate(() => game.bld.get('mine').val), confirmed.mineBefore)
+    } finally { frozen.runtime.dispose() }
+    console.log('Web and plugin agree · confirm blocks ticks and Shift sell has a restorable undo')
+  } finally { await ticking.close() }
+
+  const phase2 = new Session(source, { save: advancedSave() })
+  const phase2Page = await reference(browser, advancedSave(), errors)
+  try {
+    const ticks = await freezeGame(phase2Page)
+    for (let i = 0; i < ticks; i++) phase2.tick()
+    await phase2Page.evaluate(() => { game.ui.activeTabId = 'Bonfire'; game.ui.render(); game.ui.update() })
+    const phase2Tip = async selector => {
+      await phase2Page.hover(selector)
+      await phase2Page.waitForTimeout(80)
+      return await phase2Page.locator('#tooltip').innerText()
+    }
+    const phase2Words = detail => [detail.title, detail.summary, detail.rate,
+      ...(detail.lines ?? []).flatMap(line => [line.label, line.value]), detail.note].filter(Boolean).join('\n')
+    const phase2Loose = str => str.replace(/[\s:：]/g, '')
+    assert.equal(normalize(await phase2Tip('#calendarDiv')),
+      normalize(phase2Words(phase2.state({ focus:'calendar:date' }).detail)))
+    assert.equal(normalize(await phase2Tip('#calendarSign')),
+      normalize(phase2Words(phase2.state({ focus:'calendar:cycle' }).detail)))
+    const phase2Color = await phase2Page.evaluate(() =>
+      getComputedStyle(document.querySelector('#calendarSign')).color)
+    const phase2Hex = '#' + phase2Color.match(/\d+/g).map(n => Number(n).toString(16).padStart(2, '0')).join('')
+    assert.equal(phase2Hex.toLowerCase(), phase2.state().calendar.cycleColor.toLowerCase())
+    console.log('Web and plugin agree · calendar years, cycle and festival effects, cycle color')
+    assert.equal(normalize(await phase2Tip('.pollutionIcon')),
+      normalize(phase2Words(phase2.state({ focus:'toolbar:pollution' }).detail)))
+    console.log('Web and plugin agree · localized pollution level, trend and warning')
+    const toolbarText = detail => detail.lines.map(row => row.label + row.value).join('')
+    const toolbarNormalize = text => text.replace(/[\s*：:]/g, '')
+    for (const id of ['happiness','energy']) {
+      assert.equal(toolbarNormalize(await phase2Tip('.toolbarIcon.' + id)),
+        toolbarNormalize(toolbarText(phase2.state({focus:'toolbar:' + id}).detail)), id)
+    }
+    console.log('Web and plugin agree · happiness breakdown and energy tooltip')
+    const thoriumText = await phase2Tip('.res-row.craft.resource_thorium .resource-value')
+    const thoriumDetail = phase2.state({ focus:'resource:thorium' }).detail
+    assert.equal(phase2Loose(thoriumText), phase2Loose(phase2Words({ ...thoriumDetail, title:'', summary:'', rate:'' })))
+    assert.ok(thoriumDetail.lines.some(line => line.label.includes('工程师')))
+    console.log('Web and plugin agree · crafted resource hover has engineer output and depletion forecast')
+    const traits = ['engineer','metallurgist','chemist','merchant','manager','scientist','wise']
+    const webLeader = await phase2Page.evaluate(names => [...document.querySelectorAll('a.tab.traitLeaderBonus')].map(a => ({
+      label:a.textContent.trim(), id:[...a.classList].find(cls => /^[A-Z]/.test(cls)),
+      trait:[...a.classList].find(cls => names.includes(cls))
+    })), traits)
+    const pluginLeader = phase2.state().tabs.filter(tab => tab.leaderTrait).map(tab => ({ label:tab.label, id:tab.id, trait:tab.leaderTrait }))
+    assert.deepEqual(Array.from(pluginLeader), webLeader)
+    assert.deepEqual(Array.from(webLeader), [{ label:'工坊', id:'Workshop', trait:'engineer' }])
+    console.log('Web and plugin agree · the leader trait marks the affected tab')
+    const undoText = phase2.runtime.t('ui.undo.bld.sell', [3, phase2.runtime.g.bld.get('mine').label])
+    await phase2Page.evaluate(desc => {
+      const undo = game.registerUndoChange()
+      undo.addEvent(game.bld.id, { action:'sell', metaId:'mine', val:3 }, desc)
+      game.ui.update()
+    }, undoText)
+    phase2.runtime.g.registerUndoChange().addEvent(phase2.runtime.g.bld.id,
+      { action:'sell', metaId:'mine', val:3 }, undoText)
+    assert.equal(normalize(await phase2Tip('#undoBtn')),
+      normalize(phase2Words(phase2.state({ focus:'undo' }).detail)))
+    assert.equal(phase2.state().undoDescription, undoText)
+    console.log('Web and plugin agree · undo hover names the event it will reverse')
+    const folded = await phase2Page.evaluate(() => {
+      game.ui.activeTabId = 'Trade'; game.ui.render(); game.ui.update()
+      const panel = game.diplomacyTab.racePanels.find(p => p.race.name === 'zebras')
+      panel.collapse(!panel.race.collapsed); game.ui.update()
+      return game.diplomacy.races.filter(race => race.unlocked).map(race => [race.name, !!race.collapsed])
+    })
+    const trade = phase2.state({ tab:'Trade' }).sections.find(section => section.id === 'zebras')
+    assert.equal(trade.collapsed, false)
+    phase2.execute({ op:'act', generation:phase2.generation, view:{ tab:'Trade' }, id:trade.collapseAction })
+    assert.deepEqual(Array.from(phase2.state({ tab:'Trade' }).sections.filter(section => section.collapseAction),
+      section => [section.id, !!section.collapsed]), folded)
+    assert.equal(JSON.parse(phase2.runtime.serialize()).diplomacy.races.find(race => race.name === 'zebras').collapsed, true)
+    console.log('Web and plugin agree · Trade collapse is stored in the original race.collapsed field')
+  } finally {
+    phase2.runtime.dispose()
+    await phase2Page.close()
+  }
+
   assert.deepEqual(errors, [])
   console.log('Web and plugin agree · cancel, confirm, reload, 3 active challenges, ' + after.kittens +
     ' kittens and ' + Object.keys(after.reserves).length + ' reserved resources')

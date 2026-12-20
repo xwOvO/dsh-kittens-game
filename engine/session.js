@@ -1,7 +1,10 @@
 import { randomUUID } from 'node:crypto'
 import { boot } from './runtime.js'
 import { catalog } from './catalog.js'
+import { sortCensus } from './census.js'
 import { inventory, settings, snapshot } from './snapshot.js'
+
+const censusLease = 3000
 
 function requireState(ok, reason = '操作已过期或当前不可用') {
   if (!ok) throw new Error(reason)
@@ -79,6 +82,7 @@ export class Session {
     this.lastSaved = record?.timestamp
     this.generation = randomUUID()
     this.revision = 0
+    this.censusPanels = new Map()
     this.proposal = null
     this.runtime.signals.saved = false
   }
@@ -116,9 +120,52 @@ export class Session {
     this.proposal = null
   }
 
+  sortVisibleCensus(sort) {
+    const { g } = this.runtime
+    if (!g.villageTab.visible || !g.science.get('civil').researched) return false
+    sortCensus(g.village.sim, sort)
+    return true
+  }
+
+  changeCensus({ censusPanel, open, view }) {
+    // A panel ID is local, ephemeral and unrelated to any DSH conversation.
+    requireState(typeof censusPanel === 'string' && /^[\w-]{1,64}$/.test(censusPanel) &&
+      (open === false || open === true && view.tab === 'Village'))
+    this.censusPanels.delete(censusPanel)
+    if (!open) return
+    const sort = ['favorite','color','variety'].includes(view.sort) ? view.sort : 'exp'
+    this.censusPanels.set(censusPanel, { sort, until:Date.now() + censusLease })
+    if (this.censusPanels.size > 16) this.censusPanels.delete(this.censusPanels.keys().next().value)
+    if (!this.runtime.signals.prompt && this.sortVisibleCensus(sort)) {
+      this.revision++
+      this.proposal = null
+    }
+  }
+
+  renewCensus({ censusPanel, view, generation }) {
+    if (!censusPanel || view?.tab !== 'Village' || generation !== this.generation) return
+    const panel = this.censusPanels.get(censusPanel)
+    if (panel) panel.until = Date.now() + censusLease
+  }
+
+  refreshCensus() {
+    if (!this.runtime.consumeCensusRefresh()) return
+    // Reads can renew a lease, but only a real upstream rebuild may change
+    // simulation order. The last census explicitly opened or changed wins.
+    const now = Date.now()
+    let active
+    for (const panel of this.censusPanels.values()) if (panel.until > now) active = panel
+    if (active) this.sortVisibleCensus(active.sort)
+  }
+
   tick() {
     const rt = this.runtime
+    // The Web UI's window.confirm blocks the event loop. A pending prompt
+    // therefore freezes production, calendar, scheduled events and undo TTL
+    // until it is answered instead of letting ticks run behind the dialog.
+    if (rt.signals.prompt) return
     rt.g.tick()
+    this.refreshCensus()
     if (rt.signals.reload) this.replace(rt.readSave(), rt.language, this.beforeReset)
     else if (rt.signals.saved) this.save(rt.readSave())
     if (this.proposal && this.proposal.expires <= Date.now()) this.proposal = null
@@ -178,6 +225,7 @@ export class Session {
     }
     // UI-only clicks must not invalidate proposals or execute gameplay.
     if (op === 'clicks') return
+    if (op === 'census') return this.changeCensus({ ...cmd, view })
     requireState(!signals.prompt || op === 'answer', '请先处理确认窗口')
     let exported
     switch (op) {
@@ -230,6 +278,7 @@ export class Session {
     if (op !== 'review') this.proposal = null
     if (rt === this.runtime) {
       g.timer.updateScheduledEvents()
+      if (!signals.prompt) this.refreshCensus()
       if (signals.reload) this.replace(rt.readSave(), rt.language, this.beforeReset)
       else if (signals.saved) this.save(rt.readSave())
       this.beforeReset = undefined

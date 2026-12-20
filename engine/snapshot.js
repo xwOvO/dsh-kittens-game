@@ -1,7 +1,7 @@
 import { catalog } from './catalog.js'
 import { identity } from './census.js'
 import { describeQueue, plain } from './adapter.js'
-import { resourceDetail, craftDetail, toolbarDetail } from './details.js'
+import { resourceDetail, craftDetail, calendarDetail, pollutionNotice, toolbarDetail } from './details.js'
 
 const labels = [
   'menu.save','menu.reset','menu.wipe','menu.getTheApp','menu.options','ui.save.tooltip','ui.autosave.tooltip',
@@ -130,9 +130,9 @@ function resources(runtime, actions, focus) {
       })
     }
   }
-  function pin(id, label, fn) {
+  function pin(id, label, fn, extra) {
     actions.set(id, fn)
-    pins.push({ id, label: plain(label) })
+    pins.push({ id, label: plain(label), ...extra })
   }
   const hunts = g.village.getMaxHuntAmt()
   const times = n => ' (' + g.getDisplayValueExt(n, false, false, 0) + ' ' + t(n === 1 ? 'left.hunt.time' : 'left.hunt.times') + ')'
@@ -145,11 +145,14 @@ function resources(runtime, actions, focus) {
   }
   if (g.religion.faith > 0 && !g.challenges.isActive('atheism')) pin('praise', t('left.praise'), () => g.religion.praise())
   for (const race of g.diplomacy.races.filter(r => r.unlocked && r.pinned)) {
-    pin('pinned:' + race.name, t('left.trade') + ' ' + race.title, () => g.diplomacy.tradeAll(race))
+    const trade = [race.buys[0], race.sells[0]].filter(Boolean).map(({name}) =>
+      ({ id:name, label:plain(g.resPool.get(name).title) }))
+    pin('pinned:' + race.name, t('left.trade') + ' ' + race.title, () => g.diplomacy.tradeAll(race), {trade})
   }
   if (g.prestige.getPerk('engeneering').researched) {
     for (const l of g.village.loadoutController.loadouts) {
-      if (l.pinned) pin('pinned:' + identity(l,'loadout'),l.title,() => l.setLoadout())
+      if (l.pinned) pin('pinned:' + identity(l,'loadout'), t('left.loadout.do', [l.title]),
+        () => l.setLoadout(true), {selected:!!l.lastSelected})
     }
   }
   const calendar = g.calendar
@@ -196,38 +199,54 @@ export function snapshot(runtime, view = {}) {
     t('calendar.year.full', [year, season + weather, Math.floor(cal.day)]) : season
   const observe = cal.observeRemainingTime > 0
   if (observe) actions.set('observe', () => cal.observeHandler())
-  const filters = Object.entries(g.console.filters).filter(([, f]) => f.unlocked)
-    .map(([id, f]) => ({ id, label: plain(f.title), checked: f.enabled }))
+  const trueYear = g.science.get('paradoxalKnowledge').researched ? Math.trunc(cal.trueYear()) : null
+  const fullYear = [
+    ...(cal.year > 100000 ? [t('calendar.year.tooltip') + ' ' + cal.year.toLocaleString()] : []),
+    ...(trueYear !== null ? [t('calendar.trueYear') + ' ' + (trueYear > 100000 ? trueYear.toLocaleString() : trueYear)] : [])
+  ].join('\n')
+  const filters = Object.keys(g.console.filters).sort().flatMap(id => {
+    const f = g.console.filters[id]
+    return f.unlocked ? [{ id, label:plain(f.title), checked:f.enabled }] : []
+  })
   const prompt = signals.prompt
-  const pollution = !g.opts.disablePollution && (g.bld.cathPollution > 100000 || g.science.get('ecology').researched)
+  const notice = g.opts.disablePollution ? '' : pollutionNotice(runtime)
+  const pollution = notice && (g.bld.cathPollution > 100000 || g.science.get('ecology').researched)
   const sorrow = g.resPool.get('sorrow')
   const cycle = g.science.get('astronomy').researched && cal.cycles[cal.cycle]
   const state = {
     version: source.version.version, fingerprint: source.digest.slice(0, 12), language,
     paused: g.isPaused, undo: !!g.undoChange,
+    undoDescription: g.undoChange ? plain(g.undoChange.getEventDescription(g.undoChange.events[0])) : '',
     prompt: prompt && { id: prompt.id, title: plain(prompt.title), text: plain(prompt.text), input: !!prompt.input },
     labels: runtime.labels ??= Object.fromEntries(labels.map(key => [key, plain(runtime.messages[key] || key)])),
     calendar: { date: plain(date), observe,
-      fullYear: cal.year > 100000 && g.science.get('calendar').researched ? t('calendar.year.tooltip') + ' ' + cal.year.toLocaleString() : '',
-      glyph: cycle ? plain(cycle.glyph) : '', cycle: cycle ? plain(cycle.title) + ' (' + t('calendar.year') + ' ' + cal.cycleYear + ')' : '' },
+      fullYear: plain(fullYear),
+      glyph: cycle ? plain(cycle.glyph) : '', cycle: cycle ? plain(cycle.title) + ' (' + t('calendar.year') + ' ' + cal.cycleYear + ')' : '',
+      cycleColor: cycle ? cal.cycleYearColor() : '' },
     toolbar: {
+      pollutionNotice:notice,
       pollution: pollution ? {
         label: plain(t('pollution.label')), value: g.science.get('ecology').researched ?
           g.getDisplayValueExt(g.bld.cathPollution / g.bld.getPollutionLevelBase() * 100) + 'ppm' : ''
       } : null,
       sorrow: sorrow.value ? t('resources.sorrow.short') + ': ' + sorrow.value.toFixed() + '%' : '',
       sorrowMax: !!sorrow.value && sorrow.value === sorrow.maxValue,
-      happiness: g.village.getKittens() ? Math.floor(g.village.happiness * 100) + '%' : '',
+      happiness: g.village.getKittens() > 5 ? Math.floor(g.village.happiness * 100) + '%' : '',
       energyAlert: g.resPool.energyProd < g.resPool.energyCons ? 'danger' : g.resPool.energyWinterProd < g.resPool.energyCons ? 'winter' : '',
-      energy: g.resPool.energyProd || g.resPool.energyCons ? g.getDisplayValueExt(g.resPool.energyProd - g.resPool.energyCons) + t('unit.watt') : ''
+      energy: g.science.get('electricity').researched ? g.getDisplayValueExt(g.resPool.energyProd - g.resPool.energyCons) + t('unit.watt') : ''
     },
     ...page, ...resourcesState, filters, queue: queueState(runtime, view),
     rightTip: !!g.opts.tooltipsInRightColumn,
+    logLimit: g.console.maxMessages,
     messages: g.console.messages.map(m => ({
       id: m.id, text: plain(m.text), type: m.type, bullet: !m.noBullet, date: m.year && m.seasonTitle ? t('calendar.year.ext', [m.year,m.seasonTitle]) : ''
     })).reverse()
   }
   if (String(view.focus).startsWith('toolbar:')) state.detail = toolbarDetail(runtime,view.focus,state.toolbar)
+  if (view.focus === 'calendar:date' || view.focus === 'calendar:cycle') state.detail = calendarDetail(runtime, view.focus)
+  if (view.focus === 'undo' && g.undoChange) {
+    state.detail = { id:'undo', title:state.undoDescription, summary:'', lines:[] }
+  }
   if (g.undoChange) state.labels = {...state.labels,'ui.undo':t('ui.undo', [Math.floor(g.undoChange.ttl / g.ticksPerSecond)])}
   if (view.options) state.options = {
     flags: settings(runtime), batchSize: g.opts.batchSize, notation: g.opts.notation,
