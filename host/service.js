@@ -3,7 +3,7 @@ import { dataDirectory } from './storage.js'
 
 export const endpoint = 'kittens/run'
 
-export function createService({ dir = dataDirectory(), root, workerFactory } = {}) {
+export function createService({ dir = dataDirectory(), workerFactory } = {}) {
   let worker, sequence = 0, closed = false
   const waiting = new Map()
   function fail(error) {
@@ -15,13 +15,13 @@ export function createService({ dir = dataDirectory(), root, workerFactory } = {
     if (!worker) {
       // workerFactory is a test seam for exercising this protocol without a
       // Kittens Game checkout. Production always uses the isolated Worker.
-      worker = workerFactory ? workerFactory({ dir, root }) : new Worker(new URL('./worker.js', import.meta.url), {
-        workerData: { dir, root }, execArgv: [], resourceLimits: { maxOldGenerationSizeMb: 256 }
+      worker = workerFactory ? workerFactory({ dir }) : new Worker(new URL('./worker.js', import.meta.url), {
+        workerData: { dir }, execArgv: [], resourceLimits: { maxOldGenerationSizeMb: 256 }
       })
-      worker.on('message', ({ seq, error, value }) => {
+      worker.on('message', ({ seq, error, value, setup }) => {
         const item = waiting.get(seq)
         waiting.delete(seq)
-        if (error) item?.reject(new Error(error))
+        if (error) item?.reject(Object.assign(new Error(error), { setup }))
         else item?.resolve(value)
       })
       worker.on('error', fail)
@@ -56,7 +56,7 @@ export function createService({ dir = dataDirectory(), root, workerFactory } = {
       try {
         result = { ok: true, value: await send('request', body.payload) }
       } catch (error) {
-        result = { ok: false, error: { code: 'kittens/request', message: error.message } }
+        result = { ok: false, error: { code: 'kittens/request', message: error.message, setup: error.setup } }
       }
       return Response.json({ type: 'server-response', rpcId: body.rpcId, result }, { headers })
     },

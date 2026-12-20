@@ -1,6 +1,5 @@
 .kg-view { display: flex; flex: 1 1 0; min-width: 0; min-height: 0; overflow: hidden; width: 100%; }
 [data-conversation-scroll]:has(.kg-view) > [data-composer-seat] { display: none; }
-.kg-root .kg-menu kbd { font: 12px/1.1 monospace; display:inline-block; border:1px solid var(--kg-light); border-radius:3px; padding:1px 3px; }
 .kg-root {
   --kg-bg: var(--dsw-alias-bg-base, white);
   --kg-surface: var(--dsw-alias-bg-layer-1, white);
@@ -443,6 +442,8 @@
 .kg-root .kg-flags input[type=checkbox]:checked::before { content:"v"; font:12px/16px sans-serif; }
 .kg-root .kg-modal details input[type=number] { width:88px; }
 .kg-root .kg-actions { display: flex; flex-wrap: wrap; gap: 16px; align-items: center; margin: 14px 0; }
+.kg-root .kg-connect .kg-directory { display: block; padding: 8px 10px; border: 1px solid var(--kg-rule); font-size: 13px; user-select: all; }
+.kg-root .kg-connect a { user-select: text; }
 .kg-root .kg-standard { padding: 4px 14px; border: 1px solid var(--kg-rule); border-radius: 3px; }
 .kg-root .kg-modal p { white-space: pre-line; margin-block: 12px; }
 .kg-root .kg-modal textarea { width: 100%; resize: vertical; min-height: 175px; font: 12px/1.5 monospace; }

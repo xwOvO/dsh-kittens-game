@@ -4,11 +4,12 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { launchBrowser } from './platform.mjs'
 import { preview } from './dev.mjs'
-import { root, source, advancedSave } from '../tests/source.mjs'
+import { commit } from '../host/upstream.js'
+import { source, advancedSave } from '../tests/source.mjs'
 
-assert.ok(source, 'Use KITTENS_ROOT to select a trusted checkout')
+assert.ok(source, 'Place the full pinned Web checkout in kittens/')
 const dir = mkdtempSync(join(tmpdir(), 'dsh-kittens-game-browser-'))
-const host = await preview({root,dir})
+const host = await preview({dir})
 let browser
 try {
   browser = await launchBrowser()
@@ -22,15 +23,35 @@ try {
   const click = selector => find(selector).click()
   const options = () => find('.kg-menu button').nth(1).click()
   const action = id => '[data-action="' + id + '"]'
+  const keydown = (target, init) => target.evaluate((element, init) =>
+    element.dispatchEvent(new KeyboardEvent('keydown', {bubbles:true, cancelable:true, ...init})), init)
+  // Chinese IMEs may expose the punctuation or report the physical key as Process.
+  const imeKeys = [
+    { key:'·' },
+    { key:'·', code:'Backquote', keyCode:229 },
+    { key:'Process', code:'Backquote', keyCode:229, isComposing:true }
+  ]
   const importText = async text => {
     await find('textarea[aria-label=import]').fill(text)
     await find('.kg-modal input[type=checkbox]').check()
     await click('.kg-modal .kg-standard')
   }
   mkdirSync('.local',{recursive:true})
+  const directory = join(dir, 'kittens')
+  const upstream = 'https://github.com/nuclear-unicorn/kittensgame'
+  await page.route('**/api/kittens/run', route => route.fulfill({json:{
+    result:{ok:false, error:{message:'从 GitHub 下载原版游戏失败', setup:{directory,commit}}}
+  }}), {times:1})
   await page.goto(host.origin)
+  await find('.kg-connect [role=alert]').waitFor()
+  assert.equal(await find('.kg-directory').textContent(), directory)
+  assert.equal(await page.getByRole('link',{name:'下载原版 ZIP'}).getAttribute('href'), upstream+'/archive/'+commit+'.zip')
+  assert.equal(await page.getByRole('link',{name:upstream}).getAttribute('href'), upstream)
+  await page.getByRole('button',{name:'重试'}).click()
   await find(action('gather')).waitFor()
+  assert.equal(await find('.kg-connect, .kg-error').count(),0)
   assert.equal(await find('iframe').count(),0)
+  assert.equal(await find('.kg-menu').getByRole('button',{name:/对话/}).count(),0)
   for (let i=0; i<14; i++) await click(action('gather'))
   await find(action('buildings:field')+'[aria-disabled=false]').waitFor()
   await find(action('buildings:field')).hover()
@@ -66,8 +87,11 @@ try {
   assert.ok(start.length>100)
   await page.keyboard.press('Escape')
   await find('.kg-modal .kg-standard').nth(1).click()
-  await find('textarea[aria-label=import]').focus()
+  const importField = find('textarea[aria-label=import]')
+  await importField.focus()
   await page.keyboard.press('Backquote')
+  assert.equal(await importField.inputValue(),'`')
+  for (const event of imeKeys) assert.equal(await keydown(importField,event),true)
   assert.ok(await find('.kg-modal').isVisible())
   await importText('{}')
   await find('.kg-modal [role=alert]').waitFor()
@@ -136,6 +160,7 @@ try {
     await page.keyboard.press('Escape')
   }
   await switchLanguage('en')
+  assert.equal(await find('.kg-menu').getByRole('button',{name:/Chat/}).count(),0)
   await checkLayout(680,502,'en')
   await checkLayout(902,532,'en')
   await checkLayout(1201,720,'en')
@@ -152,20 +177,29 @@ try {
   await find('.kg-modal .kg-standard').first().click()
   await find('.kg-modal').waitFor({state:'hidden'})
   assert.equal(await find('[role=alert]').count(), 0)
-  await page.locator('[data-action=gather]').focus()
+  const gather = find(action('gather'))
+  await gather.focus()
   for (const key of ['Control+Backquote','Meta+Backquote','Shift+Backquote','Alt+Backquote']) {
     await page.keyboard.press(key)
     assert.ok(await find('.kg-root').isVisible(), key)
   }
+  for (const event of [
+    { key:'Process', code:'KeyA', keyCode:229, isComposing:true },
+    { key:'·', repeat:true },
+    { key:'·', shiftKey:true }
+  ]) assert.equal(await keydown(gather,event),true)
   await page.keyboard.press('Backquote')
   await find('.kg-root').waitFor({state:'detached'})
-  await page.getByText('kittens',{exact:true}).click()
-  await find(action('gather')).waitFor()
-  assert.equal(await find('.kg-root').getAttribute('data-theme'),'classic')
-  await page.locator('.kg-menu [aria-keyshortcuts]').click()
-  await find('.kg-root').waitFor({state:'detached'})
+  for (const event of imeKeys) {
+    await page.getByText('kittens',{exact:true}).click()
+    await gather.waitFor()
+    assert.equal(await find('.kg-root').getAttribute('data-theme'),'classic')
+    await gather.focus()
+    assert.equal(await keydown(gather,event),false)
+    await find('.kg-root').waitFor({state:'detached'})
+  }
   assert.deepEqual(errors,[])
-  console.log('React and Worker verified · build, undo, pause, queue, proposal, import/export, 11 tabs, compact Chinese/English layouts, tooltips, restore and reset cancellation')
+  console.log('React and Worker verified · build, undo, pause, queue, proposal, import/export, 11 tabs, compact Chinese/English layouts, tooltips, restore, reset cancellation and Chinese/English chat shortcuts')
 } finally {
   await browser?.close()
   await host.close()

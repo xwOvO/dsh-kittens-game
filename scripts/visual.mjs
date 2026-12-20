@@ -4,12 +4,12 @@ import assert from 'node:assert/strict'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
-import { source, root } from '../tests/source.mjs'
+import { source } from '../tests/source.mjs'
 import { reference, freezeGame, visualRecord } from '../tests/reference.mjs'
 import { launchBrowser } from './platform.mjs'
 import { preview } from './dev.mjs'
 
-assert.ok(source, 'Supply a trusted local game via KITTENS_ROOT')
+assert.ok(source, 'Place the full pinned Web checkout in kittens/')
 const version = JSON.parse(readFileSync('package.json','utf8')).version.replaceAll('.','')
 const output = join('.local','verified-'+version)
 for (const side of ['web','react']) mkdirSync(join(output,side),{recursive:true})
@@ -62,7 +62,7 @@ async function compare(late) {
   const dir = mkdtempSync(join(tmpdir(),'kg-ui-'))
   const record = visualRecord(late)
   writeFileSync(join(dir,'current.json'),JSON.stringify(record))
-  const host = await preview({ root, dir })
+  const host = await preview({dir})
   const web = await reference(browser,record.save,errors)
   const ui = await browser.newPage({ locale:'zh-CN', viewport:desktop })
   ui.setDefaultTimeout(5000)

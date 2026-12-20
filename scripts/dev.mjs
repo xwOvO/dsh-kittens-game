@@ -50,8 +50,8 @@ const html = `<!doctype html><html lang="zh"><meta charset="utf-8">
 <title>Kittens Game · dsh-kittens-game</title><style>html,body,#app{height:100%;margin:0}#app{display:flex}</style>
 <div id="app"></div><script src="/shell.js"></script><script src="/client.js"></script></html>`
 
-export async function preview({root,dir,port=0}) {
-  const service = createService({ root, dir })
+export async function preview({dir,port=0}) {
+  const service = createService({ dir })
   const output = await build({ stdin: { contents: shell, resolveDir: process.cwd() }, write: false, bundle: true })
   const bundle = await readFile('dist/client.js')
   let origin
@@ -91,9 +91,8 @@ export async function preview({root,dir,port=0}) {
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  const root = resolve(process.argv[2] || process.env.KITTENS_ROOT || '../kittens')
   const dir = resolve('.local/preview')
-  const host = await preview({root, dir, port: Number(process.env.PORT || 4321)})
-  console.log(`本地预览 · ${host.origin} · 游戏源 ${root} · 独立存档 ${dir}`)
+  const host = await preview({dir, port: Number(process.env.PORT || 4321)})
+  console.log(`本地预览 · ${host.origin} · 游戏源 kittens/ · 独立存档 ${dir}`)
   for (const event of ['SIGINT', 'SIGTERM']) process.once(event, () => host.close())
 }

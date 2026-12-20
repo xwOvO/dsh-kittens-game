@@ -19,7 +19,6 @@ function folder(t) {
 test('storage refuses concurrent writes and preserves both kinds of backup', t => {
   const dir = folder(t)
   const store = storeAt(dir)
-  assert.throws(() => store.binding(), /未连接/)
   const a = {save:'one', digest:'a'.repeat(64), version:'1.0.0', timestamp:1, language:'zh'}
   const b = {...a, save:'two',digest:'b'.repeat(64),version:'1.0.1'}
   assert.throws(() => store.commit(a))
@@ -43,16 +42,9 @@ test('incomplete plugin records fail without overwriting the save or its backup'
   const dir = folder(t)
   const store = storeAt(dir)
   const digest = 'a'.repeat(64)
-  const marker = { root:dir, digest, version:'1.6.1.12' }
-  for (const format of [undefined, 'unknown']) {
-    writeFileSync(store.source, JSON.stringify({ ...marker, format }))
-    assert.throws(() => store.binding(), /重新连接/)
-  }
-  store.bind({root:dir, digest, version:{version:marker.version}})
-  assert.equal(store.binding().digest, digest)
   const current = join(dir,'current.json')
   const backup = join(dir,'before-change.json')
-  const record = {save:'sample', digest, version:marker.version, timestamp:1, language:'en'}
+  const record = {save:'sample', digest, version:'1.6.1.12', timestamp:1, language:'en'}
   store.lock()
   try {
     for (const key of Object.keys(record)) {

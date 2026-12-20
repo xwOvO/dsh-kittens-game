@@ -1,11 +1,12 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { existsSync, mkdtempSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { setTimeout as delay } from 'node:timers/promises'
 import { createService, endpoint } from '../host/service.js'
-import { storeAt } from '../host/storage.js'
+import { commit, prepareSource } from '../host/upstream.js'
+import { sourceFiles } from '../engine/source.js'
 import { integration, source } from './source.mjs'
 
 function folder(t) {
@@ -32,18 +33,55 @@ async function rpc(service, payload, ok = true) {
 // the real worker thread. Game-free service, storage and protocol tests live
 // in storage.test.mjs, rpc.test.mjs and protocol.test.mjs.
 
-test('Worker retries after binding, serializes concurrent calls and recovers progress on restart', integration, async t => {
+test('first use downloads the pinned files into kittens/ and reuses them offline', integration, async t => {
   const dir = folder(t)
-  const store = storeAt(dir)
+  const root = join(dir, 'kittens')
+  const signal = new AbortController().signal
+  const prepare = () => prepareSource(signal, root)
+  const base = `https://raw.githubusercontent.com/nuclear-unicorn/kittensgame/${commit}/`
+  const files = []
+  let interrupt = false
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    assert.ok(url.startsWith(base))
+    assert.equal(options.redirect, 'error')
+    const name = url.slice(base.length)
+    files.push(name)
+    if (interrupt) {
+      interrupt = false
+      return new Response(null, {status:503})
+    }
+    return new Response(source.contents.get(name))
+  })
+  assert.equal((await prepare()).digest, source.digest)
+  assert.deepEqual(readdirSync(dir), ['kittens'])
+  assert.ok(existsSync(join(root, 'game.js')))
+  assert.equal((await prepare()).digest, source.digest)
+  assert.deepEqual(files, sourceFiles)
+
+  writeFileSync(join(root, 'other-file'), 'keep')
+  rmSync(join(root, 'res/i18n/zh.json'))
+  interrupt = true
+  assert.equal((await prepare()).digest, source.digest)
+  assert.deepEqual(files.slice(sourceFiles.length), ['res/i18n/zh.json', 'res/i18n/zh.json'])
+  assert.equal(readFileSync(join(root, 'other-file'), 'utf8'), 'keep')
+  const count = files.length
+  writeFileSync(join(root, 'game.js'), 'modified')
+  await assert.rejects(prepare(), /变化/)
+  assert.equal(files.length, count)
+})
+
+test('Worker uses the plugin folder, retries failed startup and recovers progress on restart', integration, async t => {
+  const dir = folder(t)
   const run = createService({dir})
   try {
-    assert.match(await rpc(run,{op:'state'},false), /未连接/)
-    store.bind({...source,digest:'0'.repeat(64)})
-    assert.match(await rpc(run,{op:'state'},false), /变化/)
-    assert.equal(existsSync(join(dir,'current.json')), false)
-    store.bind(source)
-    const initial = await rpc(run,{op:'state'})
+    writeFileSync(join(dir, 'current.json'), '{}')
+    assert.match(await rpc(run,{op:'state'},false), /存档记录无效/)
+    assert.equal(existsSync(join(dir, 'writer.lock')), false)
+    rmSync(join(dir, 'current.json'))
+    const [initial, inspector] = await Promise.all([rpc(run,{op:'state'}), run.agent.inspect('Bonfire')])
     const {generation} = initial.state
+    assert.equal(inspector.generation, generation)
+    assert.deepEqual(readdirSync(dir), ['writer.lock'])
     assert.equal(initial.generation,undefined)
     assert.equal(initial.state.tick,undefined)
     await Promise.all(Array.from({length:13}, () => rpc(run,{op:'act',id:'gather',generation})))

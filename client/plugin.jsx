@@ -4,15 +4,15 @@ import { GamePanel } from './GamePanel.jsx'
 export const inject = ['slots', 'connection', 'uiConversation']
 const id = 'kittens'
 
-// One physical key on both platforms. Never compete with the host's Esc,
-// terminal shortcut, IME composition or a text field accepting a literal key.
+// The chat shortcut also works when an IME reports Backquote as a composition
+// key or sends a middle dot. Editable fields and modified shortcuts retain priority.
 function GameView({ request, back }) {
   const panel = useRef(null)
   useLayoutEffect(() => {
     const node = panel.current
     const win = node.ownerDocument.defaultView
     function onKey(event) {
-      if ((event.code !== 'Backquote' && event.key !== '`') || event.repeat || event.isComposing || event.keyCode === 229 ||
+      if ((event.code !== 'Backquote' && event.key !== '`' && event.key !== '·') || event.repeat ||
           event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return
       if (!node.getClientRects().length || node.closest('[hidden],[inert]')) return
       const target = event.target
@@ -28,7 +28,7 @@ function GameView({ request, back }) {
     return () => win.removeEventListener('keydown', onKey, true)
   }, [back])
   return <div ref={panel} className="kg-view" data-conversation-composer-overlay="">
-    <GamePanel request={request} back={back}/>
+    <GamePanel request={request}/>
   </div>
 }
 
@@ -60,7 +60,7 @@ export function apply(ctx) {
   // ids nor any transcript data ever enter a game request.
   async function request(command) {
     const result = await ctx.connection.rpc.call('/api', 'kittens/run', command)
-    if (!result.ok) throw new Error(result.error.message)
+    if (!result.ok) throw Object.assign(new Error(result.error.message), { setup: result.error.setup })
     return result.value
   }
   function Panel({ sessionId, actions }) {

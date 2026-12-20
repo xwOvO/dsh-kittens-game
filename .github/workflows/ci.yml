@@ -17,7 +17,7 @@ env:
   # It is never committed or included in the plugin package.
   KITTENS_REPO: https://github.com/nuclear-unicorn/kittensgame.git
   KITTENS_COMMIT: d67497d5bf9306720825f9f255a687abbbdee59b
-  KITTENS_ROOT: ../kittens
+  KITTENS_ROOT: kittens
 
 jobs:
   unit:

@@ -8,7 +8,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { launchBrowser } from './platform.mjs'
 import { preview } from './dev.mjs'
 import { Session } from '../engine/session.js'
-import { root, advancedSave, source } from '../tests/source.mjs'
+import { advancedSave, source } from '../tests/source.mjs'
 
 const dir = mkdtempSync(join(tmpdir(),'dsh-kittens-game-race-'))
 const gather = '[data-action=gather]'
@@ -59,7 +59,7 @@ async function verify(pages, expected, revision) {
   assert.equal(sent,expected)
 }
 try {
-  host = await preview({root,dir})
+  host = await preview({dir})
   browser = await launchBrowser()
   const pages = await Promise.all([open(),open(),open()])
   const [a,b,c] = pages
@@ -77,7 +77,7 @@ try {
   const saved = new Session(source, JSON.parse(readFileSync(join(dir,'current.json'),'utf8')))
   try { assert.equal(saved.runtime.g.stats.getStat('totalClicks').val,101) }
   finally { saved.runtime.dispose() }
-  host = await preview({root,dir})
+  host = await preview({dir})
   const page = await open()
   await verify([page],101,0)
   console.log('Verified 101 gathers and exactly 101 recorded clicks · three concurrent panels, reload during writes, lost reply and restart')

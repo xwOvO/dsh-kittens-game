@@ -76,8 +76,8 @@ test('RPC rejects malformed envelopes before waking the worker', async () => {
 
 test('RPC correlates out-of-order replies, surfaces worker errors and keeps rpc ids', async () => {
   let worker
-  const service = createService({ dir:'simulated', root:'simulated-root', workerFactory: ({dir,root}) => {
-    assert.deepEqual({dir,root}, {dir:'simulated',root:'simulated-root'})
+  const service = createService({ dir:'simulated', workerFactory: ({dir}) => {
+    assert.equal(dir,'simulated')
     return (worker = new ManualWorker())
   } })
   const first = post(service, envelope({ op:'state' }, 'a'))
@@ -115,6 +115,21 @@ test('RPC correlates out-of-order replies, surfaces worker errors and keeps rpc 
   const closing = service.close()
   await until(() => worker?.messages.length === 6)
   assert.deepEqual(worker.messages[5], { op:'close' })
+  worker.emit('exit', 0)
+  await closing
+})
+
+test('a setup failure carries the folder and revision needed for manual recovery', async () => {
+  const worker = new ManualWorker()
+  const service = createService({dir:'simulated', workerFactory: () => worker})
+  const pending = post(service, envelope({op:'state'}))
+  await until(() => worker.messages.length === 1)
+  const setup = {directory:'plugin/kittens', commit:'a'.repeat(40)}
+  worker.emit('message', {seq:1, error:'GitHub unavailable', setup})
+  const body = await (await pending).json()
+  assert.equal(body.result.ok, false)
+  assert.deepEqual(body.result.error.setup, setup)
+  const closing = service.close()
   worker.emit('exit', 0)
   await closing
 })

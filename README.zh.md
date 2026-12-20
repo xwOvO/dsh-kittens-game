@@ -6,7 +6,7 @@
 
 这是一个非官方 DSH 插件。它在「对话」「轨迹」旁加一个 **kittens** 标签，用原生 React 重画本机 Kittens Game 的界面，沿用原版的资源、建造、日历和存档逻辑。同一宿主里的所有对话、工作区和窗口共享一局游戏。
 
-> **游戏本体不随插件提供。** 本仓库和安装包不含 Kittens Game，也不会自动下载。请自行准备一份有权使用的原版 Web 源码，并先读 [许可说明](#许可)。
+> **安装后直接打开 kittens 标签即可。** 本仓库和安装包不含 Kittens Game。请先读 [许可说明](#许可)。
 
 ## 能做什么
 
@@ -18,7 +18,7 @@
 
 ## 开始之前
 
-- **Kittens Game Web 源码**，放在单独目录。插件会执行所选目录中的代码，请只使用可信来源。
+- **Kittens Game Web 源码**，放在`kittens/`目录。插件会从 Kittens Game 原仓库下载所需文件，校验后在本机运行。插件会执行所选目录中的代码，请只使用可信来源。
 
 ## 安装
 
@@ -41,4 +41,4 @@
 
 Kittens Game 由 bloodrizer 和[贡献者](https://github.com/nuclear-unicorn/kittensgame/graphs/contributors)开发（[官网](https://kittensgame.com/)）（[原仓库 Kittens Game](https://github.com/nuclear-unicorn/kittensgame)）。[WET PAWS LICENSE](https://github.com/nuclear-unicorn/kittensgame/blob/d67497d5bf9306720825f9f255a687abbbdee59b/license.txt)，允许为个人或教育目的修改代码，禁止使用游戏代码牟利或创作衍生作品，托管翻译版须保留全部链接。请以所用版本的 `license.txt` 为准。
 
-仓库和安装包仅提供适配层和 React 界面，游戏需由用户自行从可信来源取得，插件在本机读取并执行指定目录中的脚本。请勿将原版源码、语言包、素材、存档或截图加入提交、附件或发布包，也勿将本地预览用作公共游戏站点。公开分发插件前，建议向原作权利人确认界面复现和运行时集成的授权范围。
+仓库和安装包仅提供适配层和 React 界面。插件会在本机执行游戏脚本，请只使用可信且有权使用的源码。请勿将原版源码、语言包、素材、存档或截图加入提交、附件或发布包，也勿将本地预览用作公共游戏站点。公开分发插件前，建议向原作权利人确认界面复现和运行时集成的授权范围。

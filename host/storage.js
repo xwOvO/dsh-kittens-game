@@ -1,8 +1,7 @@
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
-import { isAbsolute, join } from 'node:path'
+import { join } from 'node:path'
 import { homedir } from 'node:os'
 import { randomUUID } from 'node:crypto'
-import { fingerprintFormat } from '../engine/source.js'
 
 export function dataDirectory(home = process.env.DSH_HOME || join(homedir(), '.dsh')) {
   return join(home, 'dsh-kittens-game')
@@ -54,21 +53,8 @@ export function storeAt(dir) {
   mkdirSync(dir, { recursive: true, mode: 0o700 })
   const current = join(dir, 'current.json')
   const lock = join(dir, 'writer.lock')
-  const source = join(dir, 'source.json')
   let locked = false
   return {
-    source,
-    bind({ root, digest, version }) {
-      atomic(source, { root, digest, format: fingerprintFormat, version: version.version })
-    },
-    binding() {
-      if (!existsSync(source)) throw new Error('尚未连接本地游戏。请运行 npm run source -- link /游戏目录')
-      const pin = readJSON(source)
-      if (!hasSourceInfo(pin) || pin.format !== fingerprintFormat || typeof pin.root !== 'string' || !isAbsolute(pin.root)) {
-        throw new Error('游戏源绑定记录无效，请运行 npm run source -- link /游戏目录 重新连接')
-      }
-      return pin
-    },
     lock() {
       if (existsSync(lock)) {
         const pid = Number(retryFileAccess(() => readFileSync(lock, 'utf8')))

@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "dsh-kittens-game",
-    "description": "Play a separately installed Kittens Game in the chat view. Unofficial local React plugin."
+    "description": "Play Kittens Game in the chat view. This unofficial plugin downloads missing game files from GitHub on first use."
   }
 }

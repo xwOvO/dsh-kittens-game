@@ -9,10 +9,10 @@ import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { launchBrowser } from './platform.mjs'
 import { preview } from './dev.mjs'
-import { root, advancedSave } from '../tests/source.mjs'
+import { advancedSave } from '../tests/source.mjs'
 
 const dir = mkdtempSync(join(tmpdir(),'dsh-kittens-game-profile-'))
-const host = await preview({root,dir})
+const host = await preview({dir})
 let browser
 const clients = []
 let bytes = 0, requests = 0, peak = 0

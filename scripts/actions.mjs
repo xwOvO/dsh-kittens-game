@@ -6,7 +6,7 @@ import { source, advancedSave } from '../tests/source.mjs'
 // advanced fixture and confirm its ID reaches an upstream controller. Each
 // family runs in a fresh disposable engine; no save directory is opened and
 // no action touches a running DSH instance.
-assert.ok(source, 'Set KITTENS_ROOT to a trusted local checkout')
+assert.ok(source, 'Place the full pinned Web checkout in kittens/')
 const save = advancedSave()
 const probe = new Session(source, {save})
 probe.tick()

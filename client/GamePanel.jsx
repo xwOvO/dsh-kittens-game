@@ -7,7 +7,27 @@ import css from './style.css'
 const upstream = 'https://github.com/nuclear-unicorn/kittensgame'
 const home = 'https://kittensgame.com/'
 
-function Header({ open, back }) {
+function Connecting() {
+  const { error, setup, clearError, send } = useContext(Game)
+  return <div className="kg-connect">
+    <strong>Kittens Game</strong>
+    {!error ? <p role="status">正在准备原版游戏… 缺少的文件会从 GitHub 自动下载，无需安装 Git。</p> : <>
+      <p role="alert">{error}</p>
+      <div className="kg-actions">
+        <button className="kg-standard" onClick={() => { clearError(); send() }}>重试</button>
+        {setup && <External href={upstream+'/archive/'+setup.commit+'.zip'}>下载原版 ZIP</External>}
+        <External href={upstream+'/blob/'+(setup?.commit || 'master')+'/license.txt'}>Wet Paws License</External>
+      </div>
+      {setup && <>
+        <p>也可以在其他网络下载上面的 ZIP，解压后将包含 <code>game.js</code> 的文件夹内容放入以下目录，再点「重试」。</p>
+        <code className="kg-directory">{setup.directory}</code>
+      </>}
+      <p>原版仓库　<External href={upstream}>{upstream}</External></p>
+    </>}
+  </div>
+}
+
+function Header({ open }) {
   const { state, send, hover } = useContext(Game)
   const { happiness, energy, energyAlert, pollution, sorrow, sorrowMax } = state.toolbar
   const l = state.labels
@@ -39,7 +59,6 @@ function Header({ open, back }) {
       <button className="kg-store" onClick={() => open('app')}>{l['menu.getTheApp']}</button>
       <External href="https://store.steampowered.com/app/1097410/Kittens_Game/">Steam</External>
       <External href={upstream+'/blob/master/changelog.txt'}>Ver {state.version}</External>
-      {back && <button data-host-action="" onClick={back} aria-keyshortcuts="`" title={state.language === 'en' ? 'Return to chat · key below Esc' : '切回对话 · 按 Esc 下方的键'}>{state.language === 'en' ? 'Chat' : '对话'} <kbd>{'`'}</kbd></button>}
     </Links></div>
   </header>
 }
@@ -164,7 +183,7 @@ function Proposal() {
   </div>
 }
 
-export function GamePanel({ request, back }) {
+export function GamePanel({ request }) {
   const session = useSession(request)
   const { state, changeView, send, error, clearError } = session
   const host = useRef(null)
@@ -223,18 +242,8 @@ export function GamePanel({ request, back }) {
   return <Commands.Provider value={commands}><Game.Provider value={{...session, ...commands}}>
     <style>{css}</style>
     <div className="kg-root" data-theme={theme} lang={state?.language} ref={host} onClickCapture={state ? session.countClick : undefined}>
-      {!state ? <div className="kg-connect">
-        <strong>Kittens Game</strong>
-        {error ? <>
-          <p>{error}</p>
-          <p>插件只读取已验证的本地游戏。请在插件目录运行以下命令，指定你信任的原版源码路径。</p>
-          <code>npm run source -- link "../kittens"</code>
-          <div className="kg-actions"><button className="kg-standard" onClick={() => { clearError(); send() }}>重试</button>
-            <External href={upstream+'/blob/master/license.txt'}>Wet Paws License</External>
-            <External href={upstream}>原版仓库</External></div>
-        </> : <p>正在连接本地引擎…</p>}
-      </div> : <>
-        <Header open={dialog} back={back}/>
+      {!state ? <Connecting/> : <>
+        <Header open={dialog}/>
         <div className="kg-board" data-centered={centered} onScrollCapture={() => {
           if (targetId) { setTarget(null); changeView({focus:'',totals:false}) }
         }}>

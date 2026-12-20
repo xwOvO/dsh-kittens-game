@@ -1,11 +1,12 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync, rmSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync, rmSync } from 'node:fs'
 import { dirname, join, win32 } from 'node:path'
 import { tmpdir } from 'node:os'
 import { invocation, windowsDsh } from '../scripts/platform.mjs'
 import { sourceFiles, readSource } from '../engine/source.js'
+import { commit, prepareSource } from '../host/upstream.js'
 
 function directory(t) {
   const path = mkdtempSync(join(tmpdir(),'游戏 & test (100%) !-'))
@@ -44,6 +45,40 @@ test('portable UTF-8 fingerprints ignore BOM, CRLF and installation paths but de
   }
   writeFileSync(join(pc,'game.js'),Buffer.from([0xff]))
   assert.throws(() => readSource(pc),/utf-?8/i)
+})
+
+test('automatic setup uses the CI revision and never publishes failed or unverified downloads', async t => {
+  const workflow = readFileSync(new URL('../.github/workflows/ci.yml', import.meta.url), 'utf8')
+  assert.ok(workflow.includes('KITTENS_COMMIT: ' + commit))
+  const dir = directory(t)
+  const shutdown = new AbortController()
+  const prepare = () => prepareSource(shutdown.signal, join(dir,'kittens'))
+  let fail = true
+  t.mock.method(globalThis, 'fetch', async url => {
+    if (fail && url.endsWith('/game.js')) return new Response(null, {status:503})
+    return new Response(url.endsWith('/version.json') ? '{"version":"1.6.1.12"}' : 'untrusted')
+  })
+  await assert.rejects(prepare(), /GitHub.*503/)
+  assert.deepEqual(readdirSync(dir), [])
+  fail = false
+  await assert.rejects(prepare(), /校验/)
+  assert.deepEqual(readdirSync(dir), [])
+})
+
+test('closing during a download cancels pending requests and cleans the staging directory', async t => {
+  const dir = directory(t)
+  const shutdown = new AbortController()
+  const requests = []
+  t.mock.method(globalThis, 'fetch', (_, {signal}) => new Promise((resolve, reject) => {
+    requests.push(signal)
+    signal.addEventListener('abort', () => reject(signal.reason), {once:true})
+  }))
+  const pending = prepareSource(shutdown.signal, join(dir,'kittens'))
+  assert.ok(requests.length > 0)
+  shutdown.abort()
+  await assert.rejects(pending)
+  assert.ok(requests.every(signal => signal.aborted))
+  assert.deepEqual(readdirSync(dir), [])
 })
 
 test('a Windows path to the official desktop CLI resolves without a shell', () => {

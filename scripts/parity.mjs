@@ -8,7 +8,7 @@ import { Session } from '../engine/session.js'
 import { advancedSave, source } from '../tests/source.mjs'
 import { launchBrowser } from './platform.mjs'
 
-assert.ok(source, 'Set KITTENS_ROOT to a trusted local Web checkout')
+assert.ok(source, 'Place the full pinned Web checkout in kittens/')
 const copy = advancedSave()
 let browser
 const errors = []

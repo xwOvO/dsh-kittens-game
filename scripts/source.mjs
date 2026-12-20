@@ -1,16 +1,13 @@
 #!/usr/bin/env node
-import { resolve } from 'node:path'
+import { gameRoot } from '../host/upstream.js'
 import { fingerprintFormat, readSource } from '../engine/source.js'
 import { Session } from '../engine/session.js'
 import { dataDirectory, storeAt } from '../host/storage.js'
 
-const [cmd, folder] = process.argv.slice(2)
+const cmd = process.argv[2] || 'check'
 try {
-  if (!['link', 'check', 'status'].includes(cmd)) throw new Error('用法 · dsh-kittens-game-source link <目录> | check [目录] | status')
-  const store = storeAt(dataDirectory())
-  if (cmd === 'link' && !folder) throw new Error('请指定可信的本地游戏根目录')
-  const pin = folder ? { root: resolve(folder) } : store.binding()
-  const source = readSource(pin.root, pin.digest)
+  if (!['check', 'status'].includes(cmd) || process.argv.length > 3) throw new Error('用法 · npm run source -- check | status')
+  const source = readSource(gameRoot)
   console.log(`Kittens Game ${source.version.version} · ${source.root}\nSHA-256 (${fingerprintFormat}) ${source.digest}`)
   if (cmd !== 'status') {
     const probe = new Session(source)
@@ -32,7 +29,7 @@ try {
         clone.state({ queue: true, options: true })
       } finally { clone.runtime.dispose() }
     } finally { probe.runtime.dispose() }
-    const existing = store.read()
+    const existing = storeAt(dataDirectory()).read()
     if (existing) {
       const trial = new Session(source, existing)
       try {
@@ -41,10 +38,6 @@ try {
       } finally { trial.runtime.dispose() }
     }
     console.log('引擎接口与存档检查通过')
-    if (cmd === 'link') {
-      store.bind(source)
-      console.log('已连接 · ' + store.source + '\n已在运行的插件请重启宿主。')
-    }
   }
 } catch (error) {
   console.error(error.message)

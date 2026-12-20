@@ -190,7 +190,7 @@ export async function smoke(dsh,env) {
       await tab('kittens').waitFor()
       if (await page.locator('.kg-empty-tabs').count()) {
         await game()
-        await page.keyboard.press('Backquote')
+        await page.locator('[data-action=gather]').dispatchEvent('keydown',{key:'·'})
         await page.locator('.kg-root').waitFor({state:'detached'})
       }
       await open('B')
@@ -219,7 +219,9 @@ export async function smoke(dsh,env) {
       await page.locator('.kg-log-links small button').first().click()
       await page.locator('.kg-log-links small button').first().filter({hasText:'暂停'}).waitFor()
       await checkColumns(page)
-      await page.keyboard.press('Backquote')
+      await page.locator('[data-action=gather]').dispatchEvent('keydown',{
+        key:'Process', code:'Backquote', keyCode:229, isComposing:true
+      })
       await editor.waitFor()
       assert.equal(await editor.innerText(),'draft for B')
       assert.equal(await tab('对话').getAttribute('aria-selected'),'true')

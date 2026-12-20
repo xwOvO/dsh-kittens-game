@@ -9,8 +9,8 @@ import { npmPack } from './platform.mjs'
 const bundle = 'dist/client.js'
 const release = [
   'LICENSE', 'README.md', 'README.zh.md', 'package.json', bundle, 'index.js', 'icon.svg', 'cordis.patch.yml',
-  'locale/en.json', 'locale/zh.json', 'scripts/source.mjs',
-  'host/service.js', 'host/storage.js', 'host/worker.js', 'host/updates.js',
+  'locale/en.json', 'locale/zh.json',
+  'host/service.js', 'host/storage.js', 'host/upstream.js', 'host/worker.js', 'host/updates.js',
   'engine/source.js', 'engine/runtime.js', 'engine/definitions.js', 'engine/adapter.js', 'engine/catalog.js',
   'engine/census.js', 'engine/details.js', 'engine/snapshot.js', 'engine/session.js'
 ]
@@ -21,7 +21,7 @@ const project = [
   'client/plugin.jsx', 'client/style.css', 'client/useSession.js',
   'scripts/actions.mjs', 'scripts/audit.mjs', 'scripts/browser.mjs', 'scripts/build.mjs', 'scripts/dev.mjs',
   'scripts/dsh-smoke.mjs', 'scripts/harness.mjs', 'scripts/parity.mjs', 'scripts/platform.mjs',
-  'scripts/profile.mjs', 'scripts/updates.mjs', 'scripts/visual.mjs',
+  'scripts/profile.mjs', 'scripts/source.mjs', 'scripts/updates.mjs', 'scripts/visual.mjs',
   'tests/compat.test.mjs', 'tests/dsh-fixtures.mjs', 'tests/engine.test.mjs', 'tests/host.test.mjs',
   'tests/parity.test.mjs', 'tests/performance.test.mjs', 'tests/platform.test.mjs', 'tests/protocol.test.mjs',
   'tests/reference.mjs', 'tests/rpc.test.mjs', 'tests/simulated-session.mjs', 'tests/source.mjs',
@@ -67,7 +67,7 @@ if (existsSync('.git')) {
     inspect('Git index ' + name, execFileSync('git', ['show', ':' + name], {encoding:'utf8'}))
   }
   const local = [bundle, 'node_modules/.package-lock.json', '.local/harness/profiles/web/package.json',
-    'game.js', 'kittens/core.js', 'engine/game.js', 'client/.env', 'scripts/.npmrc', 'host/source.json',
+    'game.js', 'kittens', 'engine/game.js', 'client/.env', 'scripts/.npmrc', 'host/current.json',
     'tests/current.json', 'locale/screenshots/game.png', info.filename]
   const ignored = git(['check-ignore', '-z', '--no-index', '--stdin'], local.join('\0') + '\0')
   assert.deepEqual(ignored, local.sort(), 'Check .gitignore')

@@ -16,7 +16,13 @@
 
 面板向 `kittens/run` 发送请求，第一次传入 `after: ''`，以后使用上次成功应用的 `cursor`。响应始终带游标，并按需附带完整状态 `state` 或差量 `delta`。只有游标时沿用对应快照。操作失败后，下一次读取会请求完整状态。导出文本只交给发起导出的窗口，不写入共享缓存。
 
-游戏源绑定记录使用 `utf8-lf-v1` 指纹格式。存储层在读取和覆盖前校验本地记录。游戏内的导入导出直接交给原版存档逻辑处理，不经过插件记录格式转换。
+### 原版游戏来源
+
+插件、开发预览和测试统一从插件根目录的 `kittens/` 读取游戏。Worker 首次收到请求时检查 `engine/source.js` 列出的 `sourceFiles`，缺少文件时由 `host/upstream.js` 通过 HTTPS 下载。临时目录中的文件通过 `utf8-lf-v1` SHA-256 指纹校验后才会放入 `kittens/`，加载前再次校验。多个面板共享同一次启动，退出时会取消下载。构建、安装和打包过程均不下载游戏。
+
+更新版本时，请将 `host/upstream.js` 的提交号、CI 的 `KITTENS_COMMIT` 和两份 README 的链接保持一致。将可信版本的完整源码解压到 `kittens/`，运行 `npm run source -- status` 复核指纹并更新 `digest`，再用 `npm run source -- check` 检查接口与存档。`npm pack` 生成的 `.tgz` 插件包可供未安装 Git 的用户直接安装。
+
+存储层在读取和覆盖前校验本地记录。游戏内的导入导出直接交给原版存档逻辑处理，不经过插件记录格式转换。
 
 ### Agent 提议接口
 
@@ -45,7 +51,7 @@ if (choice) {
 | 层级 | 命令 | 检查范围 |
 | --- | --- | --- |
 | 插件单元测试 | `npm run test:unit` | 不需要 Kittens Game 源码。用 `tests/simulated-session.mjs` 的模拟会话验证快照/差量/游标协议与缓存边界；模拟 RPC Worker 验证信封校验、乱序回复、崩溃重连和关闭；存档测试覆盖原子写入、失败回滚、备份、锁和重试；兼容性测试覆盖 DSH 清单、宿主注册/销毁、打包后的客户端 bundle 注册；性能测试固定大视图的差量预算和 bundle 大小；平台测试覆盖 UTF-8 指纹和 Windows 启动参数 |
-| 适配测试 | `npm test` | 单元测试加真实引擎 Node 用例：源码绑定、引擎启动隔离、操作转发、队列/存档切换、Agent 建议，以及与原版一致的控制器、效果数据和增量同步 |
+| 适配测试 | `npm test` | 单元测试加真实引擎 Node 用例：自动下载、校验、离线启动、引擎隔离、操作转发、队列/存档切换、Agent 建议，以及与原版一致的控制器、效果数据和增量同步 |
 | | `npm run test:actions` | 操作映射测试：从原版高级存档逐类取样 action id，在一次性引擎中确认它能进入原版控制器并推进 revision |
 | | `npm run test:parity` | 用同一份临时存档运行独立的原版 Web 页面和插件。对照资源、天气、交易、村庄、宗教、成就、建筑开关以及多挑战重置和重载结果 |
 | | `npm run test:browser` | Chrome 或 Edge 验证 React 构建、Worker、存档、中英文 11 个标签页的小窗布局与长提示，支持 `CHROME_PATH` |
@@ -56,7 +62,7 @@ if (choice) {
 | 发布检查 | `npm run audit:package` | 检查插件发布文件、依赖与可疑长编码内容 |
 | 汇总 | `npm run check` | 构建、包审计和 `npm test`；`npm run test:adapter` 顺序运行全部依赖原版源码的 Node、浏览器和性能命令，`npm run test:dsh` 仍需可用的 DSH |
 
-`npm run test:unit` 不需要游戏目录，`pretest:unit` 会先构建客户端 bundle。`npm test` 会先运行单元测试，再用真实引擎运行 `tests/engine.test.mjs`、`tests/parity.test.mjs`、`tests/host.test.mjs` 和 `tests/updates.test.mjs`。依赖原版源码的测试默认读取 `../kittens`，也可设置 `KITTENS_ROOT`；未提供源码时会明确跳过。测试用的原版源码、用户存档、截图和访问链接不要提交。
+`npm run test:unit` 不需要游戏目录，`pretest:unit` 会先构建客户端 bundle。`npm test` 会先运行单元测试，再用真实引擎运行 `tests/engine.test.mjs`、`tests/parity.test.mjs`、`tests/host.test.mjs` 和 `tests/updates.test.mjs`。真实引擎测试需要 `kittens/` 中的完整原版源码和测试存档。只有自动下载的运行文件时会跳过这些用例。测试用的原版源码、用户存档、截图和访问链接不要提交。
 
 `.github/workflows/ci.yml` 在每次推送、拉取请求和手动触发时并行运行 `unit`、`adapter`、`browser` 和 `dsh` 四个任务。`dsh` 任务的版本矩阵见该工作流；工作流只需要 `contents: read`，不使用密钥。`package.json` 的 `engines.dsh` 只声明已验证的最低版本，不设上限；验证新版本时先跑 `npm run test:dsh`，再把它加入矩阵。
 
@@ -66,9 +72,9 @@ if (choice) {
 
 ## 本地开发
 
-使用 Node.js 与 npm，版本要求见 `package.json` 的 `engines`；Node.js 版本与所用 DSH 一致。在仓库根目录运行 `npm ci`。本地构建、测试和 `source -- link` CLI 依赖 Node；安装后的插件使用 DSH 自带运行时，不需要另装 Node.js。`dsh plugin` 使用 pnpm，npm 安装的 DSH 还需准备 pnpm（DSH Desktop 自带）。
+使用 Node.js 与 npm，版本要求见 `package.json` 的 `engines`；Node.js 版本与所用 DSH 一致。在仓库根目录运行 `npm ci`。本地构建和测试依赖 Node。安装后的插件使用 DSH 自带运行时，不需要另装 Node.js 或 Git。`dsh plugin` 使用 pnpm，npm 安装的 DSH 还需准备 pnpm（DSH Desktop 自带）。
 
-仅开发界面时可运行 `npm run dev -- "../kittens"`，打开 [127.0.0.1:4321](http://127.0.0.1:4321)。预览使用独立的 `.local/preview` 存档。请只使用可信的本地源码。依赖原版源码的测试默认读取 `../kittens`，也可用 `KITTENS_ROOT` 指定其他可信目录；浏览器测试需要 Chrome 或 Edge，非标准安装位置可用 `CHROME_PATH` 指定可执行文件。
+运行 `npm run dev` 后打开 [127.0.0.1:4321](http://127.0.0.1:4321) 即可预览，存档放在独立的 `.local/preview` 目录。运行 `npm run dsh` 可在独立的 DSH Web 配置中安装并测试打包后的插件。两种方式都会在首次启动时自动准备游戏。原版网页对照测试还需要 `kittens/index.html` 和 `kittens/test/res/save.js`。浏览器测试需要 Chrome 或 Edge，非标准安装位置可用 `CHROME_PATH` 指定可执行文件。
 
 ## 提交检查
 

@@ -1,10 +1,11 @@
 import { existsSync, readFileSync } from 'node:fs'
-import { join, resolve } from 'node:path'
+import { join } from 'node:path'
+import { gameRoot } from '../host/upstream.js'
 import { readSource } from '../engine/source.js'
 
-export const root = resolve(process.env.KITTENS_ROOT || '../kittens')
-export const source = process.env.KITTENS_ROOT || existsSync(join(root, 'game.js')) ? readSource(root) : null
-export const integration = { skip: !source && 'Supply a trusted local checkout via KITTENS_ROOT' }
+export const root = gameRoot
+export const source = existsSync(join(root, 'test/res/save.js')) ? readSource(root) : null
+export const integration = { skip: !source && 'Place the full pinned Web checkout in kittens/' }
 
 export function advancedSave() {
   // Treat the upstream test fixture as data, without running it as a module.

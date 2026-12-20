@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { existsSync, readFileSync, realpathSync } from 'node:fs'
+import { readFileSync, realpathSync } from 'node:fs'
 import { join, relative, isAbsolute, sep } from 'node:path'
 
 export const managers = [
@@ -21,6 +21,13 @@ function include(hash, name, bytes) {
   hash.update(name).update('\0').update(String(bytes.length)).update('\0').update(bytes)
 }
 
+export function sourcePath(root, name) {
+  const actual = realpathSync(join(root, name))
+  const rel = relative(root, actual)
+  if (rel === '..' || rel.startsWith('..' + sep) || isAbsolute(rel)) throw new Error(`文件位于游戏目录之外 · ${name}`)
+  return actual
+}
+
 // Git may check text out as LF or CRLF. Hash exactly the canonical UTF-8
 // text that the engine will load. Never fold whitespace, case or Unicode.
 export function readSource(directory, expected) {
@@ -29,19 +36,14 @@ export function readSource(directory, expected) {
   const utf8 = new TextDecoder('utf-8', { fatal: true })
   const contents = new Map()
   for (const name of sourceFiles) {
-    const path = join(root, name)
-    if (name.endsWith('/zh.json') && !existsSync(path)) continue
-    const actual = realpathSync(path)
-    const rel = relative(root, actual)
-    if (rel === '..' || rel.startsWith('..' + sep) || isAbsolute(rel)) throw new Error(`文件位于游戏目录之外 · ${name}`)
-    const bytes = readFileSync(actual)
+    const bytes = readFileSync(sourcePath(root, name))
     const text = utf8.decode(bytes).replace(/\r\n/g, '\n')
     include(hash, name, Buffer.from(text, 'utf8'))
     contents.set(name, text)
   }
   const digest = hash.digest('hex')
   if (expected && digest !== expected) {
-    throw new Error('游戏文件或许可发生变化。请检查上游版本，再运行 source link 重新验证。')
+    throw new Error('游戏文件或许可发生变化，校验未通过。请恢复原文件后重试。')
   }
   const version = JSON.parse(contents.get('version.json'))
   if (!/^1\.\d+\.\d+/.test(version.version) || (version.platform && version.platform !== 'web')) {

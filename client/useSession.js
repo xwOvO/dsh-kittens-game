@@ -4,7 +4,7 @@ import { receiveFrame } from './patch.js'
 // One in-flight operation per panel. Never retry a mutation after transport failure.
 export function useSession(request) {
   const [state, setState] = useState(null)
-  const [error, setError] = useState('')
+  const [failure, setFailure] = useState(null)
   const [view, setView] = useState({})
   const viewRef = useRef(view)
   const generation = useRef()
@@ -15,9 +15,7 @@ export function useSession(request) {
   // Web counts clicks in its document. Scope that event to the game and
   // carry it with the next request. A dropped reply never retries a click.
   const clicks = useRef(0)
-  const countClick = useCallback(event => {
-    if (!event.target.closest('[data-host-action]')) clicks.current++
-  }, [])
+  const countClick = useCallback(() => { clicks.current++ }, [])
   const send = useCallback((cmd = { op: 'state' }) => {
     const read = cmd.op === 'state'
     const command = { ...cmd, view: viewRef.current, generation: generation.current }
@@ -48,13 +46,13 @@ export function useSession(request) {
             setView(viewRef.current)
           }
           setState(next)
-          if (!read) setError('')
+          if (!read || !command.generation) setFailure(null)
         }
         return reply
       } catch (err) {
         // Recover with a full read. Never resend the failed operation.
         frame.current = null
-        if (mounted.current) setError(err.message || String(err))
+        if (mounted.current) setFailure({ message: err.message || String(err), setup: err.setup })
       } finally { pending.current-- }
     }
     return queue.current = queue.current.then(execute)
@@ -84,7 +82,8 @@ export function useSession(request) {
       document.removeEventListener('visibilitychange', visibility)
     }
   }, [send])
-  return { state, view, changeView, send, countClick, error, clearError: () => setError('') }
+  return { state, view, changeView, send, countClick, error: failure?.message, setup: failure?.setup,
+    clearError: () => setFailure(null) }
 }
 
 export function modifiers(event) {

@@ -40,6 +40,7 @@
 !/host/
 !/host/service.js
 !/host/storage.js
+!/host/upstream.js
 !/host/updates.js
 !/host/worker.js
 

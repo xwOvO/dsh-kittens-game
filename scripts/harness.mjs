@@ -1,27 +1,19 @@
 import { dshLauncher, startWeb, stopWeb, installBundle, npmPack } from './platform.mjs'
-import { dataDirectory } from '../host/storage.js'
-import { execFileSync } from 'node:child_process'
+import { gameRoot } from '../host/upstream.js'
+import { sourceFiles } from '../engine/source.js'
 import { createHash } from 'node:crypto'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync } from 'node:fs'
-import { join, resolve } from 'node:path'
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync } from 'node:fs'
+import { dirname, join, resolve } from 'node:path'
 import { tmpdir } from 'node:os'
 
 const testing = process.argv[2] === '--smoke'
 const home = testing ? mkdtempSync(join(tmpdir(),'dsh-kittens-game-host-')) : resolve('.local/harness')
 const env = { ...process.env, DSH_HOME: home }
 const dsh = dshLauncher(env)
-const opts = {env,stdio:'inherit'}
-// Only an explicit path can replace the trusted source of an existing profile.
-const root = testing ? process.env.KITTENS_ROOT || '../kittens' : process.argv[2]
-const source = (...args) => execFileSync(process.execPath,['scripts/source.mjs',...args],opts)
 
 function install() {
   const packages = join(home,'packages')
   mkdirSync(packages,{recursive:true})
-  if (root) source('link',resolve(root))
-  else if (existsSync(join(dataDirectory(home),'source.json'))) source('check')
-  else if (process.env.KITTENS_ROOT) source('link',resolve(process.env.KITTENS_ROOT))
-  else throw new Error('初次启动请指定可信的游戏目录，例如 npm run dsh -- ../kittens')
 
   // A distinct file name prevents pnpm from reusing an older build with the same semver.
   const info = npmPack(['--pack-destination',packages])
@@ -30,6 +22,14 @@ function install() {
   const archive = info.name + '-' + hash + '.tgz'
   renameSync(path,join(packages,archive))
   installBundle(dsh,archive)
+  // CI is offline. Exercise the same folder layout as a manual ZIP install.
+  if (testing) {
+    for (const file of sourceFiles) {
+      const target = join(home,'profiles/web/node_modules',info.name,'kittens',file)
+      mkdirSync(dirname(target), {recursive:true})
+      copyFileSync(join(gameRoot,file), target)
+    }
+  }
 }
 
 if (testing) {
