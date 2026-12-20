@@ -1,0 +1,84 @@
+import React, { useCallback, useLayoutEffect, useRef, useState } from 'react'
+import { GamePanel } from './GamePanel.jsx'
+
+export const inject = ['slots', 'connection', 'uiConversation']
+const id = 'kittens'
+
+// One physical key on both platforms. Never compete with the host's Esc,
+// terminal shortcut, IME composition or a text field accepting a literal key.
+function GameView({ request, back }) {
+  const panel = useRef(null)
+  useLayoutEffect(() => {
+    const node = panel.current
+    const win = node.ownerDocument.defaultView
+    function onKey(event) {
+      if ((event.code !== 'Backquote' && event.key !== '`') || event.repeat || event.isComposing || event.keyCode === 229 ||
+          event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return
+      if (!node.getClientRects().length || node.closest('[hidden],[inert]')) return
+      const target = event.target
+      if (target?.isContentEditable || target?.closest?.('textarea:not([readonly]),input:not([type=checkbox]),[role=textbox]')) return
+      const conversation = target?.closest?.('[data-conversation-content]')
+      if (conversation && !conversation.contains(node)) return
+      if (target?.closest?.('dialog,[role=dialog]') && !node.contains(target)) return
+      event.preventDefault()
+      event.stopPropagation()
+      back()
+    }
+    win.addEventListener('keydown', onKey, true)
+    return () => win.removeEventListener('keydown', onKey, true)
+  }, [back])
+  return <div ref={panel} className="kg-view" data-conversation-composer-overlay="">
+    <GamePanel request={request} back={back}/>
+  </div>
+}
+
+// Empty conversations have no conversation.view slot on screen. Preserve
+// the host's mounted composer and unsent draft underneath the local view.
+function EmptyConversation({ request, children }) {
+  const [playing, play] = useState(false)
+  const back = useCallback(() => play(false), [])
+  return <>
+    <style>{emptyStyle}</style>
+    <div className="kg-empty-tabs" role="tablist">
+      <button role="tab" aria-selected={!playing} onClick={back}>{document.documentElement.lang?.startsWith('en') ? 'Chat' : '对话'}</button>
+      <button role="tab" aria-selected={playing} onClick={() => play(true)}>kittens</button>
+    </div>
+    {children}
+    {playing && <GameView request={request} back={back}/>}
+  </>
+}
+
+const emptyStyle = `
+.kg-empty-tabs { display:flex; gap:32px; padding:0 24px; border-bottom:1px solid var(--dsw-alias-border-l2,#ddd); }
+.kg-empty-tabs button { font:inherit; font-size:13px; line-height:33px; cursor:pointer; padding:0; background:none; color:var(--dsw-alias-label-secondary,#666); border:none; border-bottom:2px solid transparent; }
+.kg-empty-tabs button[aria-selected=true] { color:var(--dsw-alias-state-business-primary,#2463cc); border-color:currentColor; }
+[data-conversation-content]:has(.kg-empty-tabs):has(.kg-view) [data-conversation-scroll] { display:none; }
+`
+
+export function apply(ctx) {
+  // All sessions and workspaces reach the same host endpoint. Neither their
+  // ids nor any transcript data ever enter a game request.
+  async function request(command) {
+    const result = await ctx.connection.rpc.call('/api', 'kittens/run', command)
+    if (!result.ok) throw new Error(result.error.message)
+    return result.value
+  }
+  function Panel({ sessionId, actions }) {
+    const back = useCallback(() => {
+      ctx.uiConversation.binding(sessionId).activate('chat')
+      actions.setView('chat')
+    }, [sessionId, actions])
+    return <GameView request={request} back={back}/>
+  }
+  ctx.slots.inject('conversation.view', () => {
+    // Reuse the exact same session-scoped view store as DSH's tab strip.
+    const entry = ctx.slots.entries('conversation.session').find(entry => entry.store)
+    if (!entry) throw new Error('DSH conversation view store unavailable')
+    return ctx.slots.register({name:'conversation.view', id, order:11, label:() => id, store:entry.store}, Panel)
+  })
+  ctx.slots.inject('conversation.hero.frame', () => ctx.slots.register({
+    name:'conversation.hero.frame', id, order:10
+  }, function Frame({hero, children}) {
+    return hero ? <EmptyConversation request={request}>{children}</EmptyConversation> : children
+  }))
+}

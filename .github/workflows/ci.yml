@@ -1,0 +1,130 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # Test-only upstream reference checkout, pinned to the version named in the docs.
+  # It is never committed or included in the plugin package.
+  KITTENS_REPO: https://github.com/nuclear-unicorn/kittensgame.git
+  KITTENS_COMMIT: d67497d5bf9306720825f9f255a687abbbdee59b
+  KITTENS_ROOT: ../kittens
+
+jobs:
+  unit:
+    name: Plugin unit tests (no game source)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24.22.3'
+          cache: npm
+      - run: npm ci
+      - name: Run game-free plugin tests
+        run: npm run test:unit
+      - name: Build and audit package contents
+        run: npm run audit:package
+
+  adapter:
+    name: Kittens Game adapter tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24.22.3'
+          cache: npm
+      - name: Check out the pinned Kittens Game source
+        run: |
+          git init "$KITTENS_ROOT"
+          git -C "$KITTENS_ROOT" remote add origin "$KITTENS_REPO"
+          git -C "$KITTENS_ROOT" fetch --depth 1 origin "$KITTENS_COMMIT"
+          git -C "$KITTENS_ROOT" checkout --detach FETCH_HEAD
+      - run: npm ci
+      - name: Adapter and protocol tests
+        run: npm test
+      - name: Operation mappings
+        run: npm run test:actions
+      - name: Original-game parity
+        run: npm run test:parity
+
+  browser:
+    name: Browser and performance tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24.22.3'
+          cache: npm
+      - name: Check out the pinned Kittens Game source
+        run: |
+          git init "$KITTENS_ROOT"
+          git -C "$KITTENS_ROOT" remote add origin "$KITTENS_REPO"
+          git -C "$KITTENS_ROOT" fetch --depth 1 origin "$KITTENS_COMMIT"
+          git -C "$KITTENS_ROOT" checkout --detach FETCH_HEAD
+      - run: npm ci
+      - name: Use the preinstalled Chrome
+        run: |
+          chrome="$(command -v google-chrome || command -v google-chrome-stable || true)"
+          if [ -n "$chrome" ]; then echo "CHROME_PATH=$chrome" >> "$GITHUB_ENV"; fi
+      - name: React browser flow
+        run: npm run test:browser
+      - name: Concurrent windows and recovery
+        run: npm run test:updates
+      - name: Visual layout and interactions
+        run: npm run test:visual
+      - name: Communication, rendering and CPU profile
+        run: npm run profile
+
+  dsh:
+    name: DSH ${{ matrix.dsh }} integration
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        # 0.3.x only; every version here passed npm run test:dsh.
+        dsh:
+          - 0.3.0-alpha.1
+          - 0.3.0-rc.1
+          - 0.3.0-rc.2
+          - 0.3.0-rc.3
+          - 0.3.0-rc.4
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24.22.3'
+          cache: npm
+      - name: Check out the pinned Kittens Game source
+        run: |
+          git init "$KITTENS_ROOT"
+          git -C "$KITTENS_ROOT" remote add origin "$KITTENS_REPO"
+          git -C "$KITTENS_ROOT" fetch --depth 1 origin "$KITTENS_COMMIT"
+          git -C "$KITTENS_ROOT" checkout --detach FETCH_HEAD
+      - run: npm ci
+      - name: Install pnpm for DSH plugin management
+        run: npm install --global pnpm@11.28.5
+      - name: Install DSH ${{ matrix.dsh }}
+        run: npm install --global @deepseek-ai/dsh@${{ matrix.dsh }}
+      - run: dsh --version
+      - name: Use the preinstalled Chrome
+        run: |
+          chrome="$(command -v google-chrome || command -v google-chrome-stable || true)"
+          if [ -n "$chrome" ]; then echo "CHROME_PATH=$chrome" >> "$GITHUB_ENV"; fi
+      - name: Install the packed plugin and run the DSH smoke test
+        run: npm run test:dsh

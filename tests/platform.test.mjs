@@ -1,0 +1,79 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync, rmSync } from 'node:fs'
+import { dirname, join, win32 } from 'node:path'
+import { tmpdir } from 'node:os'
+import { invocation, windowsDsh } from '../scripts/platform.mjs'
+import { sourceFiles, readSource } from '../engine/source.js'
+
+function directory(t) {
+  const path = mkdtempSync(join(tmpdir(),'游戏 & test (100%) !-'))
+  t.after(() => rmSync(path,{recursive:true,force:true,maxRetries:4}))
+  return path
+}
+
+// This uses text fixtures only. No upstream code or save is bundled.
+function writeCheckout(directory, transform) {
+  const raw = createHash('sha256')
+  for (const name of sourceFiles) {
+    const input = name === 'version.json' ? '{"version":"1.6.1.12","platform":"web"}\n' : '行 1\nline 2\n'
+    const bytes = Buffer.from(transform(input))
+    const path = join(directory,name)
+    mkdirSync(dirname(path),{recursive:true})
+    writeFileSync(path,bytes)
+    raw.update(name).update('\0').update(String(bytes.length)).update('\0').update(bytes)
+  }
+  return raw.digest('hex')
+}
+
+test('portable UTF-8 fingerprints ignore BOM, CRLF and installation paths but detect code and license changes', t => {
+  const mac = directory(t), pc = directory(t)
+  const lf = writeCheckout(mac, text => text)
+  const crlf = writeCheckout(pc, text => '\ufeff' + text.replaceAll('\n','\r\n'))
+  assert.notEqual(lf, crlf)
+  assert.throws(() => readSource(pc,crlf), /变化/)
+  const first = readSource(mac,lf), second = readSource(pc,lf)
+  assert.equal(first.digest,second.digest)
+  assert.deepEqual(readSource(pc,first.digest).contents,first.contents)
+  for (const file of ['license.txt','game.js','res/i18n/en.json']) {
+    const path = join(pc,file), raw = readFileSync(path)
+    writeFileSync(path,Buffer.concat([raw, Buffer.from(' ')]))
+    assert.throws(() => readSource(pc,lf), /变化/)
+    writeFileSync(path,raw)
+  }
+  writeFileSync(join(pc,'game.js'),Buffer.from([0xff]))
+  assert.throws(() => readSource(pc),/utf-?8/i)
+})
+
+test('a Windows path to the official desktop CLI resolves without a shell', () => {
+  const app = 'D:\\应用 & Programs (64)\\DeepSeek Harness'
+  const bin = win32.join(app,'resources/runtime/cli/bin')
+  const cmd = win32.join(bin,'dsh.cmd')
+  const files = new Set([cmd, win32.join(app,'DeepSeek Harness.exe'), win32.join(app,'resources/app.asar')])
+  for (const env of [{Path:'C:\\test;"'+bin+'"'},{DSH_BIN:cmd},{ProgramFiles:win32.dirname(app)}]) {
+    const launch = windowsDsh(env, file => files.has(file))
+    const plan = invocation(launch,['web','--patch','C:\\工作区 !\\A&B.yml'])
+    assert.equal(plan.file, win32.join(app,'DeepSeek Harness.exe'))
+    assert.equal(plan.args[0],'--expose-internals')
+    assert.equal(plan.args[1],win32.join(app,'resources/app.asar/dsh/node_modules/@deepseek-ai/dsh-desktop-host/lib/cli.js'))
+    assert.equal(plan.args.at(-1),'C:\\工作区 !\\A&B.yml')
+    assert.equal(plan.options.env.ELECTRON_RUN_AS_NODE,'1')
+    assert.equal(plan.options.shell,undefined)
+  }
+})
+
+test('standalone Windows CLI and batch shims preserve individual arguments', () => {
+  const exe = 'C:\\Tools\\dsh.exe'
+  const args = ['plugin','--profile','web','add','file:../../packages/kittens.tgz']
+  assert.deepEqual(invocation(windowsDsh({DSH_BIN:exe},v=>v===exe),args).args,args)
+  const cmd = 'C:\\程序 & dev\\dsh.cmd'
+  const launcher = windowsDsh({DSH_BIN:cmd},v=>v===cmd)
+  const plan = invocation(launcher,['web','--patch','C:\\work & %USERPROFILE% !\\a.yml'])
+  assert.equal(plan.file,'cmd.exe')
+  assert.doesNotMatch(plan.args.at(-1), /work|程序|&|USERPROFILE/)
+  assert.equal(plan.options.env.KITTENS_DSH_ARG_0,cmd)
+  assert.equal(plan.options.env.KITTENS_DSH_ARG_3,'C:\\work & %USERPROFILE% !\\a.yml')
+  assert.throws(() => invocation(launcher,['test"\n']))
+  assert.throws(() => windowsDsh({},()=>false),/DSH_BIN/)
+})

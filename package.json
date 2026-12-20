@@ -1,0 +1,92 @@
+{
+  "name": "dsh-kittens-game",
+  "version": "0.2.4",
+  "private": true,
+  "description": "Unofficial DeepSeek Harness plugin for a separately installed Kittens Game, with a native React interface.",
+  "license": "MIT",
+  "type": "module",
+  "keywords": [
+    "deepseek-harness",
+    "dsh-plugin",
+    "kittensgame"
+  ],
+  "engines": {
+    "node": "^24.22.3 || >=26.13.1",
+    "dsh": ">=0.3.0-alpha.1"
+  },
+  "exports": {
+    ".": "./index.js",
+    "./client": "./dist/client.js",
+    "./icon": "./icon.svg",
+    "./locale/*.json": "./locale/*.json"
+  },
+  "bin": {
+    "dsh-kittens-game-source": "./scripts/source.mjs"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-client-connection",
+        "@deepseek-ai/dsh-client-ui-conversation"
+      ]
+    }
+  },
+  "files": [
+    "index.js",
+    "dist/client.js",
+    "icon.svg",
+    "cordis.patch.yml",
+    "locale/en.json",
+    "locale/zh.json",
+    "host/service.js",
+    "host/storage.js",
+    "host/worker.js",
+    "host/updates.js",
+    "engine/source.js",
+    "engine/runtime.js",
+    "engine/definitions.js",
+    "engine/adapter.js",
+    "engine/catalog.js",
+    "engine/census.js",
+    "engine/details.js",
+    "engine/snapshot.js",
+    "engine/session.js",
+    "scripts/source.mjs",
+    "README.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "dev": "node scripts/dev.mjs",
+    "source": "node scripts/source.mjs",
+    "test:unit": "node --test tests/protocol.test.mjs tests/rpc.test.mjs tests/storage.test.mjs tests/compat.test.mjs tests/performance.test.mjs tests/platform.test.mjs",
+    "pretest:unit": "npm run build",
+    "test": "npm run test:unit && node --test tests/engine.test.mjs tests/parity.test.mjs tests/host.test.mjs tests/updates.test.mjs",
+    "test:adapter": "npm test && npm run test:actions && npm run test:parity && npm run test:browser && npm run test:updates && npm run test:visual && npm run profile",
+    "test:visual": "npm run build && node scripts/visual.mjs",
+    "test:parity": "node scripts/parity.mjs",
+    "test:browser": "node scripts/browser.mjs",
+    "test:updates": "npm run build && node scripts/updates.mjs",
+    "check": "npm run audit:package && npm test",
+    "predev": "npm run build",
+    "pretest:browser": "npm run build",
+    "test:actions": "node scripts/actions.mjs",
+    "profile": "npm run build && node scripts/profile.mjs",
+    "audit:package": "npm run build && node scripts/audit.mjs",
+    "predsh": "npm run audit:package",
+    "dsh": "node scripts/harness.mjs",
+    "prepack": "npm run audit:package",
+    "test:dsh": "npm run predsh && node scripts/harness.mjs --smoke"
+  },
+  "devDependencies": {
+    "esbuild": "0.28.2",
+    "playwright-core": "1.64.1",
+    "react": "19.2.6",
+    "react-dom": "19.2.6"
+  }
+}

@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "dsh-kittens-game",
+    "description": "在对话页用原生 React 界面玩独立安装的 Kittens Game。非官方本地插件。"
+  }
+}

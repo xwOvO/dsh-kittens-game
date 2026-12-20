@@ -1,0 +1,367 @@
+import React, { memo, useContext, useState } from 'react'
+import { modifiers } from './useSession.js'
+import { usePreference } from './navigation.js'
+import { Awards, Census, Statistics } from './Records.jsx'
+
+export const Game = React.createContext(null)
+export const Commands = React.createContext(null)
+
+export function Links({ children, separator = ' | ', wrap = false }) {
+  const Item = wrap ? 'span' : React.Fragment
+  return React.Children.toArray(children).map((child, i) =>
+    <Item key={child.key || i}>{i > 0 && <span className="kg-sep">{separator}</span>}{child}</Item>)
+}
+
+export function External({ href, children }) {
+  return <a href={href} target="_blank" rel="noreferrer">{children}</a>
+}
+
+export function Prices({ prices }) {
+  return prices?.map((p, i) => <div className={'kg-pair' + (p.missing ? ' kg-missing' : '')}
+    key={i} style={{ paddingInlineStart: (p.indent || 0) * 12 }}>
+    <span>{p.name}</span><span>{p.limited && '⚠ '}{p.display}</span>
+  </div>)
+}
+
+export function Tooltip({ target, host }) {
+  const { state } = useContext(Game)
+  if (!target || !host.current || state.prompt) return null
+  const box = host.current.getBoundingClientRect()
+  const rightSpace = box.right - target.rect.right - 12
+  const leftSpace = target.rect.left - box.left - 12
+  const onRight = rightSpace >= 292 || rightSpace >= leftSpace
+  let width = Math.min(292, Math.max(rightSpace, leftSpace), box.width - 12)
+  let left = onRight ? target.rect.right - box.left + 6 : target.rect.left - box.left - width - 6
+  let top = target.rect.top - box.top
+  if (state.rightTip) {
+    const log = host.current.querySelector('.kg-log')?.getBoundingClientRect()
+    if (log) {
+      width = Math.min(292, log.width - 6)
+      left = log.left - box.left
+      top = log.top - box.top + 68
+    }
+  }
+  const detail = state.detail?.id === target.id ? state.detail : null
+  const item = !detail && state.sections.flatMap(s => s.items).find(x => x.id === target.id || x.sell?.id === target.id)
+  const current = state.queue?.tip?.id === target.id ? state.queue.tip : item?.sell?.id === target.id ? item.sell : item
+  if (!current && !detail) return null
+  const en = state.language === 'en'
+  // Translate by the actual tooltip height, including prices received after
+  // the initial hover, so even a bottom-row tooltip stays inside the panel.
+  const style = {
+    width, left: Math.max(6, Math.min(left, box.width - width - 6)),
+    top: 6, transform: `translateY(clamp(0px, ${top - 6}px, calc(${box.height - 12}px - 100%)))`
+  }
+  return <div className="kg-tooltip" role="tooltip" style={style}>
+    {detail ? <>
+      <div className="kg-pair"><b>{detail.title}</b><span>{detail.summary}{detail.fill && ' (' + detail.fill + ')'}</span></div>
+      {detail.rate && <div className="kg-net">{detail.rate}</div>}
+      {!!detail.lines.length && <div className="kg-rule">{detail.lines.map((line,i) =>
+        <div key={i} className="kg-pair" style={{paddingLeft: (line.depth || 0)*10}}>
+          <span>{!!line.depth && '↳ '}{line.label}</span>
+          <span className={line.missing || line.value.startsWith('-') ? 'kg-negative' : ''}>{line.value}</span>
+        </div>)}</div>}
+      {detail.note && <div className="kg-rule">{detail.note}</div>}
+    </> : <>
+      {current.heading && <div className="kg-tip-title">{current.heading}</div>}
+      <div className="kg-tip-title">{current.description || current.label}</div>
+      {current.automation && <div className="kg-tip-title"><small>{current.automation}</small></div>}
+      {!!current.prices.length && <div className="kg-rule"><Prices prices={current.prices} /></div>}
+      {!!current.effects?.length && <div className="kg-rule kg-effects">{current.effects.map(([name,value], i) =>
+        <div className="kg-pair" key={i}><span>{name}</span><span>{value}</span></div>)}</div>}
+      {current.totals !== undefined && <div className="kg-tip-title" data-totals={current.totals}><small>
+        {current.totals ? (en ? 'Total effects' : '总效果') : (en ? 'Hold Shift for total effects' : '按住 Shift 查看总效果')}
+      </small></div>}
+      {current.hints && <div className="kg-rule">{current.hints.map((line,i) => <div key={i}>{line}</div>)}</div>}
+      {current.flavor && <div className="kg-flavor">{current.flavor}</div>}
+    </>}
+  </div>
+}
+
+function SideLinks({ links, parent }) {
+  const { act, hover } = useContext(Commands)
+  const sets = new Map()
+  for (const link of links) {
+    const type = link.group || link.id
+    if (!sets.has(type)) sets.set(type, [])
+    sets.get(type).push(link)
+  }
+  const option = link => <button key={link.id} data-link={link.id} data-style={link.style} disabled={link.disabled} title={link.tip}
+    onClick={e => act(link.id, e)}>{link.label}</button>
+  const place = event => {
+    const el = event.currentTarget
+    const menu = el.querySelector('.kg-more')
+    if (!menu) return
+    const frame = el.closest('.kg-frame').getBoundingClientRect()
+    const box = el.getBoundingClientRect()
+    el.dataset.above = frame.bottom - box.bottom < menu.offsetHeight && box.top - frame.top > frame.bottom - box.bottom
+  }
+  return Array.from(sets, ([id, group]) => <div key={id} className="kg-side-links"
+    {...hover(id === parent + '/sell' ? id : parent)} onPointerEnter={place} onFocusCapture={place}>
+    {option(group[0])}
+    {group.length > 1 && <div className="kg-more">{group.slice(1).map(option)}</div>}
+  </div>)
+}
+
+const ActionButton = memo(function ActionButton({ item }) {
+  const { act, hover } = useContext(Commands)
+  return <div data-activity={item.activity} data-small={item.small} className={'kg-action' + (item.enabled ? '' : ' kg-disabled') + (item.limited ? ' kg-limited' : '')}>
+    <button className="kg-buy" aria-disabled={!item.enabled} data-action={item.id} {...hover(item.id)}
+      onClick={event => { if (item.enabled) act(item.id, event) }}>
+      {item.upgrade ? <><b className="kg-positive">{item.upgrade}</b> {item.label.slice(item.upgrade.length).trim()}</> :
+        item.warning && item.label.endsWith(item.warning) ? <>{item.label.slice(0,-item.warning.length)} <span className="kg-negative">{item.warning}</span></> : item.label}
+    </button>
+    {!!item.links.length && <div className="kg-side"><SideLinks parent={item.id} links={item.links}/></div>}
+  </div>
+})
+
+function Loadouts({ section, act }) {
+  const links = section.items.filter(i => ['loadout:new','loadout:defaults','loadout:clear'].includes(i.id))
+  const link = item => item && <button key={item.id} data-action={item.id} onClick={e => act(item.id,e)}>{item.label}</button>
+  return <div className="kg-loadouts" data-section={section.id}>
+    <div className="kg-loadout-head">{section.title}{link(links[0])}</div>
+    <div className="kg-loadout-links">{links.slice(1).map(link)}</div>
+    <div className="kg-buttons kg-single">
+      {section.items.filter(i => !links.includes(i)).map(item => <ActionButton key={item.id} item={item}/>)}
+    </div>
+  </div>
+}
+
+const Section = memo(function Section({ section, group, tab, labels, collapsed, toggle, loadouts }) {
+  const { act, changeView } = useContext(Commands)
+  const { title, note, items, toggles, rows, census, terms, meters, tables } = section
+  if (tab === 'Stats') return <Statistics section={section}/>
+  const multi = tab === 'Bonfire' && ['all','iw'].includes(group)
+  const before = ['upgrades','missions'].includes(section.id)
+  const flags = !!toggles?.length && <div className="kg-toggles">{toggles.map(toggle =>
+    <label key={toggle.id}><input type="checkbox" checked={toggle.checked} onChange={() => act(toggle.id)}/>{toggle.label}</label>)}</div>
+  const status = section.race && title.startsWith(section.race) && title.slice(section.race.length).trim()
+  const ordered = terms ? items.slice().sort((a,b) => {
+    const priority = item => ['feedBtn','tradeBtn','embassyButton','autoPinnedButton','buyBcoin','sellBcoin','crashBcoin'].indexOf(item.id.split(':')[0])
+    return priority(a)-priority(b)
+  }) : items
+  function filter(item) {
+    if (tab !== 'Bonfire' || !item.groups) return tab !== 'Bonfire' || ['all','iw','available','allEnabled','togglable'].includes(group)
+    switch (group) {
+      case 'all': return true
+      case 'iw': return item.groups.some(g => g !== 'population')
+      case 'available': return !item.limited
+      case 'allEnabled': return item.enabled
+      case 'togglable': return item.togglable
+      default: return item.groups.includes(group)
+    }
+  }
+  return <>
+    {before && <div className="kg-before">{section.before}{flags}</div>}
+    <section className={title ? 'kg-section' : 'kg-plain'} data-section={section.id}>
+    {title && <button className="kg-heading" aria-expanded={!collapsed} onClick={() => toggle([section],!collapsed)}>
+      <span>{status ? <>{section.race} <small>({status})</small></> : title}</span><span>{collapsed ? '+' : '−'}</span>
+    </button>}
+    {!collapsed && <>
+      {!before && flags}
+      {loadouts && <Loadouts section={loadouts} act={act}/>}
+      {note && !census && <div className="kg-note">{note}{section.stars && <span className="kg-stars"> {section.stars}</span>}</div>}
+      {meters && <div className="kg-note" title={section.hint}>{meters.map(m =>
+        <div key={m.label}>{m.label} <span className={m.warning ? 'kg-negative' : ''}>{m.value}</span> ({m.time})</div>)}</div>}
+      {!!tables?.length && <div className="kg-materials">{tables.map(table => <div key={table.title}>
+        <b>{table.title}</b>{table.rows.map(([name,amount]) =>
+          <div key={name} className="kg-pair"><span>{name}</span><span>{amount}</span></div>)}
+      </div>)}</div>}
+      {terms && <div className="kg-terms">{terms.map((line,i) => {
+        const offer = section.offers[i - terms.length + section.offers.length]
+        return <div key={i} title={section.quote?.line === i ? section.quote.value : undefined}>
+          {offer?.amount ? <><span data-type={offer.type}>{offer.prefix}</span>{offer.resource} <small>({offer.amount})</small></> : line}
+        </div>
+      })}</div>}
+      {!!items.length && <div className={'kg-buttons' + (multi && !terms ? '' : ' kg-single')}>
+        {ordered.filter(filter).map(item => <ActionButton key={item.id} item={item}/>)}
+      </div>}
+      {census ? <Census section={section} act={act} changeView={changeView} labels={labels}/> :
+        tab === 'Achievements' ? <Awards rows={rows}/> :
+        rows?.map((row,i) => <div key={row.id || i} className="kg-data"><span>{row.label}</span><span>{row.value}</span></div>)}
+    </>}
+    </section>
+  </>
+})
+
+export function Main() {
+  const { state } = useContext(Game)
+  return <Panel tab={state.tab} tabs={state.tabs} sections={state.sections} groups={state.groups} labels={state.labels}/>
+}
+
+const Panel = memo(function Panel(state) {
+  const { selectTab } = useContext(Commands)
+  const [closed, setClosed] = usePreference('panels', {})
+  const toggle = React.useCallback((sections, collapse) => {
+    const next = {...closed}
+    for (const section of sections) {
+      const key = state.tab + '/' + section.id
+      if (collapse !== !!section.collapsed) next[key] = collapse
+      else delete next[key]
+    }
+    setClosed(next)
+  }, [closed, setClosed, state.tab])
+  const allRaces = collapse => toggle(state.sections.filter(s => s.terms),collapse)
+  const [filter, setFilter] = useState('all')
+  const group = state.groups.some(g => g.id === filter) ? filter : 'all'
+  return <div className="kg-middle">
+    <nav className="kg-tabs" aria-label="游戏">
+      <Links wrap>{state.tabs.map(tab =>
+        <button key={tab.id} aria-pressed={state.tab === tab.id}
+          data-tab={tab.id} onClick={() => selectTab(tab.id)}>
+          {tab.warning && tab.label.endsWith(tab.warning) ?
+            <>{tab.label.slice(0,-tab.warning.length)} <b className="kg-negative">{tab.warning}</b></> : tab.label}
+        </button>)}</Links>
+    </nav>
+    <div key={state.tab} className="kg-frame">
+      {state.tab === 'Trade' && <div className="kg-expand">
+        <button onClick={() => allRaces(false)}>{state.labels['common.expand.all']}</button>
+        <button onClick={() => allRaces(true)}>{state.labels['common.collapse.all']}</button>
+      </div>}
+      {!!state.groups.length && <nav className="kg-groups">
+        <span className="kg-help" tabIndex={0} title={state.labels['mid.buildings.tip']}>?</span>
+        <Links wrap separator=" · ">{state.groups.map(g =>
+          <button key={g.id} aria-pressed={g.id === group} onClick={() => setFilter(g.id)}>{g.label}</button>)}</Links>
+      </nav>}
+      {state.sections.map(section => section.id !== 'loadouts' && <Section tab={state.tab} section={section} group={group} key={section.id}
+        labels={state.labels} collapsed={closed[state.tab+'/'+section.id] ?? !!section.collapsed} toggle={toggle}
+        loadouts={section.id === 'jobs' ? state.sections.find(s => s.id === 'loadouts') : null}/>)}
+    </div>
+  </div>
+})
+
+const StockRow = memo(function StockRow({row:r, craft, edit, required}) {
+  const {act,hover} = useContext(Commands)
+  const focus = hover((craft ? 'recipe:' : 'resource:') + r.id)
+  const toggle = () => act((craft ? 'hideCraft:' : 'hide:') + r.id)
+  return <tr data-resource={r.id} data-hidden={r.invisible} className={required ? 'kg-required' : ''}>
+    <td className={'kg-res-name kg-' + r.rarity} style={{color:r.color || undefined}}>
+      {edit && <input type="checkbox" aria-label={r.label} checked={!r.hidden} onChange={toggle}/>}
+      <button onClick={e => { if (edit || e.ctrlKey || e.metaKey) toggle() }} {...focus}>{r.label}</button>
+    </td>
+    <td className={craft ? '' : r.full ? 'kg-full' : r.nearFull ? 'kg-near-full' : ''} {...focus}>{r.display}</td>
+    {craft ? <td className="kg-quick">{r.shortcuts.map(shortcut =>
+      <button key={shortcut.id} aria-label={shortcut.title} {...hover(shortcut.id)} onClick={() => act(shortcut.id)}>
+        {shortcut.label}
+      </button>)}</td> : <>
+      <td className="kg-cap" {...focus}>{r.cap && '/' + r.cap}</td>
+      <td {...focus} className={r.negative ? 'kg-negative' : r.leaderBonus ? 'kg-leader-rate' : ''}>{r.rate}</td>
+      <td {...focus} className={r.weather < 0 ? 'kg-negative' : 'kg-positive'}>
+        {r.weather && '[' + (r.weather > 0 ? '+' : '') + r.weather + '%]'}
+      </td>
+    </>}
+  </tr>
+})
+
+function Table({ craft = false }) {
+  const { state, act, view } = useContext(Game)
+  const key = craft ? 'craft' : 'stock'
+  const [collapsed, collapse] = usePreference(key+'.closed',false)
+  const [edit, setEdit] = useState(false)
+  const [zoom, setZoom] = usePreference(key+'.zoom',1)
+  const l = state.labels
+  const title = l[craft ? 'left.craft' : 'left.resources']
+  const current = state.queue?.tip || (view.focus ? state.sections.flatMap(s => s.items).find(i => i.id === view.focus) : null)
+  const rows = (craft ? state.crafts : state.main).filter(r => (edit || !r.hidden) && (craft || !r.invisible || state.showHidden))
+  return <div className="kg-stock" style={{ fontSize: zoom + 'em' }}>
+    <div className={'kg-stock-tools' + (edit || collapsed ? ' kg-edit' : '')}>
+      <button onClick={() => collapse(!collapsed)} title={title} aria-expanded={!collapsed}>{collapsed ? '▸ ' + title : '▾'}</button>
+      <span>
+        <button title={title} aria-pressed={edit} onClick={() => { setEdit(!edit); collapse(false) }}>⚙</button>
+        {!craft && <span tabIndex={0} className="kg-help" title={l['left.resources.tip']}>?</span>}
+      </span>
+    </div>
+    {!collapsed && <>
+      {edit && <div className="kg-font">
+        <button onClick={() => setZoom(Math.min(1.35, zoom + .1))}>{l['left.font.inc']}</button>
+        <button onClick={() => setZoom(Math.max(.7, zoom - .1))}>{l['left.font.dec']}</button>
+      </div>}
+      <table aria-label={title}><tbody>
+        {rows.map(r => <StockRow key={r.id} row={r} craft={craft} edit={edit}
+          required={!!current?.prices.some(p => p.id === r.id)}/>)}
+      </tbody></table>
+      {!craft && edit && <label><input type="checkbox" checked={state.showHidden} onChange={() => act('toggle:resources')}/>{l['res.show.hidden']}</label>}
+    </>}
+  </div>
+}
+
+export function Resources() {
+  const { state, act } = useContext(Game)
+  return <aside className="kg-resources">
+    <Table/>
+    {state.warning && <p className="kg-negative">{state.labels['general.food.advisor.text']}</p>}
+    {state.pins.map(p => <div className="kg-pin" key={p.id}><button onClick={() => act(p.id)}>{p.label}</button></div>)}
+    {state.workshop && <Table craft/>}
+  </aside>
+}
+
+function Queue() {
+  const { state, changeView, send, hover } = useContext(Game)
+  const [selected, setSelected] = useState('')
+  const q = state.queue
+  const option = q.options.find(item => item.id === selected) ?? q.options[0]
+  const enqueue = e => send({ op: 'queue', change: 'add', type: q.source, id: option?.id, ...modifiers(e) })
+  return <div className="kg-queue">
+    <div className="kg-enqueue">
+    <select value={q.source} onChange={e => { setSelected(''); changeView({ queueType: e.target.value }) }} aria-label="类型">
+      {q.sources.map(s => <option key={s.id} value={s.id}>{s.label}</option>)}
+    </select>
+    <select value={option?.id || ''} onChange={e => setSelected(e.target.value)} aria-label="项目">
+      {!option && <option value="">-</option>}
+      {q.options.map(o => <option key={o.id} value={o.id}>{o.label}</option>)}
+    </select>
+    <button disabled={!option || q.length >= q.cap} onClick={enqueue}>{state.labels['queue.add']}</button>
+    </div>
+    <div><label><input type="checkbox" checked={q.sorted} onChange={() => send({ op: 'queue', change: 'sort' })}/>
+      {state.labels['queue.alphabeticalToggle']}</label></div>
+    <div className={q.length >= q.cap ? 'kg-negative' : ''}>{q.title}</div>
+    {q.items.map((item, i) => <div key={item.focus} className="kg-slot" data-limited={item.limited}>
+      <span tabIndex={0} {...hover(item.focus)}>{item.label}</span> {item.count || ''}
+      {Object.entries({ remove:'-', drop:'x', down:'↓', up:'↑' }).map(([change, glyph]) =>
+        (change === 'up' && !i || change === 'down' && i === q.items.length-1 || change === 'drop' && !item.count)
+          ? null : <button key={change} data-change={change}
+            aria-label={state.language === 'en' ? {remove:'Remove one',drop:'Remove group',down:'Move down',up:'Move up'}[change] :
+              {remove:'移除一个',drop:'移除整组',down:'下移',up:'上移'}[change]}
+            onClick={() => send({ op:'queue', change, index:i, id:item.id, type:item.type, count:item.count })}>[{glyph}]</button>)}
+      {!i && q.eta && <small> ({q.eta})</small>}
+    </div>)}
+  </div>
+}
+
+export function Log({ centered, center }) {
+  const { state, send, act, changeView, view } = useContext(Game)
+  const [filters, setFilters] = useState(false)
+  const l = state.labels
+  const cal = state.calendar
+  return <aside className="kg-log">
+    <div className="kg-date">
+      <button className="kg-center" aria-pressed={centered} title={state.language === 'en' ? 'Toggle centered view' : '切换居中视图'}
+        onClick={() => center(!centered)}>{centered ? '◂' : '▸'}</button>
+      {cal.glyph && <span className="kg-positive" title={cal.cycle}>{cal.glyph} </span>}
+      <span title={cal.fullYear || undefined}>{cal.date}</span>
+    </div>
+    <nav>
+      <button aria-pressed={!view.queue} onClick={() => changeView({ queue:false })}>{l['ui.log.link']}</button>
+      {state.queue && <button aria-pressed={!!view.queue} onClick={() => changeView({ queue:true })}>{l['ui.queue.link']}</button>}
+    </nav>
+    <div className="kg-observe">{cal.observe && <button onClick={() => act('observe')}>{l['navbar.observe']}</button>}</div>
+    {view.queue && state.queue?.items ? <Queue/> : <>
+      <div className="kg-intro">{l['console.intro']}</div>
+      <div className="kg-log-links">
+        <button onClick={() => send({ op:'clear' })}>{l['ui.clear.log']}</button>
+        {!!state.filters.length && <button onClick={() => setFilters(!filters)}>[{filters ? '−' : '+'}] {l['ui.log.filters.block']}</button>}
+        <small><button onClick={() => send({ op:'pause' })}>{l[state.paused ? 'ui.unpause' : 'ui.pause']}</button>
+          {state.undo && <button onClick={() => send({ op:'undo' })}>{l['ui.undo']}</button>}</small>
+      </div>
+      {filters && <div className="kg-filter-list">{state.filters.map(f =>
+        <label key={f.id}><input type="checkbox" checked={f.checked}
+          onChange={e => send({ op:'filter', id:f.id, enabled:e.target.checked })}/>{f.label}</label>)}</div>}
+      <div className="kg-entries" role="log">
+        {state.messages.map((m,i) => <div className={'kg-msg kg-' + (m.type || 'normal')} key={m.id}>
+          {(!i || m.date !== state.messages[i-1].date) && <div className="kg-stamp">{m.date || l['ui.log.link']}</div>}
+          {m.bullet && '◦  '}{m.text}
+        </div>)}
+      </div>
+    </>}
+  </aside>
+}

@@ -1,0 +1,346 @@
+import { collectLines, createDeclarations } from './definitions.js'
+
+function required(value, name) {
+  if (!value) throw new Error('上游接口不兼容 · ' + name)
+  return value
+}
+
+// This is the boundary between version-specific controller/widget layouts and
+// the catalog. None of these references are sent to a client.
+export function createAdapter(ctx, g, config) {
+  const ui = ctx.com.nuclearunicorn.game.ui
+  const types = ctx.classes.ui
+  const controllers = {
+    building: types.btn?.BuildingBtnModernController,
+    stagedBuilding: types.btn?.StagingBldBtnController,
+    tech: ui.TechButtonController,
+    policies: types.PolicyBtnController,
+    perks: types.PrestigeBtnController,
+    burnParagon: types.BurnParagonBtnController,
+    turnHGOff: types.turnHGOffButtonController,
+    upgrades: ui.UpgradeButtonController,
+    craft: ui.CraftButtonController,
+    zebraUpgrades: ui.ZebraUpgradeButtonController,
+    spaceMission: ui.SpaceProgramBtnController,
+    spaceBuilding: types.space?.PlanetBuildingBtnController,
+    challenge: types.ChallengeBtnController
+  }
+  // Fail before accepting a binding/save, including APIs of still locked tabs.
+  for (const [kind, Ctor] of Object.entries(controllers)) {
+    for (const method of ['fetchModel', 'fetchExtendedModel', 'buyItem']) {
+      required(typeof Ctor?.prototype?.[method] === 'function', kind + '.' + method)
+    }
+  }
+  const census = types.village?.Census?.prototype
+  required(typeof ctx.ButtonModernHelper?.getSellTooltip === 'function', 'ButtonModernHelper.getSellTooltip')
+  required(typeof ctx.EmbassyButtonHelper?.renderResourceChances === 'function', 'EmbassyButtonHelper.renderResourceChances')
+  if (g.getFeatureFlag('QUEUE')) {
+    for (const method of ['getQueueElementControllerAndModel', 'getQueueOptions', 'toggleAlphabeticalSort']) {
+      required(typeof g.time.queue?.[method] === 'function', 'Queue.' + method)
+    }
+  }
+  for (const method of ['getGovernmentInfo', 'getSkillInfo', '_applyJobFilter', '_applyTraitFilter']) {
+    required(typeof census?.[method] === 'function', 'Census.' + method)
+  }
+  const maxReserved = types.ReservesPanel?.prototype?.statics?.maxKittensToDisplayIndividually
+  required(Number.isSafeInteger(maxReserved) && maxReserved > 0, 'ReservesPanel')
+  for (const key of ['villageTab', 'diplomacyTab', 'religionTab', 'timeTab']) {
+    for (const method of ['render', 'update']) required(typeof g[key]?.[method] === 'function', key + '.' + method)
+  }
+  const declarations = createDeclarations(ctx)
+  const text = node => plain(node?.textContent ?? node?.innerHTML)
+  const controls = (owner, keys) => keys.filter(key => owner[key]).map(key => [key, owner[key]])
+  // Keep action IDs stable if upstream moves an anonymous button. Never let
+  // a different controller inherit the identity of a purchase or a reset.
+  const coreIds = new Map([
+    [ctx.classes.game.ui.GatherCatnipButtonController, 'gather'],
+    [ctx.classes.game.ui.RefineCatnipButtonController, 'refine']
+  ])
+  const anonymous = new Map([
+    [types.time?.AccelerateTimeBtnController, ['time', 0]],
+    [ui.ButtonModernController, ['reset', 0]],
+    [types.time?.ShatterTCBtnController, ['chronoforge', 0]],
+    [types.time?.UseHeatBtnController, ['chronoforge', 1]],
+    [types.time?.FixCryochamberBtnController, ['voidSpace', 0]]
+  ])
+  function panelButtons(panel, section) {
+    const seen = new Set()
+    return panel.children.flatMap(group => group.children.map(button => {
+      let id = button.opts.id
+      if (!id) {
+        const alias = anonymous.get(button.controller.constructor)
+        required(section && alias?.[0] === section, panel.name + ' · ' + button.controller.declaredClass)
+        id = alias[1]
+      }
+      required(!seen.has(String(id)), panel.name + ' · 重复的操作标识 ' + id)
+      seen.add(String(id))
+      return [id, button]
+    }))
+  }
+
+  // The upstream name formatter writes temporary names and timers on kittens.
+  // Keep cosmetic state off the simulation and advance it at most once per tick,
+  // independent of client count, tooltips and repeated reads while paused.
+  const masks = new WeakMap()
+  function styledName(kitten) {
+    if (!fractured()) return g.village.getStyledName(kitten)
+    let entry = masks.get(kitten)
+    if (!entry) {
+      entry = { copy: Object.create(kitten) }
+      masks.set(kitten, entry)
+    }
+    if (entry.tick !== g.ticks) {
+      entry.html = g.village.getStyledName(entry.copy)
+      entry.tick = g.ticks
+    }
+    return entry.html
+  }
+  function fractured() {
+    return !!g.getFeatureFlag('MAUSOLEUM_PACTS') && !!g.religion.getPact('fractured').val
+  }
+  const village = Object.assign(Object.create(g.village), { getStyledName: styledName })
+  const censusView = Object.assign(Object.create(census), { game: Object.assign(Object.create(g), { village }) })
+  return {
+    notations: [...config.notations],
+    census: {
+      sortOptions: censusView.sortOptions,
+      matches: (k, filter) => censusView._applyJobFilter(k, filter.job) && censusView._applyTraitFilter(k, filter.trait),
+      skills(k) {
+        const lines = censusView.getSkillInfo(k).split(/<br\s*\/?>/i).filter(Boolean)
+        return lines.map(line => ({
+          label: plain(line), active: /font-weight:\s*bold/.test(line),
+          xp: line.match(/\btitle=['"]([\d.]+)['"]/)?.[1]
+        }))
+      },
+      appearance(k) {
+        if (fractured()) styledName(k)
+        const mask = fractured() && masks.get(k)?.copy
+        const color = mask ? mask.fakeColor : k.color
+        const variety = mask ? mask.fakeVariety : k.variety
+        return { color: color ? k.colors?.[color+1]?.color : undefined,
+          pattern: variety ? k.varieties?.[variety+1]?.style : undefined }
+      },
+      government() {
+        const info = censusView.getGovernmentInfo()
+        return [info.leaderInfo, info.expInfo, info.jobBonusInfo].filter(Boolean).map(plain)
+      }
+    },
+    maxReserved, fractured,
+    kittenName: kitten => plain(styledName(kitten)),
+    tabs() {
+      for (const tab of [g.villageTab, g.workshopTab, g.diplomacyTab]) tab.updateTab()
+      return g.tabs.flatMap((tab, slot) => tab.visible ? [{
+        id: tab.tabId, slot, label: plain(tab.tabName),
+        warning: /genericWarning/.test(tab.tabName) ? plain(ctx.$I('common.warning')) : ''
+      }] : [])
+    },
+    control(kind, opts) { return { controller: new controllers[kind](g), opts } },
+    core() {
+      const core = Object.assign(Object.create(g.bldTab), { children: [] })
+      core.addCoreBtns()
+      const entries = core.children.map(button => [required(coreIds.get(button.controller.constructor), 'Bonfire.controller'), button])
+      required(entries.length === 2 && new Set(entries.map(([key]) => key)).size === 2, 'Bonfire.actions')
+      return entries
+    },
+    village() {
+      const tab = declarations(g.villageTab)
+      const links = { new: 'createLoadoutHref', defaults: 'toggleDefaultLoadoutHref', clear: 'deleteAllLoadoutHref' }
+      return {
+        jobs: tab.jobsPanel.visible && {
+          name: tab.jobsPanel.name, note: text(tab.tdTop),
+          controls: tab.buttons.filter(b => !b.opts.loadout).map(b => [b.opts.job ?? 'clear', b])
+        },
+        loadouts: tab.buttons.filter(b => b.opts.loadout).map(b => [b.opts.loadout, b]),
+        links: Object.entries(links).map(([key, field]) => ({
+          key, label: text(tab[field]), activate: required(tab[field]?.activate, 'Village.' + field)
+        })),
+        management: tab.statisticsPanel.visible && {
+          name: tab.statisticsPanel.name, note: text(tab.happinessStats),
+          controls: controls(tab, ['huntBtn', 'festivalBtn', 'optimizeJobsBtn', 'promoteKittensBtn', 'redeemGiftBtn'])
+        },
+        census: tab.censusPanel.visible && tab.censusPanel.name
+      }
+    },
+    trade() {
+      const tab = declarations(g.diplomacyTab)
+      const races = tab.racePanels.map(panel => {
+        const terms = panel.terms.map(plain)
+        const offers = panel.terms.map((html, i) => {
+          const amount = plain(html.match(/class=['"]tradeAmount['"]>([^<]*)/)?.[1])
+          const prefix = plain(html.match(/class=['"](?:buys|sells)['"]>([^<]*)/)?.[1])
+          return { type: html.includes('buys') ? 'buy' : 'sell', prefix, amount,
+            resource: terms[i].slice(prefix.length, amount ? -amount.length : undefined).trim() }
+        })
+        required(panel.tradeBtn && terms.length, 'Trade.' + panel.race.name)
+        let quote
+        if (panel.feedBtn) {
+          const info = required(text(tab.leviathansInfo), 'Trade.leviathansInfo').split(/\n\s*/)
+          terms.unshift(...info)
+          if (g.science.get('antimatter').researched) quote = { line: info.length - 1, value: String(g.calendar.getCryptoPrice()) }
+        }
+        return {
+          race: panel.race, title: panel.name, terms, quote, offers,
+          controls: controls(panel, ['tradeBtn', 'embassyButton', 'feedBtn', 'buyBcoin', 'sellBcoin', 'crashBcoin', 'autoPinnedButton'])
+        }
+      })
+      return { races, explore: required(tab.exploreBtn, 'Trade.exploreBtn'),
+        bonus: [tab.tradeRatioSpan, tab.sharkMerchantsSpan].filter(Boolean).map(text).join(' · ') }
+    },
+    religion() {
+      const tab = declarations(g.religionTab)
+      return {
+        transforms: controls(tab, ['sacrificeBtn', 'sacrificeAlicornsBtn', 'refineBtn', 'refineTCBtn']),
+        ziggurat: tab.zgUpgradeButtons.map(b => [b.opts.id, b]),
+        faith: tab.praiseBtn && {
+          note: text(tab.faithCount),
+          controls: [...controls(tab, ['praiseBtn', 'adoreBtn', 'transcendBtn']), ...tab.rUpgradeButtons.map(b => [b.opts.id, b])]
+        },
+        theology: tab.ctPanel.visible && { title: tab.ctPanel.name, controls: panelButtons(g.religionTab.ctPanel) },
+        pacts: tab.ptPanel.visible && { title: tab.ptPanel.name, controls: panelButtons(g.religionTab.ptPanel) }
+      }
+    },
+    time() {
+      const tab = g.timeTab
+      const visibility = {}
+      const probe = key => ({ setVisible(value) { visibility[key] = !!value } })
+      tab.update.call({ game: g, inherited() {}, cfPanel: probe('chronoforge'), vsPanel: probe('voidSpace') })
+      const named = new Map([[tab.resetPanel,'reset'], [tab.cfPanel,'chronoforge'], [tab.vsPanel,'voidSpace']])
+      required(tab.children.length === 4 && [...named.keys()].every(panel => tab.children.includes(panel)), 'Time.panels')
+      return tab.children.flatMap(panel => {
+        const key = named.get(panel) ?? 'time'
+        const controls = panelButtons(panel, key)
+        if (key === 'voidSpace' || key === 'chronoforge') required(typeof visibility[key] === 'boolean', 'Time.' + key)
+        return visibility[key] === false ? [] : [{ key, name: panel.name, controls }]
+      })
+    }
+  }
+}
+
+// Treat every upstream label (including imported names) as text, never as markup.
+export function plain(value) {
+  if (typeof value === 'string' && !/[<&]/.test(value)) return value.trim()
+  const entities = { nbsp: ' ', amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", ndash: '–', mdash: '—', infin: '∞', times: '×', hellip: '…' }
+  return String(value ?? '').replace(/<br\s*\/?>/gi, '\n').replace(/<\/div>/gi, ' ')
+    .replace(/<[^>]*>/g, '').replace(/&(#\d+|\w+);/g, (match, key) => {
+      if (key[0] === '#' && +key.slice(1) <= 0x10ffff) return String.fromCodePoint(+key.slice(1))
+      return Object.hasOwn(entities, key) ? entities[key] : match
+    }).trim()
+}
+
+function priceLines(prices = []) {
+  return prices.flatMap(p => [{
+    id: p.name, name: plain(p.title), amount: p.val, display: plain(p.displayValue),
+    missing: p.hasResources === false, limited: !!p.hasLimitIssue, indent: p.indent || 0
+  }, ...priceLines(p.children)])
+}
+
+function extended(runtime, controller, model, view) {
+  const { ctx, g, t } = runtime
+  const embassy = controller instanceof ctx.classes.diplomacy.ui.EmbassyButtonController
+  if (embassy && model.options.recalculateCheapestRace) {
+    const race = g.diplomacy.get(g.diplomacy.getCheapestEmbassy())
+    if (race) model = controller.fetchModel({ ...model.options, race, prices:race.embassyPrices })
+  }
+  runtime.signals.totals = view.totals === true
+  try { controller.fetchExtendedModel(model) } finally { runtime.signals.totals = false }
+  const effects = (model.effectModels ?? []).map(e => [plain(e.displayEffectName), plain(e.displayEffectValue)])
+  const hints = []
+  if (embassy) {
+    if (g.stats.getStatCurrent('totalTrades').val < 50) effects.length = 0
+    else hints.push(...collectLines(ctx, () => ctx.EmbassyButtonHelper.renderResourceChances(null,g,model.options.race)).map(plain))
+  } else {
+    if (model.metadata?.effects?.cathPollutionPerTickProd > 0 && g.science.get('chemistry').researched && !g.opts.disablePollution) {
+      hints.push(plain(t('btn.pollution.tooltip')))
+    }
+    if (model.metadata?.almostLimited) hints.push(plain(t('btn.almostlimited.tooltip')))
+  }
+  return {
+    prices: priceLines(model.priceModels), effects, flavor: plain(model.flavor),
+    ...(model.tooltipName && { heading:plain(model.name) }),
+    ...(hints.length && { hints }),
+    automation: plain(model.toggleAutomationLink?.tooltip),
+    ...(model.multiplyEffects && effects.length ? { totals: !!view.totals } : {})
+  }
+}
+
+// A queue entry can be visible long after its purchase button has disappeared.
+// Ask its own controller for the estimate. A tooltip must never register an action.
+export function describeQueue(runtime, entry, item, view) {
+  const { g } = runtime
+  const focused = view.focus === item.focus
+  if (!focused && !g.opts.highlightUnavailable) return
+  const info = g.time.queue.getQueueElementControllerAndModel(entry)
+  item.limited = !!g.opts.highlightUnavailable && (!info?.model || g.resPool.isStorageLimited(info.model.prices))
+  if (!focused || !info?.model) return
+  return { id: item.focus, label: item.label, description: plain(info.model.description),
+    ...extended(runtime, info.controller, info.model, view) }
+}
+
+export function describe(runtime, actions, id, button, view, quote) {
+  const { g, ctx } = runtime
+  const focus = view.focus
+  const { controller: c, opts } = button
+  const m = c.fetchModel(opts)
+  if (!m.visible) return
+  const receiver = { game: g, controller: c, opts, model: m, update() {} }
+  // A few callbacks read their owning button's current model. Only temporary
+  // declarations may hold it. Never write it into a live panel.
+  if (button.collected) button.model = m
+  const item = {
+    id, label: plain(m.name), enabled: !!m.enabled, limited: !!m.resourceIsLimited,
+    togglable: !!m.togglable, links: [], prices: []
+  }
+  if (quote) {
+    item.prices = (m.prices ?? []).map(p => ({
+      id: p.name, name: plain(g.resPool.get(p.name).title), amount: p.val,
+      display: g.getDisplayValueExt(p.val), missing: g.resPool.get(p.name).value < p.val
+    }))
+  }
+  if (m.hasSellLink && (m.metadata?.val > 9 || m.metadata?.name?.length > 10)) item.small = true
+  if (String(m.name).includes('genericWarning')) item.warning = plain(ctx.$I('common.warning'))
+  if (m.stageLinks?.some(link => link.title === '^')) item.upgrade = plain(ctx.$I('common.upgrade.available'))
+  if ((m.togglable || m.togglableOnOffLink) && m.metadata.on > 0) {
+    item.activity = m.metadata.lackResConvert ? 'blocked' : 'active'
+  }
+  if (m.craft?.value > 0) item.activity = m.craft.isLimitedAmt ? 'blocked' : 'active'
+  if (focus === id) {
+    item.description = plain(m.description)
+    Object.assign(item, extended(runtime, c, m, view))
+  }
+  if (item.enabled) actions.set(id, event => {
+    ctx.event = event
+    try { return c.buyItem(m, event) } finally { delete ctx.event }
+  })
+  function link(key, label, handler, tip, disabled = false, group, style) {
+    const linkId = id + '/' + key
+    item.links.push({ id: linkId, label: plain(label), tip: plain(tip), disabled, group, style })
+    if (!disabled) actions.set(linkId, handler)
+  }
+  if (m.showSellLink) {
+    link('sell', ctx.$I('btn.sell.minor'), e => c.sell(e, m))
+    if (focus === id + '/sell') {
+      const lines = collectLines(ctx, () => ctx.ButtonModernHelper.getSellTooltip(g,m))
+      item.sell = { id:focus, label:item.label, description:lines.map(plain).join('\n'), prices:[] }
+    }
+  }
+  if (m.togglable && m.metadata.val > 0) {
+    for (const [dir,sign,disabled] of [['off','−',!m.on], ['on','+',m.on === m.metadata.val]]) {
+      const all = () => c[dir+'All'](m)
+      // The small +/- links always change one unit. Modifiers apply to the
+      // main purchase button, while 25/all have their own explicit links.
+      link(dir, sign, () => c[dir](m), '', disabled, dir)
+      link(dir+'25', sign+'25', () => c[dir](m,25), '', disabled, dir)
+      link(dir+'All', sign+ctx.$I('btn.all.minor'), all, '', disabled, dir)
+    }
+  }
+  for (const [key, values] of Object.entries(m)) {
+    if ((key !== 'toggle' && !/Links?$/.test(key)) || !values) continue
+    const options = Array.isArray(values) ? values : [values]
+    for (const [index, entry] of options.entries()) {
+      if (!entry || entry.visible === false || typeof entry.handler !== 'function' || !entry.title) continue
+      link(key + index, entry.title, event => entry.handler.call(receiver, event, () => {}), entry.tooltip,
+        entry.enabled === false, key, entry.cssClass)
+    }
+  }
+  return item
+}

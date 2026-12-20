@@ -1,0 +1,76 @@
+import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
+import { existsSync, lstatSync, readFileSync } from 'node:fs'
+import { homedir } from 'node:os'
+import { npmPack } from './platform.mjs'
+
+// Keep an independent list so a broad glob in package.json or .gitignore
+// cannot quietly add a checkout, test save, host credential or screenshot.
+const bundle = 'dist/client.js'
+const release = [
+  'LICENSE', 'README.md', 'package.json', bundle, 'index.js', 'icon.svg', 'cordis.patch.yml',
+  'locale/en.json', 'locale/zh.json', 'scripts/source.mjs',
+  'host/service.js', 'host/storage.js', 'host/worker.js', 'host/updates.js',
+  'engine/source.js', 'engine/runtime.js', 'engine/definitions.js', 'engine/adapter.js', 'engine/catalog.js',
+  'engine/census.js', 'engine/details.js', 'engine/snapshot.js', 'engine/session.js'
+]
+const project = [
+  ...release.filter(file => file !== bundle), '.github/workflows/ci.yml', '.gitattributes', '.gitignore',
+  'package-lock.json', 'CONTRIBUTING.md',
+  'client/Controls.jsx', 'client/GamePanel.jsx', 'client/Records.jsx', 'client/navigation.js', 'client/patch.js',
+  'client/plugin.jsx', 'client/style.css', 'client/useSession.js',
+  'scripts/actions.mjs', 'scripts/audit.mjs', 'scripts/browser.mjs', 'scripts/build.mjs', 'scripts/dev.mjs',
+  'scripts/dsh-smoke.mjs', 'scripts/harness.mjs', 'scripts/parity.mjs', 'scripts/platform.mjs',
+  'scripts/profile.mjs', 'scripts/updates.mjs', 'scripts/visual.mjs',
+  'tests/compat.test.mjs', 'tests/dsh-fixtures.mjs', 'tests/engine.test.mjs', 'tests/host.test.mjs',
+  'tests/parity.test.mjs', 'tests/performance.test.mjs', 'tests/platform.test.mjs', 'tests/protocol.test.mjs',
+  'tests/reference.mjs', 'tests/rpc.test.mjs', 'tests/simulated-session.mjs', 'tests/source.mjs',
+  'tests/storage.test.mjs', 'tests/updates.test.mjs'
+]
+const read = file => readFileSync(file, 'utf8')
+function inspect(name, contents) {
+  const paths = [process.cwd(), homedir()].filter(path => path.length > 3)
+  const local = paths.some(path => contents.includes(path) || contents.includes(path.replaceAll('\\', '/')))
+  const personal = /\/(?:Users|home|var\/folders)\/[^/\s]+\/|[a-z]:[\\/]+Users[\\/]+[^\\/\s]+[\\/]/i
+  assert.ok(!local && !personal.test(contents), 'Local path in ' + name)
+  assert.ok(!/\0|[A-Za-z0-9+/]{1000,}/.test(contents), 'Possible binary or embedded save in ' + name)
+  assert.ok(!/-----BEGIN (?:[A-Z]+ )?PRIVATE KEY-----|(?:gh[pousr]_|github_pat_|npm_|sk-)[\w-]{25,}/.test(contents),
+    'Possible private key or access token in ' + name)
+}
+for (const name of [...project, bundle]) {
+  assert.ok(lstatSync(name).isFile(), 'Must be a regular file ' + name)
+  inspect(name, read(name))
+}
+const pkg = JSON.parse(read('package.json'))
+const lock = JSON.parse(read('package-lock.json'))
+assert.equal(pkg.name, 'dsh-kittens-game')
+assert.equal(pkg.license, 'MIT')
+assert.equal(pkg.private, true, 'Keep npm publishing disabled')
+for (const key of ['name', 'version', 'license']) assert.equal(lock.packages[''][key], pkg[key])
+assert.equal(pkg.exports['./client'], './' + bundle)
+assert.ok(read('cordis.patch.yml').includes("name: '" + pkg.name + "'"))
+assert.ok(read(bundle).includes('load({id:' + JSON.stringify(pkg.name) + ','))
+for (const name of ['dependencies', 'optionalDependencies', 'bundledDependencies', 'bundleDependencies']) {
+  assert.ok(!pkg[name] || (typeof pkg[name] === 'object' && !Object.keys(pkg[name]).length),
+    name + ' may pull external code into the plugin')
+}
+const info = npmPack(['--dry-run'])
+assert.deepEqual(info.files.map(f => f.path).sort(), release.sort(), 'Unexpected or missing file in plugin package')
+assert.equal(info.bundled?.length ?? 0, 0)
+
+if (existsSync('.git')) {
+  const git = (args, input) => execFileSync('git', args, {encoding:'utf8', input}).split('\0').filter(Boolean).sort()
+  const files = git(['ls-files', '--cached', '--others', '--exclude-standard', '-z'])
+  assert.deepEqual(files, project.sort(), 'Unexpected or missing Git path')
+  // A partially staged file can still contain a secret removed from disk.
+  for (const name of git(['diff', '--name-only', '--no-renames', '-z'])) {
+    inspect('Git index ' + name, execFileSync('git', ['show', ':' + name], {encoding:'utf8'}))
+  }
+  const local = [bundle, 'node_modules/.package-lock.json', '.local/harness/profiles/web/package.json',
+    'game.js', 'kittens/core.js', 'engine/game.js', 'client/.env', 'scripts/.npmrc', 'host/source.json',
+    'tests/current.json', 'locale/screenshots/game.png', info.filename]
+  const ignored = git(['check-ignore', '-z', '--no-index', '--stdin'], local.join('\0') + '\0')
+  assert.deepEqual(ignored, local.sort(), 'Check .gitignore')
+  console.log('Verified Git paths · ' + files.length + ' files')
+}
+console.log('Verified plugin package · ' + release.length + ' files · ' + info.unpackedSize + ' bytes unpacked · no bundled dependencies')

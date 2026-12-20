@@ -1,0 +1,347 @@
+// Exercise the installed tarball through DSH conversations, without touching a
+// user's DSH profile, browser profile or game save. Do not log the launch URL.
+import assert from 'node:assert/strict'
+import { setTimeout as delay } from 'node:timers/promises'
+import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { once } from 'node:events'
+import { launchBrowser, startWeb, stopWeb } from './platform.mjs'
+import { advancedSave } from '../tests/source.mjs'
+import { visualRecord } from '../tests/reference.mjs'
+
+async function compact(page, suffix = '') {
+  await page.mouse.move(20,300)
+  await page.setViewportSize({width:960,height:608})
+  await page.waitForTimeout(400)
+  const panel = await page.locator('.kg-root').boundingBox()
+  assert.ok(panel.width <= 960 && panel.height <= 608)
+  console.log('DSH 960×608 · game area',panel.width+'×'+panel.height)
+  await checkColumns(page)
+  await page.screenshot({path:'.local/dsh-960'+suffix+'.png'})
+}
+
+async function checkColumns(page) {
+  const sizes = await page.locator('.kg-root, .kg-header, .kg-board, .kg-frame, .kg-resources, .kg-log').evaluateAll(nodes =>
+    nodes.map(n => ({name:n.className, overflow:n.scrollWidth - n.clientWidth, height:n.clientHeight})))
+  assert.equal(sizes.length,6)
+  for (const s of sizes) {
+    assert.ok(s.height > 0 && s.overflow <= 1, JSON.stringify(s))
+  }
+}
+
+async function checkBackground(page) {
+  const catnip = '.kg-resources tr td:nth-child(2)'
+  const stock = Number(await page.locator(catnip).first().innerText())
+  const session = await page.context().newCDPSession(page)
+  // Stop client timers altogether. No polling or rendering can drive the engine.
+  try {
+    await session.send('Page.setWebLifecycleState',{state:'frozen'})
+    await delay(2300)
+  } finally {
+    await session.send('Page.setWebLifecycleState',{state:'active'})
+    await session.detach()
+  }
+  await page.waitForFunction(({catnip,stock}) => Number(document.querySelector(catnip)?.innerText) > stock + 1,
+    {catnip,stock}, {timeout:1000})
+}
+
+async function concurrentGather(page) {
+  const other = await page.context().newPage()
+  const errors = []
+  other.on('pageerror',error => errors.push(error.message))
+  other.setDefaultTimeout(8000)
+  const gather = '[data-action=gather]'
+  const resume = async () => {
+    const tab = other.getByRole('tab',{name:'kittens',exact:true})
+    await tab.waitFor()
+    await other.keyboard.press('Escape')
+    if (await tab.getAttribute('aria-selected') !== 'true') await tab.click()
+    await other.locator(gather).waitFor()
+  }
+  const collect = async (panel,n) => {
+    for (let i=0; i<n; i++) await panel.locator(gather).click()
+  }
+  const check = async panel => {
+    await panel.waitForFunction(() => document.querySelector('[data-resource=catnip] td:nth-child(2)')?.innerText === '14')
+    assert.equal(await panel.locator('.kg-error').count(),0)
+  }
+  try {
+    await other.goto(page.url(),{waitUntil:'domcontentloaded'}).catch(() => {throw new Error('Second DSH panel failed to load')})
+    await resume()
+    await Promise.all([collect(page,8),collect(other,6)])
+    await Promise.all([check(page),check(other)])
+    await other.reload({waitUntil:'domcontentloaded'})
+    await resume()
+    await check(other)
+    assert.deepEqual(errors,[])
+    console.log('Verified two DSH clients · 8 + 6 clicks = 14 before and after reload')
+  } finally { await other.close() }
+}
+
+async function withPanel(dsh,env,browser,exercise) {
+  const home = env.DSH_HOME
+  const server = startWeb(dsh,['--patch',join(home,'test.yml'),'--no-open'], ['ignore','pipe','pipe'])
+  const exit = once(server,'exit')
+  let page, context
+  try {
+    const url = await new Promise((resolve,reject) => {
+      const timeout = setTimeout(() => reject(new Error('Timed out waiting for DSH')),15000)
+      const stop = () => { clearTimeout(timeout); reject(new Error('DSH exited before startup')) }
+      let output = ''
+      function receive(chunk) {
+        output += chunk.toString()
+        const match = output.match(/http:\/\/127\.0\.0\.1:\d+\S*(?=\s)/)
+        if (match) {
+          clearTimeout(timeout)
+          server.stdout.off('data',receive)
+          server.stderr.off('data',receive)
+          resolve(match[0])
+        }
+      }
+      server.stdout.on('data',receive)
+      server.stderr.on('data',receive)
+      server.once('exit',stop)
+      server.once('error',stop)
+    })
+    const ready = join(home,'test-ready')
+    for (let i=0; i<100 && !existsSync(ready); i++) await delay(100)
+    assert.equal(readFileSync(ready,'utf8'),'ok')
+    const origin = new URL(url).origin
+    const errors = []
+    context = await browser.newContext({locale:'zh-CN',viewport:{width:1560,height:890}})
+    page = await context.newPage()
+    page.setDefaultTimeout(8000)
+    page.on('pageerror',err => errors.push(err.message))
+    await page.context().route('**/*',route => route.request().url().startsWith(origin + '/') ? route.continue() : route.abort())
+    await page.goto(url,{waitUntil:'domcontentloaded'}).catch(() => { throw new Error('Could not open DSH Web') })
+    const welcome = page.getByText('继续',{exact:true}).first()
+    if (await welcome.waitFor({timeout:2400}).then(() => true, () => false)) await welcome.click()
+    // This fresh profile has no account. Dismiss the optional sign-in prompt.
+    await page.waitForTimeout(450)
+    await page.keyboard.press('Escape')
+    const tab = name => page.getByRole('tab',{name,exact:true})
+    const open = async letter => {
+      const workspace = page.getByText('kg-project-'+letter,{exact:true}).first()
+      const session = page.getByText('KG Test '+letter,{exact:true}).first()
+      await workspace.waitFor()
+      if (!await session.isVisible()) {
+        await workspace.click()
+        if (!await session.waitFor({timeout:1000}).then(() => true, () => false)) await workspace.click()
+      }
+      await session.click()
+      await page.locator('[data-conversation-tabs]').getByRole('tab',{name:'kittens'}).waitFor()
+      const tabs = await page.locator('[data-conversation-tabs] [role=tab]').allTextContents()
+      assert.ok(tabs.indexOf('对话') === 0 && tabs.indexOf('kittens') === (tabs.includes('轨迹') ? tabs.indexOf('轨迹')+1 : 1))
+    }
+    const game = async () => {
+      await tab('kittens').click()
+      await page.locator('[data-action=gather]').waitFor()
+    }
+    await exercise(page,{tab,open,game})
+    assert.equal(await page.locator('.kg-error').count(),0)
+    assert.equal(errors.length,0,'Unexpected DSH client error')
+  } catch (error) {
+    await page?.screenshot({path:'.local/dsh-test-failure.png'}).catch(()=>{})
+    throw error
+  } finally {
+    await context?.close()
+    writeFileSync(join(home,'test-stop'),'stop')
+    const timeout = setTimeout(() => stopWeb(server,'SIGKILL'),8000)
+    try { await exit } finally { clearTimeout(timeout) }
+  }
+}
+
+export async function smoke(dsh,env) {
+  const home = env.DSH_HOME
+  const fixture = join(home,'profiles/web/node_modules/dsh-kittens-game-test')
+  mkdirSync(fixture,{recursive:true})
+  copyFileSync('tests/dsh-fixtures.mjs',join(fixture,'index.mjs'))
+  writeFileSync(join(fixture,'package.json'),JSON.stringify({name:'dsh-kittens-game-test',version:'0.0.0',type:'module',main:'index.mjs'}))
+  writeFileSync(join(home,'test.yml'),'- insert:\n    - id: kittens-test\n      name: dsh-kittens-game-test\n')
+  dsh.env.KITTENS_TEST_HOME = home
+  const browser = await launchBrowser()
+  const field = '[data-action="buildings:field"]'
+  try {
+    await withPanel(dsh,env,browser,async (page,{tab,open,game}) => {
+      await tab('kittens').waitFor()
+      if (await page.locator('.kg-empty-tabs').count()) {
+        await game()
+        await page.keyboard.press('Backquote')
+        await page.locator('.kg-root').waitFor({state:'detached'})
+      }
+      await open('B')
+      const editor = page.locator('[data-composer-seat] [contenteditable=true]').first()
+      await editor.fill('draft for B')
+      await game()
+      await concurrentGather(page)
+      await page.locator(field+'[aria-disabled=false]').click()
+      await page.mouse.move(90,300)
+      await page.locator(field).filter({hasText:'(1)'}).waitFor()
+      await page.waitForFunction(() => Number(document.querySelector('.kg-resources tr td:nth-child(2)')?.innerText)>4)
+      await page.screenshot({path:'.local/dsh.png'})
+      await compact(page)
+      await checkBackground(page)
+      await page.locator('.kg-log-links small button').first().click()
+      await page.locator('.kg-log-links small button').first().filter({hasText:'恢复'}).waitFor()
+      await page.locator('.kg-log nav button').nth(1).click()
+      await page.locator('.kg-queue select').first().waitFor()
+      await page.locator('.kg-enqueue button').click()
+      await page.locator('.kg-slot > span').first().hover()
+      await page.locator('.kg-tooltip .kg-pair').first().waitFor()
+      await page.screenshot({path:'.local/dsh-960-queue.png'})
+      await page.locator('.kg-slot [data-change=drop]').click()
+      await page.locator('.kg-slot').waitFor({state:'detached'})
+      await page.locator('.kg-log nav button').first().click()
+      await page.locator('.kg-log-links small button').first().click()
+      await page.locator('.kg-log-links small button').first().filter({hasText:'暂停'}).waitFor()
+      await checkColumns(page)
+      await page.keyboard.press('Backquote')
+      await editor.waitFor()
+      assert.equal(await editor.innerText(),'draft for B')
+      assert.equal(await tab('对话').getAttribute('aria-selected'),'true')
+      await page.setViewportSize({width:1560,height:890})
+      await open('A')
+      await game()
+      await page.locator(field).filter({hasText:'(1)'}).waitFor()
+      await page.locator('.kg-menu button').nth(1).click()
+      await page.locator('.kg-modal').waitFor()
+      await page.keyboard.press('Backquote')
+      await page.locator('.kg-root').waitFor({state:'detached'})
+      assert.equal(await tab('对话').getAttribute('aria-selected'),'true')
+    })
+    assert.ok(existsSync(join(env.DSH_HOME,'dsh-kittens-game/current.json')))
+    assert.ok(!existsSync(join(env.DSH_HOME,'dsh-kittens-game/writer.lock')))
+    await withPanel(dsh,env,browser,async (page,{open,game}) => {
+      const find = sel => page.locator(sel)
+      await page.getByRole('tab',{name:'kittens'}).waitFor()
+      if (await page.getByText('KG Test B',{exact:true}).count()) await open('B')
+      await game()
+      await find(field).filter({hasText:'(1)'}).waitFor()
+      await page.setViewportSize({width:960,height:608})
+      await find('.kg-menu button').nth(1).click()
+      await find('.kg-flags').first().waitFor()
+      await page.screenshot({path:'.local/dsh-960-options.png'})
+      await page.keyboard.press('Shift+KeyV')
+      assert.equal(await find('[data-tab=Bonfire][aria-pressed=true]').count(),1)
+      await find('.kg-modal summary').click()
+      const offline = find('.kg-modal').getByLabel('启用离线进度',{exact:true})
+      assert.equal(await offline.isChecked(), false)
+      await offline.click()
+      await find('.kg-modal label:has(:checked)').filter({hasText:'启用离线进度'}).waitFor()
+      await find('.kg-modal summary').click()
+      await find('.kg-modal .kg-standard').nth(1).click()
+      await find('textarea[aria-label=import]').fill(advancedSave())
+      await find('.kg-modal input[type=checkbox]').check()
+      await find('.kg-modal .kg-standard').click()
+      await find('.kg-modal').waitFor({state:'hidden'})
+      await find('.kg-tabs button').nth(10).waitFor()
+      await find('[data-resource=antimatter] td:nth-child(4)').filter({hasText:'???'}).waitFor()
+      await page.setViewportSize({width:1560,height:890})
+      await page.mouse.move(95,300)
+      await page.waitForTimeout(500)
+      await page.screenshot({path:'.local/dsh-late.png'})
+      await compact(page,'-late')
+      await find('[data-resource=unobtainium] td:nth-child(2)').hover()
+      await find('.kg-tooltip').filter({hasText:'封顶'}).waitFor()
+      await page.screenshot({path:'.local/dsh-960-detail.png'})
+      await find('[data-action="buildings:mine"]').hover()
+      await find('[data-totals=false]').waitFor()
+      const incremental = await find('.kg-tooltip .kg-effects').innerText()
+      await page.keyboard.down('Shift')
+      await find('[data-totals=true]').waitFor()
+      assert.notEqual(await find('.kg-tooltip .kg-effects').innerText(),incremental)
+      await page.keyboard.up('Shift')
+      await find('[data-totals=false]').waitFor()
+      const mine = find('[data-action="buildings:mine"]')
+      const original = await mine.innerText()
+      await find('[data-link="buildings:mine/off"]').hover()
+      await find('[data-link="buildings:mine/off25"]').click()
+      await mine.filter({hasText:'/'}).waitFor()
+      await find('[data-link="buildings:mine/on"]').hover()
+      await find('[data-link="buildings:mine/onAll"]').click()
+      await mine.filter({hasText:original}).waitFor()
+      await find('.kg-tabs button').nth(8).click()
+      await find('[data-action="challenge:effects"]').click()
+      await find('[data-section^="effects-"] .kg-data').first().waitFor()
+      await find('.kg-tabs button').nth(7).click()
+      await find('[data-link="time:0/toggle0"]').click()
+      await find('[data-style="fugit-on"]').waitFor()
+      await find('[data-link="time:0/toggle0"]').click()
+      await find('[data-style="fugit-off"]').waitFor()
+      await page.mouse.move(20,300)
+      await page.screenshot({path:'.local/dsh-960-time.png'})
+      await find('.kg-tabs button').nth(4).click()
+      const elders = find('[data-section="leviathans"] .kg-terms')
+      await elders.filter({hasText:'距离离开还有'}).waitFor()
+      const price = elders.locator('[title]').filter({hasText:'黑币价格'})
+      assert.ok(Number(await price.getAttribute('title')) > 0)
+      await elders.scrollIntoViewIfNeeded()
+      await checkColumns(page)
+      await page.screenshot({path:'.local/dsh-960-trade.png'})
+      await find('.kg-expand button').last().click()
+      await find('.kg-terms').first().waitFor({state:'detached'})
+      await find('.kg-expand button').first().click()
+      await find('[data-section=nagas] .kg-terms').waitFor()
+      await page.keyboard.press('Shift+KeyM')
+      await find('[data-section=achievements] .kg-note .kg-stars').filter({hasText:'★'}).waitFor()
+      await checkColumns(page)
+      await page.screenshot({path:'.local/dsh-960-achievements.png'})
+      await find('.kg-award').first().hover()
+      assert.ok(await find('.kg-award').first().getAttribute('title'))
+      await page.keyboard.press('ArrowRight')
+      await find('[data-section=stats1] tr').first().waitFor()
+      await checkColumns(page)
+      await page.screenshot({path:'.local/dsh-960-stats.png'})
+      await page.keyboard.press('Digit2')
+      await find('[data-section=jobs] .kg-heading').click()
+      await find('[data-section=jobs] .kg-heading[aria-expanded=false]').waitFor()
+      await find('.kg-census [data-filter=job]').selectOption('woodcutter')
+      await page.waitForFunction(() => document.querySelector('.kg-pager')?.innerText.includes('1 / 1'))
+      assert.ok(await find('.kg-data').count())
+      const favorite = find('.kg-kitten [data-control$="/favorite"]').first()
+      const was = await favorite.innerText()
+      await favorite.click()
+      await favorite.filter({hasText:was === '★' ? '☆' : '★'}).waitFor()
+      await find('[data-section=census]').evaluate(n => n.scrollIntoView({block:'start'}))
+      await checkColumns(page)
+      await page.screenshot({path:'.local/dsh-960-census.png'})
+      await page.setViewportSize({width:1560,height:890})
+      await find('.kg-tabs button').nth(4).click()
+      await find('.kg-terms').first().waitFor()
+      await page.screenshot({path:'.local/dsh-trade.png'})
+      // Last action in this disposable DSH profile. Verify the actual React
+      // confirmation flow and that stale reserve actions disappear on reset.
+      await page.setViewportSize({width:960,height:608})
+      await find('.kg-tabs button').nth(8).click()
+      for (const id of ['anarchy', 'winterIsComing']) await find('[data-action="challenge:' + id + '"]').click()
+      const apply = find('[data-action="challenge:apply"]')
+      await apply.filter({hasText:'2'}).click()
+      await find('.kg-modal .kg-standard').first().click()
+      await apply.click()
+      await find('.kg-modal .kg-standard').last().click()
+      await apply.waitFor({state:'detached'})
+      await find('[data-section=reserves] .kg-data').first().waitFor()
+      assert.equal(await find('[data-action="reserve:claim"]').count(), 0)
+      assert.equal(await find('.kg-error').count(), 0)
+      await checkColumns(page)
+      await page.screenshot({path:'.local/dsh-960-reserves.png'})
+      // Check the same positive-day comparison save inside the installed plugin.
+      await find('.kg-menu button').nth(1).click()
+      await find('.kg-modal .kg-standard').nth(1).click()
+      await find('textarea[aria-label=import]').fill(visualRecord(true).save)
+      await find('.kg-modal input[type=checkbox]').check()
+      await find('.kg-modal .kg-standard').click()
+      await find('.kg-modal').waitFor({state:'detached'})
+      await find('[data-tab=Bonfire]').click()
+      await find('[data-resource=catnip] .kg-positive').filter({hasText:/\+\d+%/}).waitFor()
+      await find('[data-resource=titanium] .kg-near-full').waitFor()
+      await find('[data-resource=catnip] .kg-full').waitFor()
+      await checkColumns(page)
+      await page.mouse.move(20,300)
+      await find('.kg-summary [role=status]').filter({hasText:/./}).waitFor({state:'hidden'})
+      await find('.kg-summary [data-alert]').waitFor()
+      await page.screenshot({path:'.local/dsh-960-weather.png'})
+    })
+    console.log('Verified DSH Web · native tabs, shared progress, draft, boss key, restart, 960×608, frozen client, import, queue details, shortcuts, panels, trade, census, achievements, stats, multi-challenge reset, weather and both stock warnings')
+  } finally { await browser.close() }
+}
