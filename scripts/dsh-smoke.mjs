@@ -78,6 +78,34 @@ async function concurrentGather(page) {
   } finally { await other.close() }
 }
 
+// A fresh DSH profile opens a preview notice and then a sign-in prompt. Both
+// can arrive after the page is already interactive, so dismiss them by state
+// instead of relying on fixed delays.
+async function dismissOnboarding(page) {
+  const deadline = Date.now() + 15000
+  let quiet = 0
+  let seen = false
+  while (Date.now() < deadline) {
+    const dialog = page.locator('[role=dialog]:visible').first()
+    if (await dialog.count()) {
+      seen = true
+      const label = await dialog.getAttribute('aria-label')
+      const fixed = page.getByRole('dialog',{name:label,exact:true})
+      if (label === '预览版说明') {
+        await fixed.getByRole('button',{name:'继续',exact:true}).click()
+      } else {
+        await page.keyboard.press('Escape')
+      }
+      await fixed.waitFor({state:'hidden',timeout:5000})
+      quiet = 0
+      continue
+    }
+    if (seen && ++quiet >= 12) return
+    await page.waitForTimeout(100)
+  }
+  throw new Error('DSH startup dialogs did not settle')
+}
+
 async function withPanel(dsh,env,browser,exercise) {
   const home = env.DSH_HOME
   const server = startWeb(dsh,['--patch',join(home,'test.yml'),'--no-open'], ['ignore','pipe','pipe'])
@@ -114,11 +142,7 @@ async function withPanel(dsh,env,browser,exercise) {
     page.on('pageerror',err => errors.push(err.message))
     await page.context().route('**/*',route => route.request().url().startsWith(origin + '/') ? route.continue() : route.abort())
     await page.goto(url,{waitUntil:'domcontentloaded'}).catch(() => { throw new Error('Could not open DSH Web') })
-    const welcome = page.getByText('继续',{exact:true}).first()
-    if (await welcome.waitFor({timeout:2400}).then(() => true, () => false)) await welcome.click()
-    // This fresh profile has no account. Dismiss the optional sign-in prompt.
-    await page.waitForTimeout(450)
-    await page.keyboard.press('Escape')
+    await dismissOnboarding(page)
     const tab = name => page.getByRole('tab',{name,exact:true})
     const open = async letter => {
       const workspace = page.getByText('kg-project-'+letter,{exact:true}).first()

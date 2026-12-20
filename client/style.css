@@ -48,7 +48,7 @@
   --kg-running: #008000;
   --kg-link-bg: #eee;
   --kg-font: "Times New Roman", "Songti SC", SimSun, serif;
-  --kg-btn-font: Helvetica, Arial, "PingFang SC", "Microsoft YaHei UI", sans-serif;
+  --kg-btn-font: Helvetica;
   color-scheme: light;
 }
 .kg-root, .kg-root *, .kg-root *::before, .kg-root *::after { box-sizing: border-box; }
@@ -216,21 +216,19 @@
   justify-self: center;
   align-items: stretch;
   width: min(266px, 95%);
-  min-height: 42px;
-  font: 14px/1.35 var(--kg-btn-font);
+  font: 14px/normal var(--kg-btn-font);
   border: 1px solid var(--kg-rule);
   border-radius: 3px;
   position: relative;
 }
 .kg-root .kg-single .kg-action { justify-self: start; width:min(266px,100%); }
-.kg-root .kg-action[data-small=true] { font-size:12.6px; min-height:39px; }
-.kg-root .kg-action[data-small=true] .kg-buy { padding-block:8px; }
+.kg-root .kg-action[data-small=true] { font-size:12.6px; }
 .kg-root .kg-action:not(.kg-disabled):hover { background: var(--kg-hover); }
 .kg-root .kg-action.kg-disabled { border-color: var(--kg-light); }
 .kg-root .kg-action[data-activity] { --kg-stripe: var(--kg-running); }
 .kg-root .kg-action[data-activity=blocked] { --kg-stripe: var(--kg-danger); }
 .kg-root .kg-action[data-activity] .kg-buy { border-left: 8px solid var(--kg-stripe); }
-.kg-root .kg-action .kg-buy { flex: 1; padding: 9px 5px; text-align: center; overflow-wrap: anywhere; }
+.kg-root .kg-action .kg-buy { flex: 1; padding: 10px 5px; text-align: center; overflow-wrap: anywhere; }
 .kg-root .kg-action .kg-buy:hover { color: inherit; text-decoration: none; }
 .kg-root .kg-disabled .kg-buy:hover { color: var(--kg-faint); }
 .kg-root .kg-action.kg-limited .kg-buy { color: var(--kg-danger); }
