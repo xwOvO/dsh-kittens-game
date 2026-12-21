@@ -1,0 +1,28 @@
+// Run the actual plugin Worker, but substitute its fetch boundary before it
+// loads. Browser routing alone cannot intercept these host-side requests.
+import { Worker, workerData } from 'node:worker_threads'
+import { appendFileSync } from 'node:fs'
+
+export function offlineWorkerArgs(entry, options, bulletinLog) {
+  return [new URL(import.meta.url), {...options,
+    workerData:{...options.workerData, offlineFixture:{entry:entry.href, bulletinLog}}}]
+}
+
+export function offlineWorker({dir, source}) {
+  return new Worker(...offlineWorkerArgs(new URL('../host/worker.js',import.meta.url),{
+    workerData:{dir,source}, execArgv:[], resourceLimits:{maxOldGenerationSizeMb:256}
+  }))
+}
+
+if (workerData?.offlineFixture) {
+  const {entry,bulletinLog} = workerData.offlineFixture
+  globalThis.fetch = async (url, options) => {
+    if (url !== 'https://kittensgame.com/web/server.json' || options?.method !== 'GET') {
+      throw new Error('No network access in this fixture')
+    }
+    options.signal?.throwIfAborted()
+    if (bulletinLog) appendFileSync(bulletinLog,'GET\n')
+    return Response.json({motdContent:'Offline bulletin fixture'})
+  }
+  await import(entry)
+}

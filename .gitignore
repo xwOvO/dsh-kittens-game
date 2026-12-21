@@ -69,6 +69,7 @@
 !/tests/dsh-fixtures.mjs
 !/tests/engine.test.mjs
 !/tests/host.test.mjs
+!/tests/offline-worker.mjs
 !/tests/parity.test.mjs
 !/tests/performance.test.mjs
 !/tests/platform.test.mjs

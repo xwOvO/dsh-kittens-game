@@ -1,4 +1,4 @@
-import { closeSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
+import { closeSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { homedir } from 'node:os'
 import { randomUUID } from 'node:crypto'
@@ -72,8 +72,15 @@ export function storeAt(dir) {
       if (locked) { retryFileAccess(() => unlinkSync(lock)); locked = false }
     },
     onlineBulletin() {
-      try { return readJSON(join(dir,'bulletin-preference.json'))?.online === true }
-      catch { return false } // Missing or damaged preferences never authorize a request.
+      const file = join(dir,'bulletin-preference.json')
+      try { return readJSON(file)?.online === true }
+      catch (error) {
+        // Only an absent preference uses the official default. A damaged file
+        // (including a dangling link) must not silently override an opt-out.
+        if (error.code !== 'ENOENT') return false
+        try { lstatSync(file); return false }
+        catch (statError) { return statError.code === 'ENOENT' }
+      }
     },
     setOnlineBulletin(online) {
       if (!locked || typeof online !== 'boolean') throw new Error('公告设置无效')

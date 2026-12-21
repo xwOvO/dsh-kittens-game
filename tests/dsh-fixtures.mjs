@@ -3,8 +3,28 @@
 import { existsSync, mkdirSync, writeFileSync, unlinkSync } from 'node:fs'
 import { basename, join, resolve } from 'node:path'
 import { randomUUID } from 'node:crypto'
+import { createRequire, syncBuiltinESMExports } from 'node:module'
+import { offlineWorkerArgs } from './offline-worker.mjs'
 
 export const inject = ['agents','workspaceRegistry','sessionTitle','agentDefaultModel']
+
+function isolateGameWorker(home) {
+  // Scope the wrapper to the installed test plugin. The DSH web client runs
+  // the original bundle and RPC/Worker code, with no outbound fetches.
+  const threads = createRequire(import.meta.url)('node:worker_threads')
+  const NativeWorker = threads.Worker
+  const dir = resolve(home,'dsh-kittens-game')
+  threads.Worker = class extends NativeWorker {
+    constructor(entry, options) {
+      if (entry instanceof URL && entry.pathname.endsWith('/dsh-kittens-game/host/worker.js') &&
+          resolve(options?.workerData?.dir || '.') === dir) {
+        super(...offlineWorkerArgs(entry, options, join(home,'test-bulletin-reads')))
+      } else super(entry,options)
+    }
+  }
+  syncBuiltinESMExports()
+  return () => { threads.Worker = NativeWorker; syncBuiltinESMExports() }
+}
 
 export function apply(ctx) {
   const home = process.env.DSH_HOME
@@ -13,13 +33,14 @@ export function apply(ctx) {
   const stop = join(home,'test-stop')
   const ready = join(home,'test-ready')
   ctx.effect(() => {
+    const restoreGameWorker = isolateGameWorker(home)
     const timer = setInterval(() => {
       if (existsSync(stop)) {
         unlinkSync(stop)
         process.emit('SIGINT')
       }
     },100)
-    return () => clearInterval(timer)
+    return () => { clearInterval(timer); restoreGameWorker() }
   })
   if (existsSync(ready)) return
   async function seed() {

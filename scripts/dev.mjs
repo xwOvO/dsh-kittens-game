@@ -4,6 +4,7 @@ import { resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { build } from 'esbuild'
 import { createService, endpoint } from '../host/service.js'
+import { offlineWorker } from '../tests/offline-worker.mjs'
 
 // Only the test shell supplies React. Installed clients use the DSH module loader.
 const shell = `
@@ -50,8 +51,8 @@ const html = `<!doctype html><html lang="zh"><meta charset="utf-8">
 <title>Kittens Game · dsh-kittens-game</title><style>html,body,#app{height:100%;margin:0}#app{display:flex}</style>
 <div id="app"></div><script src="/shell.js"></script><script src="/client.js"></script></html>`
 
-export async function preview({dir,source,port=0}) {
-  const service = createService({ dir, source })
+async function serve({dir,source,port=0,workerFactory}) {
+  const service = createService({ dir, source, workerFactory })
   const output = await build({ stdin: { contents: shell, resolveDir: process.cwd() }, write: false, bundle: true })
   const bundle = await readFile('dist/client.js')
   let origin
@@ -90,10 +91,14 @@ export async function preview({dir,source,port=0}) {
   } }
 }
 
+export function preview(config) {
+  return serve({...config,workerFactory:offlineWorker})
+}
+
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const dir = resolve('.local/preview')
   const source = process.argv[2] ? resolve(process.argv[2]) : undefined
-  const host = await preview({dir, source, port: Number(process.env.PORT || 4321)})
+  const host = await serve({dir, source, port: Number(process.env.PORT || 4321)})
   console.log(`本地预览 · ${host.origin} · 游戏源 ${source || '用户数据缓存'} · 独立存档 ${dir}`)
   for (const event of ['SIGINT', 'SIGTERM']) process.once(event, () => host.close())
 }

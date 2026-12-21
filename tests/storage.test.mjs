@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { spawnSync } from 'node:child_process'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
@@ -56,6 +56,36 @@ test('incomplete plugin records fail without overwriting the save or its backup'
       assert.ok(!existsSync(backup))
     }
   } finally { store.unlock() }
+})
+
+test('only an absent bulletin preference defaults on; explicit choices and damaged settings do not revert', t => {
+  const dir = folder(t)
+  const file = join(dir,'bulletin-preference.json')
+  const store = storeAt(dir)
+  assert.equal(store.onlineBulletin(),true)
+  assert.ok(!existsSync(file))
+  assert.throws(() => store.setOnlineBulletin(false), /公告设置无效/)
+  store.lock()
+  try {
+    store.setOnlineBulletin(false)
+    assert.deepEqual(JSON.parse(readFileSync(file,'utf8')),{online:false})
+    assert.equal(storeAt(dir).onlineBulletin(),false)
+    store.setOnlineBulletin(true)
+    assert.equal(storeAt(dir).onlineBulletin(),true)
+  } finally { store.unlock() }
+  for (const damaged of ['{','null','{}','{"online":1}','{"online":"true"}']) {
+    writeFileSync(file,damaged)
+    assert.equal(storeAt(dir).onlineBulletin(),false)
+    assert.equal(readFileSync(file,'utf8'),damaged)
+  }
+  rmSync(file)
+  if (process.platform !== 'win32') {
+    symlinkSync(join(dir,'missing'),file)
+    assert.equal(storeAt(dir).onlineBulletin(),false)
+    rmSync(file)
+  }
+  mkdirSync(file)
+  assert.equal(storeAt(dir).onlineBulletin(),false)
 })
 
 test('a failed backup write keeps the current save, cleans up and can be retried', t => {

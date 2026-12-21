@@ -181,11 +181,14 @@ export async function smoke(dsh,env) {
   const fixture = join(home,'profiles/web/node_modules/dsh-kittens-game-test')
   mkdirSync(fixture,{recursive:true})
   copyFileSync('tests/dsh-fixtures.mjs',join(fixture,'index.mjs'))
+  copyFileSync('tests/offline-worker.mjs',join(fixture,'offline-worker.mjs'))
   writeFileSync(join(fixture,'package.json'),JSON.stringify({name:'dsh-kittens-game-test',version:'0.0.0',type:'module',main:'index.mjs'}))
   writeFileSync(join(home,'test.yml'),'- insert:\n    - id: kittens-test\n      name: dsh-kittens-game-test\n')
   dsh.env.KITTENS_TEST_HOME = home
   const browser = await launchBrowser()
   const field = '[data-action="buildings:field"]'
+  const bulletinPreference = join(home,'dsh-kittens-game','bulletin-preference.json')
+  const bulletinReads = () => readFileSync(join(home,'test-bulletin-reads'),'utf8')
   try {
     await withPanel(dsh,env,browser,async (page,{tab,open,game}) => {
       await tab('kittens').waitFor()
@@ -232,6 +235,15 @@ export async function smoke(dsh,env) {
       await page.locator(field).filter({hasText:'(1)'}).waitFor()
       await page.locator('.kg-menu button').nth(1).click()
       await page.locator('.kg-modal').waitFor()
+      await page.locator('.kg-modal summary').click()
+      const bulletin = page.locator('.kg-modal').getByLabel(/同步官网公告.*Silent Hills/)
+      assert.equal(await bulletin.isChecked(),true)
+      assert.ok(!existsSync(bulletinPreference))
+      assert.equal(bulletinReads(),'GET\n')
+      await bulletin.click()
+      for (let i=0; i<100 && !existsSync(bulletinPreference); i++) await delay(25)
+      assert.deepEqual(JSON.parse(readFileSync(bulletinPreference,'utf8')),{online:false})
+      await bulletin.and(page.locator('input:not(:checked)')).waitFor()
       await page.keyboard.press('Backquote')
       await page.locator('.kg-root').waitFor({state:'detached'})
       assert.equal(await tab('对话').getAttribute('aria-selected'),'true')
@@ -253,8 +265,8 @@ export async function smoke(dsh,env) {
       await page.keyboard.press('Shift+KeyV')
       assert.equal(await find('[data-tab=Bonfire][aria-pressed=true]').count(),1)
       await find('.kg-modal summary').click()
-      const bulletin = find('.kg-modal').getByLabel(/官网公告.*Silent Hills/)
-      assert.equal(await bulletin.isChecked(),false) // Don't contact an external site in this smoke test.
+      const bulletin = find('.kg-modal').getByLabel(/同步官网公告.*Silent Hills/)
+      assert.equal(await bulletin.isChecked(),false,'an explicit opt-out survives a host restart')
       const offline = find('.kg-modal').getByLabel('启用离线进度',{exact:true})
       assert.equal(await offline.isChecked(), false)
       await offline.click()
@@ -413,6 +425,8 @@ export async function smoke(dsh,env) {
       await find('.kg-summary [data-alert]').waitFor()
       await page.screenshot({path:'.local/dsh-960-weather.png'})
     })
+    assert.equal(bulletinReads(),'GET\n','the opt-out prevents later reads across the restart and imports')
+    console.log('Verified bulletin sync defaults on · one mocked request · opt-out persists after DSH restart and imports')
     console.log('Verified DSH Web · native tabs, shared progress, draft, boss key, restart, 960×608, frozen client, import, queue details, shortcuts, panels, trade, census, achievements, stats, multi-challenge reset, weather and both stock warnings')
   } finally { await browser.close() }
 }

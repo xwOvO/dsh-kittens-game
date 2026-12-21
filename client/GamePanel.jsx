@@ -204,8 +204,8 @@ function Options({ theme, setHostTheme, close, cancel }) {
       <details><summary>{l['ui.option.more']}</summary>
         {typeof opts.onlineBulletin === 'boolean' && <label>
           <input type="checkbox" checked={opts.onlineBulletin} onChange={e => update('onlineBulletin',e.target.checked)}/>
-          {en ? 'Use the official bulletin for the Silent Hills badge (anonymous read from kittensgame.com)'
-            : '用官网公告判定 Silent Hills 徽章（匿名读取 kittensgame.com）'}
+          {en ? 'Sync the official bulletin for the Silent Hills badge (anonymous read from kittensgame.com)'
+            : '同步官网公告，用于判定 Silent Hills 徽章（匿名读取 kittensgame.com）'}
         </label>}
         <label>{l['ui.option.batch.size']} <input type="number" min="1" max="9999" defaultValue={opts.batchSize}
           onInput={e => {

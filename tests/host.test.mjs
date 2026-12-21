@@ -10,6 +10,7 @@ import { storeAt } from '../host/storage.js'
 import { checkUpstreamVersion, commit, createBulletins, digest, linkSource, prepareLanguage, prepareSource, readSourcePin,
   resolveSource, sourceDirectory, unlinkSource } from '../host/upstream.js'
 import { languageFiles, sourceFiles } from '../engine/source.js'
+import { offlineWorker } from './offline-worker.mjs'
 import { integration, source } from './source.mjs'
 
 function folder(t) {
@@ -118,7 +119,7 @@ test('additional language files are independently verified, downloaded only when
   assert.ok(languageFiles('fr').every(name => !existsSync(join(root,name))))
 })
 
-test('the badge can use the official bulletin without ever sending a save or implicitly enabling networking', integration, async t => {
+test('the badge syncs the official bulletin by default, anonymously and with a durable opt-out', integration, async t => {
   const dir = mkdtempSync(join(tmpdir(),'dsh-kittens-bulletin-')), store = storeAt(dir), stop = new AbortController()
   store.lock()
   t.after(() => { stop.abort(); store.unlock(); rmSync(dir,{recursive:true,force:true}) })
@@ -132,25 +133,25 @@ test('the badge can use the official bulletin without ever sending a save or imp
     return new Response(reply)
   }
   const provider = createBulletins(store,stop.signal,request)
-  assert.equal(provider.online,false)
-  assert.equal(await provider.read(),null)
+  assert.equal(provider.online,true)
   const s = new Session(source,undefined,()=>{},provider)
   t.after(()=>s.runtime.dispose())
   const opt = value => s.execute({op:'option',id:'onlineBulletin',value,generation:s.generation})
   const g = s.runtime.g, badge = g.achievements.getBadge('silentHill')
-  await g.server.refresh()
   assert.equal(requests.length,0)
-  assert.equal(s.state({options:true}).options.onlineBulletin,false)
-  opt(true)
+  assert.equal(s.state({options:true}).options.onlineBulletin,true)
+  s.tick() // the original timer refreshes the bulletin on its first tick
+  assert.equal(requests.length,1,'the default refresh does not need an option change')
   await g.server.refresh()
   assert.equal(requests.length,1,'overlapping reads are coalesced')
+  assert.equal(g.server.motdContent,'not empty')
   const {url,options} = requests[0]
   assert.equal(url,'https://kittensgame.com/web/server.json')
   assert.deepEqual(Object.keys(options).sort(),['cache','credentials','method','redirect','referrerPolicy','signal'])
   assert.equal(options.method,'GET');assert.equal(options.redirect,'error')
   assert.equal(options.credentials,'omit');assert.equal(options.referrerPolicy,'no-referrer')
   assert.equal(options.cache,'no-store')
-  assert.equal(storeAt(dir).onlineBulletin(),true)
+  assert.ok(!existsSync(join(dir,'bulletin-preference.json')),'reading the default does not persist an explicit choice')
   for (const invalid of [null,'{','{}','{"motdContent":null}',' '.repeat(16385),JSON.stringify({motdContent:' ',x:'X'.repeat(16385)})]) {
     reply=invalid
     await g.server.refresh();g.achievements.update()
@@ -161,11 +162,19 @@ test('the badge can use the official bulletin without ever sending a save or imp
   unblock=false
   const stale = g.server.refresh()
   opt(false)
+  assert.equal(requests.at(-1).options.signal.aborted,true)
   unblock(); await stale; g.achievements.update()
   assert.ok(!badge.unlocked,'a stale empty reply must not unlock a badge after opting out')
-  assert.equal(storeAt(dir).onlineBulletin(),false)
+  assert.equal(s.state({options:true}).options.onlineBulletin,false)
+  const restarted = createBulletins(storeAt(dir),stop.signal,request)
+  assert.equal(restarted.online,false)
+  const disabledReads = requests.length
+  assert.equal(await restarted.read(),null)
+  await g.server.refresh()
+  assert.equal(requests.length,disabledReads)
   unblock=undefined
   opt(true);await g.server.refresh();g.achievements.update()
+  assert.equal(storeAt(dir).onlineBulletin(),true)
   assert.equal(g.server.motdContent,'')
   assert.ok(badge.unlocked)
   assert.equal(JSON.stringify(g.save()).includes('onlineBulletin'),false)
@@ -201,7 +210,8 @@ test('upstream version notices compare version and revision using only public me
 
 test('Worker uses an explicit verified source, retries failed startup and recovers progress on restart', integration, async t => {
   const dir = folder(t)
-  const run = createService({dir, source: source.root})
+  const create = () => createService({dir, source: source.root, workerFactory:offlineWorker})
+  const run = create()
   try {
     writeFileSync(join(dir, 'current.json'), '{}')
     assert.match(await rpc(run,{op:'state'},false), /存档记录无效/)
@@ -217,7 +227,7 @@ test('Worker uses an explicit verified source, retries failed startup and recove
     const first = await run.agent.inspect('Bonfire')
     assert.equal(first.revision,13)
     assert.equal(first.save,undefined)
-    const other = createService({dir, source: source.root})
+    const other = create()
     try { assert.match(await rpc(other,{op:'state'},false), /另一实例/) }
     finally { await other.close() }
     await run.agent.propose({...first,id:'gather'})
@@ -225,7 +235,7 @@ test('Worker uses an explicit verified source, retries failed startup and recove
     await rpc(run,{op:'review',token:proposal.token,accept:true,generation})
   } finally { await run.close() }
   assert.equal(existsSync(join(dir,'writer.lock')), false)
-  const next = createService({dir, source: source.root})
+  const next = create()
   try {
     // The engine unlocks new resource rows in its first unpaused tick.
     let current = await next.agent.inspect('Bonfire')

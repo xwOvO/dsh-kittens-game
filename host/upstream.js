@@ -181,9 +181,9 @@ export async function prepareLanguage(signal, root, language) {
   }
 }
 
-// Per-install setting, never part of an imported/shared save. No request
-// unless the player opts in. No caller-controlled URL, headers, credentials
-// or redirects; discard pending responses when the source changes.
+// Per-install setting, never part of an imported/shared save. When enabled
+// (the default), the only request is a fixed anonymous GET. No
+// caller-controlled URL, credentials or redirects; discard stale responses.
 export function createBulletins(store, shutdown, request = fetch) {
   let online = store.onlineBulletin()
   let pending
