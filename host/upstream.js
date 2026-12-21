@@ -1,15 +1,74 @@
-import { constants, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, realpathSync,
-  renameSync, rmSync, writeFileSync } from 'node:fs'
-import { dirname, join } from 'node:path'
+import { constants, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync,
+  renameSync, rmSync, unlinkSync, writeFileSync } from 'node:fs'
+import { randomUUID } from 'node:crypto'
+import { dirname, isAbsolute, join, resolve } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
-import { languageFiles, readLanguage, readSource, sourceFiles, sourcePath } from '../engine/source.js'
-import { retryFileAccess } from './storage.js'
+import { fingerprintFormat, languageFiles, readLanguage, readSource, sourceFiles, sourcePath } from '../engine/source.js'
+import { dataDirectory, retryFileAccess } from './storage.js'
 
 // Neither the installed folder nor the revision can be set through RPC.
-export const gameRoot = join(dirname(import.meta.dirname), 'kittens')
 export const commit = 'd67497d5bf9306720825f9f255a687abbbdee59b'
-const digest = 'dd621cd3697001f402c0cfb0fd44a7e659d8d5d9002bd8fa86c9208e14b9d4bc'
+export const digest = 'dd621cd3697001f402c0cfb0fd44a7e659d8d5d9002bd8fa86c9208e14b9d4bc'
 const base = `https://raw.githubusercontent.com/nuclear-unicorn/kittensgame/${commit}/`
+
+// The old install-local checkout. A valid copy is imported once into the
+// persistent digest cache below, then reused even after the plugin is replaced.
+export const legacyGameRoot = join(dirname(import.meta.dirname), 'kittens')
+
+// Verified game files belong in the user's data directory: plugin updates and
+// reinstalls replace the installation folder, not this directory. The digest
+// names the directory, so a new engine cannot collide with an old checkout
+// whose files would fail the new digest check.
+export function sourceDirectory(dataDir = dataDirectory()) {
+  return join(dataDir, 'sources', digest)
+}
+export const gameRoot = sourceDirectory()
+
+export function sourcePinFile(dataDir = dataDirectory()) {
+  return join(dataDir, 'source.json')
+}
+
+// An explicitly linked local checkout (npm run source -- link <dir>) is kept
+// in source.json. It always has to pass the same pinned digest check as a
+// download before any of its code is loaded.
+export function readSourcePin(dataDir = dataDirectory()) {
+  let text
+  try { text = readFileSync(sourcePinFile(dataDir), 'utf8') } catch (error) {
+    if (error.code === 'ENOENT') return null
+    throw error
+  }
+  let pin
+  try { pin = JSON.parse(text.replace(/^\uFEFF/, '')) } catch {
+    throw new Error('本地游戏源记录无效，请运行 npm run source -- link <目录> 重新连接')
+  }
+  if (typeof pin?.root !== 'string' || !isAbsolute(pin.root)) {
+    throw new Error('本地游戏源记录无效，请运行 npm run source -- link <目录> 重新连接')
+  }
+  return pin
+}
+
+export function linkSource(folder, dataDir = dataDirectory()) {
+  const root = resolve(folder)
+  const source = readSource(root, digest)
+  mkdirSync(dataDir, { recursive: true, mode: 0o700 })
+  const file = sourcePinFile(dataDir)
+  const tmp = file + '.' + randomUUID() + '.tmp'
+  try {
+    writeFileSync(tmp, JSON.stringify({ root, digest, format: fingerprintFormat, version: source.version.version }),
+      { mode: 0o600, flag: 'wx', flush: true })
+    retryFileAccess(() => renameSync(tmp, file))
+  } finally {
+    if (existsSync(tmp)) retryFileAccess(() => unlinkSync(tmp))
+  }
+  return source
+}
+
+export function unlinkSource(dataDir = dataDirectory()) {
+  try { unlinkSync(sourcePinFile(dataDir)); return true } catch (error) {
+    if (error.code === 'ENOENT') return false
+    throw error
+  }
+}
 
 async function downloadFile(name, signal, retry = true) {
   try {
@@ -55,6 +114,7 @@ async function download(root, shutdown, names, verify) {
   const cancel = new AbortController()
   const signal = AbortSignal.any([shutdown, cancel.signal, AbortSignal.timeout(90_000)])
   const existing = existsSync(root) && realpathSync(root)
+  mkdirSync(dirname(root), { recursive: true, mode: 0o700 })
   const stage = mkdtempSync(join(dirname(root), '.kittens-'))
   try {
     const missing = []
@@ -88,6 +148,57 @@ export async function prepareSource(signal, root = gameRoot) {
   } catch (error) {
     if (error.code !== 'ENOENT') throw error
     return download(root, signal, sourceFiles, path => readSource(path, digest))
+  }
+}
+
+// Copy a validated checkout from the previous install-local kittens/ folder
+// into the digest cache. Only the selected source files are copied; the
+// complete checkout and any test saves stay where they are.
+function adoptLegacy(root, legacyRoot) {
+  const old = readSource(legacyRoot, digest)
+  mkdirSync(dirname(root), { recursive: true, mode: 0o700 })
+  const stage = mkdtempSync(join(dirname(root), '.kittens-'))
+  try {
+    for (const name of sourceFiles) {
+      const target = join(stage, name)
+      mkdirSync(dirname(target), { recursive: true })
+      copyFileSync(sourcePath(old.root, name), target)
+    }
+    readSource(stage, digest)
+    if (existsSync(root)) installMissing(stage, root, sourceFiles.filter(name => !existsSync(join(root, name))))
+    else retryFileAccess(() => renameSync(stage, root))
+    return readSource(root, digest)
+  } finally { rmSync(stage, { recursive: true, force: true, maxRetries: 3 }) }
+}
+
+// Resolve the verified source for one data directory. A linked local
+// checkout wins, then the digest-addressed cache, then a valid legacy
+// checkout from the old installation folder. Network download is the last
+// resort for a first install, writing into the same digest-addressed cache.
+export async function resolveSource(signal, dataDir = dataDirectory(), { legacyRoot } = {}) {
+  let pinError
+  try {
+    const pin = readSourcePin(dataDir)
+    if (pin) {
+      try { return readSource(pin.root, digest) } catch (error) { pinError = error }
+    }
+  } catch (error) { pinError = error }
+
+  const root = sourceDirectory(dataDir)
+  try { return readSource(root, digest) } catch (error) {
+    if (error.code !== 'ENOENT') throw error
+  }
+
+  if (legacyRoot) {
+    try { return adoptLegacy(root, legacyRoot) } catch (error) {
+      if (error.code !== 'ENOENT') pinError ??= error
+    }
+  }
+
+  try { return await download(root, signal, sourceFiles, path => readSource(path, digest)) }
+  catch (error) {
+    if (pinError) error.message += ' 已配置的本地游戏源也无法使用：' + pinError.message
+    throw error
   }
 }
 

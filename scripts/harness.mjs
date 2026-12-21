@@ -1,5 +1,5 @@
 import { dshLauncher, startWeb, stopWeb, installBundle, npmPack } from './platform.mjs'
-import { gameRoot } from '../host/upstream.js'
+import { sourceDirectory } from '../host/upstream.js'
 import { sourceFiles } from '../engine/source.js'
 import { createHash } from 'node:crypto'
 import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync } from 'node:fs'
@@ -24,10 +24,11 @@ function install() {
   installBundle(dsh,archive)
   // CI is offline. Exercise the same folder layout as a manual ZIP install.
   if (testing) {
+    const data = join(home,'dsh-kittens-game')
     for (const file of sourceFiles) {
-      const target = join(home,'profiles/web/node_modules',info.name,'kittens',file)
+      const target = join(sourceDirectory(data),file)
       mkdirSync(dirname(target), {recursive:true})
-      copyFileSync(join(gameRoot,file), target)
+      copyFileSync(join(import.meta.dirname,'..','kittens',file), target)
     }
   }
 }

@@ -60,7 +60,7 @@ export function apply(ctx) {
   // ids nor any transcript data ever enter a game request.
   async function request(command) {
     const result = await ctx.connection.rpc.call('/api', 'kittens/run', command)
-    if (!result.ok) throw Object.assign(new Error(result.error.message), { setup: result.error.setup })
+    if (!result.ok) throw Object.assign(new Error(result.error.message), { setup: result.error.details.setup })
     return result.value
   }
   function Panel({ sessionId, actions }) {

@@ -4,6 +4,7 @@ import { EventEmitter } from 'node:events'
 import { createService, endpoint } from '../host/service.js'
 import { createUpdates } from '../host/updates.js'
 import { receiveFrame } from '../client/patch.js'
+import { installConnection } from '@deepseek-ai/dsh-client-connection/client'
 import { simulatedSession } from './simulated-session.mjs'
 
 // RPC tests use the real service and update protocol with a simulated worker.
@@ -24,6 +25,19 @@ const settle = () => new Promise(resolve => setImmediate(resolve))
 async function until(predicate) {
   for (let i = 0; i < 50; i++) { if (predicate()) return; await settle() }
   assert.fail('condition was not reached')
+}
+
+// Drive the real DSH Connection RPC caller and its response validator with a
+// supplied HTTP fetch. This is the path a browser uses; unit tests must not
+// replace it with a weaker check of the raw plugin JSON.
+function connectionRpc(doFetch) {
+  let connection
+  installConnection({ provide(name, value) { assert.equal(name, 'connection'); connection = value } },
+    { transport: { fetch: doFetch } })
+  return connection.rpc
+}
+function serviceRpc(service) {
+  return connectionRpc(async (input, init) => service.fetch(new Request('http://localhost/' + input, init)))
 }
 
 class ManualWorker extends EventEmitter {
@@ -98,7 +112,7 @@ test('RPC correlates out-of-order replies, surfaces worker errors and keeps rpc 
   worker.error(2, '模拟引擎错误')
   const failed = await (await failing).json()
   assert.equal(failed.rpcId, 'c')
-  assert.deepEqual(failed.result, { ok:false, error:{ code:'kittens/request', message:'模拟引擎错误' } })
+  assert.deepEqual(failed.result, { ok:false, error:{ code:'kittens/request', message:'模拟引擎错误', details:{} } })
 
   const inspected = service.agent.inspect('Bonfire')
   await until(() => worker?.messages.length === 4)
@@ -128,10 +142,37 @@ test('a setup failure carries the folder and revision needed for manual recovery
   worker.emit('message', {seq:1, error:'GitHub unavailable', setup})
   const body = await (await pending).json()
   assert.equal(body.result.ok, false)
-  assert.deepEqual(body.result.error.setup, setup)
+  assert.equal(body.result.error.setup, undefined, 'setup must not be a top-level error field')
+  assert.deepEqual(body.result.error.details.setup, setup)
   const closing = service.close()
   worker.emit('exit', 0)
   await closing
+})
+
+test('the real DSH Connection validator keeps setup details and rejects the old shape', async () => {
+  const worker = new ManualWorker()
+  const service = createService({ dir:'simulated', workerFactory: () => worker })
+  const rpc = serviceRpc(service)
+  const pending = rpc.call('/api', endpoint, { op:'state', after:'' })
+  await until(() => worker.messages.length === 1)
+  const setup = {directory:'data/sources/' + 'a'.repeat(64), commit:'a'.repeat(40)}
+  worker.emit('message', {seq:worker.messages[0].seq, error:'GitHub unavailable', setup})
+  const result = await pending
+  assert.deepEqual(result, { ok:false, error:{ code:'kittens/request', message:'GitHub unavailable', details:{ setup } } })
+  assert.equal(Object.hasOwn(result.error, 'setup'), false)
+  const closing = service.close()
+  worker.emit('exit', 0)
+  await closing
+
+  // The pre-fix envelope had error.setup but no details. DSH drops it and
+  // the browser shows only its generic response-validation failure.
+  const oldRpc = connectionRpc(async (_, init) => {
+    const request = JSON.parse(init.body)
+    return Response.json({ type:'server-response', rpcId:request.rpcId,
+      result:{ ok:false, error:{ code:'kittens/request', message:'GitHub unavailable', setup } } })
+  })
+  await assert.rejects(oldRpc.call('/api', endpoint, { op:'state', after:'' }),
+    /connection: invalid server-response failure/)
 })
 
 test('worker crashes reject pending RPCs and the next call starts a new worker', async () => {

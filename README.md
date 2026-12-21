@@ -18,7 +18,7 @@ This is an unofficial DSH plugin. It adds a **kittens** tab beside Conversation 
 
 ## Before you start
 
-- **Kittens Game Web source** — the plugin stores the game files in `kittens/`. It downloads the required files from the original Kittens Game repository, verifies them, and runs them locally. Because the plugin executes code from this directory, use only trusted sources.
+- **Kittens Game Web source** — verified game files are cached in the user data directory. The plugin downloads them from the original Kittens Game repository on first use. Because the plugin executes code from that directory, use only trusted sources.
 
 ## Installation
 

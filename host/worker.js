@@ -1,18 +1,19 @@
 import { parentPort, workerData } from 'node:worker_threads'
 import { Session } from '../engine/session.js'
 import { storeAt } from './storage.js'
-import { checkUpstreamVersion, commit, gameRoot, prepareLanguage, prepareSource } from './upstream.js'
+import { checkUpstreamVersion, commit, legacyGameRoot, prepareLanguage, prepareSource, resolveSource,
+  sourceDirectory } from './upstream.js'
 import { createUpdates } from './updates.js'
 
 const store = storeAt(workerData.dir)
 const shutdown = new AbortController()
-let timer, session, fatal, updates, starting, versionCheck
+let timer, session, fatal, updates, starting, versionCheck, sourceRoot
 let lastVersionCheck = 0
 const languageDownloads = new Map()
 
 function ensureLanguage(language) {
   if (!languageDownloads.has(language)) {
-    languageDownloads.set(language, prepareLanguage(shutdown.signal, gameRoot, language)
+    languageDownloads.set(language, prepareLanguage(shutdown.signal, sourceRoot, language)
       .finally(() => languageDownloads.delete(language)))
   }
   return languageDownloads.get(language)
@@ -41,14 +42,18 @@ async function start() {
     throw error
   }
   try {
-    const source = await prepareSource(shutdown.signal).catch(error => {
-      error.setup = { directory: gameRoot, commit }
+    const source = await (workerData.source
+      ? prepareSource(shutdown.signal, workerData.source)
+      : resolveSource(shutdown.signal, workerData.dir, { legacyRoot: legacyGameRoot })
+    ).catch(error => {
+      error.setup = { directory: sourceDirectory(workerData.dir), commit }
       throw error
     })
+    sourceRoot = source.root
     shutdown.signal.throwIfAborted()
     const record = store.read()
     if (record) await ensureLanguage(record.language).catch(error => {
-      error.setup = { directory: gameRoot, commit }
+      error.setup = { directory: sourceDirectory(workerData.dir), commit }
       throw error
     })
     shutdown.signal.throwIfAborted()

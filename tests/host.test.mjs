@@ -1,11 +1,12 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { setTimeout as delay } from 'node:timers/promises'
 import { createService, endpoint } from '../host/service.js'
-import { checkUpstreamVersion, commit, prepareLanguage, prepareSource } from '../host/upstream.js'
+import { checkUpstreamVersion, commit, digest, linkSource, prepareLanguage, prepareSource, readSourcePin,
+  resolveSource, sourceDirectory, unlinkSource } from '../host/upstream.js'
 import { languageFiles, sourceFiles } from '../engine/source.js'
 import { integration, source } from './source.mjs'
 
@@ -33,11 +34,11 @@ async function rpc(service, payload, ok = true) {
 // the real worker thread. Game-free service, storage and protocol tests live
 // in storage.test.mjs, rpc.test.mjs and protocol.test.mjs.
 
-test('first use downloads the pinned files into kittens/ and reuses them offline', integration, async t => {
+test('first use downloads into the digest-named user-data cache and reuses it offline', integration, async t => {
   const dir = folder(t)
-  const root = join(dir, 'kittens')
+  const root = sourceDirectory(dir)
   const signal = new AbortController().signal
-  const prepare = () => prepareSource(signal, root)
+  const prepare = () => resolveSource(signal, dir)
   const base = `https://raw.githubusercontent.com/nuclear-unicorn/kittensgame/${commit}/`
   const files = []
   let interrupt = false
@@ -52,8 +53,9 @@ test('first use downloads the pinned files into kittens/ and reuses them offline
     }
     return new Response(source.contents.get(name))
   })
+  assert.equal(root, join(dir, 'sources', digest))
   assert.equal((await prepare()).digest, source.digest)
-  assert.deepEqual(readdirSync(dir), ['kittens'])
+  assert.deepEqual(readdirSync(dir), ['sources'])
   assert.ok(existsSync(join(root, 'game.js')))
   assert.equal((await prepare()).digest, source.digest)
   assert.deepEqual(files, sourceFiles)
@@ -68,6 +70,36 @@ test('first use downloads the pinned files into kittens/ and reuses them offline
   writeFileSync(join(root, 'game.js'), 'modified')
   await assert.rejects(prepare(), /变化/)
   assert.equal(files.length, count)
+})
+
+test('a linked local source is digest-validated and used without a network request', integration, async t => {
+  const dir = folder(t)
+  assert.equal(linkSource(source.root, dir).digest, source.digest)
+  assert.equal(readSourcePin(dir).root, source.root)
+  let requested = 0
+  t.mock.method(globalThis, 'fetch', async () => { requested++; throw new Error('must not download') })
+  const loaded = await resolveSource(new AbortController().signal, dir)
+  assert.equal(loaded.root, source.root)
+  assert.equal(requested, 0)
+  assert.equal(unlinkSource(dir), true)
+  assert.equal(readSourcePin(dir), null)
+})
+
+test('a valid checkout in the old plugin kittens folder is adopted into the digest cache', integration, async t => {
+  const dir = folder(t)
+  const legacy = folder(t)
+  for (const [name, text] of source.contents) {
+    const path = join(legacy, name)
+    mkdirSync(dirname(path), { recursive: true })
+    writeFileSync(path, text)
+  }
+  let requested = 0
+  t.mock.method(globalThis, 'fetch', async () => { requested++; throw new Error('must not download') })
+  const loaded = await resolveSource(new AbortController().signal, dir, { legacyRoot: legacy })
+  assert.equal(loaded.root, sourceDirectory(dir))
+  assert.equal(loaded.digest, source.digest)
+  assert.equal(requested, 0)
+  assert.equal(existsSync(join(sourceDirectory(dir), 'game.js')), true)
 })
 
 test('additional language files are independently verified, downloaded only when needed and reused offline', integration, async t => {
@@ -128,9 +160,9 @@ test('upstream version notices compare version and revision using only public me
   ]))
 })
 
-test('Worker uses the plugin folder, retries failed startup and recovers progress on restart', integration, async t => {
+test('Worker uses an explicit verified source, retries failed startup and recovers progress on restart', integration, async t => {
   const dir = folder(t)
-  const run = createService({dir})
+  const run = createService({dir, source: source.root})
   try {
     writeFileSync(join(dir, 'current.json'), '{}')
     assert.match(await rpc(run,{op:'state'},false), /存档记录无效/)
@@ -146,7 +178,7 @@ test('Worker uses the plugin folder, retries failed startup and recovers progres
     const first = await run.agent.inspect('Bonfire')
     assert.equal(first.revision,13)
     assert.equal(first.save,undefined)
-    const other = createService({dir})
+    const other = createService({dir, source: source.root})
     try { assert.match(await rpc(other,{op:'state'},false), /另一实例/) }
     finally { await other.close() }
     await run.agent.propose({...first,id:'gather'})
@@ -154,7 +186,7 @@ test('Worker uses the plugin folder, retries failed startup and recovers progres
     await rpc(run,{op:'review',token:proposal.token,accept:true,generation})
   } finally { await run.close() }
   assert.equal(existsSync(join(dir,'writer.lock')), false)
-  const next = createService({dir})
+  const next = createService({dir, source: source.root})
   try {
     // The engine unlocks new resource rows in its first unpaused tick.
     let current = await next.agent.inspect('Bonfire')

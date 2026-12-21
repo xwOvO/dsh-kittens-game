@@ -18,11 +18,11 @@
 
 ### 原版游戏来源
 
-插件、开发预览和测试统一从插件根目录的 `kittens/` 读取游戏。Worker 首次收到请求时检查 `engine/source.js` 列出的 `sourceFiles`，缺少文件时由 `host/upstream.js` 通过 HTTPS 下载。临时目录中的文件通过 `utf8-lf-v1` SHA-256 指纹校验后才会放入 `kittens/`，加载前再次校验。多个面板共享同一次启动，退出时会取消下载。构建、安装和打包过程均不下载游戏。
+运行时从用户数据目录的摘要缓存 `sources/<digest>/`（默认 `%USERPROFILE%\.dsh\dsh-kittens-game\sources\<digest>\`）读取游戏，不再写入插件安装目录。解析顺序是 `source.json` 指向的本地源、现有摘要缓存、旧版 `kittens/` 的有效副本（会复制到摘要缓存），最后才由 `host/upstream.js` 通过 HTTPS 下载固定版本。Worker 首次收到请求时检查 `engine/source.js` 列出的 `sourceFiles`；临时目录中的文件通过 `utf8-lf-v1` SHA-256 指纹校验后才会放入缓存，加载前再次校验。多个面板共享同一次启动，退出时会取消下载。构建、安装和打包过程均不下载游戏。
 
 新增语言首次选用时由宿主从固定提交下载并校验，语言字典使用独立指纹，原有引擎指纹保持稳定。主题数据与解锁沿用引擎，配色由插件 CSS 绘制。版本提示只读取官网 Web 的版本和构建号，引擎继续由固定提交提供。
 
-更新版本时，请保持 `host/upstream.js` 的提交号、CI 的 `KITTENS_COMMIT` 和两份 README 的链接一致，并核对官网部署中与该源码相符的 Web 构建号。将可信版本的完整源码解压到 `kittens/`，运行 `npm run source -- status` 复核指纹，更新引擎及各语言的指纹，再用 `npm run source -- check` 检查接口与存档。`npm pack` 生成的 `.tgz` 插件包可供未安装 Git 的用户直接安装。
+更新版本时，请保持 `host/upstream.js` 的提交号、CI 的 `KITTENS_COMMIT` 和两份 README 的链接一致，并核对官网部署中与该源码相符的 Web 构建号。将可信版本的完整源码解压到 `kittens/`，运行 `npm run source -- status [目录]` 复核指纹，更新引擎及各语言的指纹，再用 `npm run source -- check [目录]` 检查接口与存档。需要长期复用本地开发目录时，运行 `npm run source -- link <目录>` 写入用户数据目录的 `source.json`（只接受通过当前摘要校验的目录）；`npm run source -- unlink` 可以取消。`npm pack` 生成的 `.tgz` 插件包可供未安装 Git 的用户直接安装。
 
 存储层在读取和覆盖前校验本地记录。游戏内的导入导出直接交给原版存档逻辑处理，不经过插件记录格式转换。
 

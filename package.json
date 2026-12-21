@@ -90,6 +90,7 @@
     "test:dsh": "npm run predsh && node scripts/harness.mjs --smoke"
   },
   "devDependencies": {
+    "@deepseek-ai/dsh-client-connection": "0.3.0-rc.4",
     "esbuild": "0.28.2",
     "playwright-core": "1.64.1",
     "react": "19.2.6",

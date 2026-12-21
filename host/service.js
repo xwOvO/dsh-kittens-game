@@ -3,7 +3,7 @@ import { dataDirectory } from './storage.js'
 
 export const endpoint = 'kittens/run'
 
-export function createService({ dir = dataDirectory(), workerFactory } = {}) {
+export function createService({ dir = dataDirectory(), source, workerFactory } = {}) {
   let worker, sequence = 0, closed = false
   const waiting = new Map()
   function fail(error) {
@@ -15,8 +15,8 @@ export function createService({ dir = dataDirectory(), workerFactory } = {}) {
     if (!worker) {
       // workerFactory is a test seam for exercising this protocol without a
       // Kittens Game checkout. Production always uses the isolated Worker.
-      worker = workerFactory ? workerFactory({ dir }) : new Worker(new URL('./worker.js', import.meta.url), {
-        workerData: { dir }, execArgv: [], resourceLimits: { maxOldGenerationSizeMb: 256 }
+      worker = workerFactory ? workerFactory({ dir, source }) : new Worker(new URL('./worker.js', import.meta.url), {
+        workerData: { dir, source }, execArgv: [], resourceLimits: { maxOldGenerationSizeMb: 256 }
       })
       worker.on('message', ({ seq, error, value, setup }) => {
         const item = waiting.get(seq)
@@ -56,7 +56,10 @@ export function createService({ dir = dataDirectory(), workerFactory } = {}) {
       try {
         result = { ok: true, value: await send('request', body.payload) }
       } catch (error) {
-        result = { ok: false, error: { code: 'kittens/request', message: error.message, setup: error.setup } }
+        // DSH's Connection envelope validates `error.details` as an object and
+        // drops every other failure field. Recovery information must live in
+        // details so the client can still offer the retry, ZIP and folder help.
+        result = { ok: false, error: { code: 'kittens/request', message: error.message, details: { setup: error.setup } } }
       }
       return Response.json({ type: 'server-response', rpcId: body.rpcId, result }, { headers })
     },

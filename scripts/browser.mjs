@@ -4,13 +4,13 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { launchBrowser } from './platform.mjs'
 import { preview } from './dev.mjs'
-import { commit } from '../host/upstream.js'
+import { commit, sourceDirectory } from '../host/upstream.js'
 import { Session } from '../engine/session.js'
 import { source, advancedSave } from '../tests/source.mjs'
 
 assert.ok(source, 'Place the full pinned Web checkout in kittens/')
 const dir = mkdtempSync(join(tmpdir(), 'dsh-kittens-game-browser-'))
-const host = await preview({dir})
+const host = await preview({dir, source: source.root})
 let browser
 try {
   browser = await launchBrowser()
@@ -38,10 +38,11 @@ try {
     await click('.kg-modal .kg-standard')
   }
   mkdirSync('.local',{recursive:true})
-  const directory = join(dir, 'kittens')
+  const directory = sourceDirectory(dir)
   const upstream = 'https://github.com/nuclear-unicorn/kittensgame'
   await page.route('**/api/kittens/run', route => route.fulfill({json:{
-    result:{ok:false, error:{message:'从 GitHub 下载原版游戏失败', setup:{directory,commit}}}
+    result:{ok:false, error:{code:'kittens/request', message:'从 GitHub 下载原版游戏失败',
+      details:{setup:{directory,commit}}}}
   }}), {times:1})
   await page.goto(host.origin)
   await find('.kg-connect [role=alert]').waitFor()

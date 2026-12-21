@@ -8,6 +8,7 @@ import { once } from 'node:events'
 import { launchBrowser, startWeb, stopWeb } from './platform.mjs'
 import { advancedSave } from '../tests/source.mjs'
 import { visualRecord } from '../tests/reference.mjs'
+import { sourceDirectory } from '../host/upstream.js'
 
 async function compact(page, suffix = '') {
   await page.mouse.move(20,300)
@@ -237,6 +238,8 @@ export async function smoke(dsh,env) {
     })
     assert.ok(existsSync(join(env.DSH_HOME,'dsh-kittens-game/current.json')))
     assert.ok(!existsSync(join(env.DSH_HOME,'dsh-kittens-game/writer.lock')))
+    assert.ok(existsSync(join(sourceDirectory(join(env.DSH_HOME,'dsh-kittens-game')),'game.js')),
+      'the verified source is cached in the user data directory')
     await withPanel(dsh,env,browser,async (page,{open,game}) => {
       const find = sel => page.locator(sel)
       await page.getByRole('tab',{name:'kittens'}).waitFor()
