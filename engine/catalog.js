@@ -189,12 +189,12 @@ export function catalog(runtime, view = {}, quote) {
         let note = '', hint, meters
         if (key === 'time') {
           const flux = g.resPool.get('temporalFlux')
-          const meter = (label, value, cap, rate) => {
+          const meter = (label, value, cap, rate, capText = g.getDisplayValueExt(cap)) => {
             const duration = n => rate > 0 ? plain(g.toDisplaySeconds(n / rate)) : '∞'
-            return { label:t(label), value:g.getDisplayValueExt(value) + ' / ' + g.getDisplayValueExt(cap),
+            return { label:t(label), value:g.getDisplayValueExt(value) + ' / ' + capText,
               time:duration(value) + ' / ' + duration(cap), warning:value > cap }
           }
-          meters = [meter('time.flux',flux.value,flux.maxValue,g.ticksPerSecond)]
+          meters = [meter('time.flux',flux.value,flux.maxValue,g.ticksPerSecond,String(flux.maxValue))]
           hint = plain(t('time.flux.desc'))
           if (g.workshop.get('chronoforge').researched) {
             meters.push(meter('time.heat',g.time.heat,g.getEffect('heatMax'),g.getEffect('heatPerTick') * g.ticksPerSecond))
@@ -206,10 +206,10 @@ export function catalog(runtime, view = {}, quote) {
           const karma = Math.floor((g.getUnlimitedDR(reward.karmaKittens, 5) - g.getUnlimitedDR(g.karmaKittens, 5))*100)/100
           const bonus = g.prestige.getResetBonusBreakdown(reward.paragonPoints,karma)
           const effect = key => t('time.reset.bonus.'+key,[g.getDisplayValueExt(bonus[key]*100)])
-          note = plain(t('time.reset.instructional')) + '\n' + t('time.reset.karma') + ' ' + g.getDisplayValueExt(karma) +
-            ' (' + effect('happiness') + ')\n' + t('time.reset.paragon') + ' ' + g.getDisplayValueExt(reward.paragonPoints) +
+          note = plain(t('time.reset.instructional')) + '\n' + t('time.reset.karma') + ': ' + karma +
+            ' (' + effect('happiness') + ')\n' + t('time.reset.paragon') + ': ' + reward.paragonPoints +
             ' (' + effect('storage') + ', ' + effect('production') + ')'
-          if (g.ironWill) note += '\n' + t('time.reset.zebra') + ' ' + g._getBonusZebras()
+          if (g.ironWill) note += '\n' + t('time.reset.zebra') + ': ' + g._getBonusZebras()
         }
         section(key, name, buttons(key, controls), { note, meters, hint })
       }

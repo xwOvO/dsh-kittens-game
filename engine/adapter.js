@@ -89,7 +89,7 @@ export function createAdapter(ctx, g, config, viewRandom = fn => fn()) {
     masks.set(kitten, entry)
     return entry
   }
-  const advanceName = kitten => rememberName(kitten, kitten, g.village.getStyledName(kitten))
+  const advanceName = (kitten, leaderPanel) => rememberName(kitten, kitten, g.village.getStyledName(kitten, leaderPanel))
   const randomRank = rand => 2 * rand(4) + Number(rand(100) < 25)
   function styledName(kitten) {
     if (!fractured()) return g.village.getStyledName(kitten)
@@ -106,6 +106,22 @@ export function createAdapter(ctx, g, config, viewRandom = fn => fn()) {
   const village = Object.assign(Object.create(g.village), { getStyledName: styledName })
   const censusView = Object.assign(Object.create(census), { game: Object.assign(Object.create(g), { village }) })
   const matches = (k, filter) => censusView._applyJobFilter(k, filter.job) && censusView._applyTraitFilter(k, filter.trait)
+  function governmentAlias() {
+    if (g.village.leader && !g.challenges.isActive('anarchy')) advanceName(g.village.leader, true)
+  }
+  function updateCensusNames() {
+    if (!fractured() || !renderedCensus) return
+    governmentAlias()
+    for (const kitten of renderedCensus.page.kittens) advanceName(kitten)
+  }
+  function updateMap() {
+    const map = g.village.map
+    map.updateSquadStats()
+    // The Web map widget updates this even when hidden. Combat accuracy,
+    // damage and experience use it; refreshing just ATK and DEF is not enough.
+    map.squad.efficiency = map.energy / map.getMaxEnergy()
+    if (fractured() && g.village.leader) advanceName(g.village.leader, true)
+  }
   function appearance(k, color, variety) {
     return { color:color ? k.colors?.[color+1]?.color : undefined,
       pattern:variety ? k.varieties?.[variety+1]?.style : undefined }
@@ -134,6 +150,7 @@ export function createAdapter(ctx, g, config, viewRandom = fn => fn()) {
     census: {
       sortOptions: censusView.sortOptions,
       matches,
+      updateNames: updateCensusNames,
       renderedPage(selected, requested) {
         const page = requested || 0
         if (renderedCensus && (renderedCensus.requested === page || renderedCensus.page.page === page) &&
@@ -177,17 +194,23 @@ export function createAdapter(ctx, g, config, viewRandom = fn => fn()) {
           // The original clamps the starting row when the filtered herd shrinks.
           view.census = renderedCensus.page.page
         }
-        g.village.map.updateSquadStats()
-        if (!fractured()) return
-        const {kittens} = renderedCensus.page
-        const leader = !g.challenges.isActive('anarchy') && g.village.leader
-        const updates = censusOnly ? 1 : rebuild ? 3 : refreshed ? 2 : 1
-        for (let i = 0; i < updates; i++) {
-          if (leader) advanceName(leader)
-          for (const kitten of kittens) advanceName(kitten)
-          // The map widget refreshes the leader's name alongside the census.
-          if (leader) advanceName(leader)
+        // The order of getStyledName calls matters: a reroll consumes the
+        // same random stream as hunting. A census render builds government,
+        // then updates government and rows. Each village update runs map first.
+        if (!rebuild) updateMap()
+        if (rebuild || refreshed) {
+          if (fractured()) governmentAlias()
+          updateCensusNames()
         }
+        if (censusOnly) return
+        if (rebuild) {
+          // Village.render ends with Village.update; the top-level UI then
+          // updates once more after rendering all the tabs.
+          updateMap()
+          updateCensusNames()
+          updateMap()
+        }
+        updateCensusNames()
         return
       }
       renderedCensus = undefined

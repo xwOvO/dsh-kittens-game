@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { readFileSync, realpathSync } from 'node:fs'
+import { readFileSync, realpathSync, statSync } from 'node:fs'
 import { join, relative, isAbsolute, sep } from 'node:path'
 
 export const managers = [
@@ -63,6 +63,21 @@ export function sourcePath(root, name) {
   const rel = relative(root, actual)
   if (rel === '..' || rel.startsWith('..' + sep) || isAbsolute(rel)) throw new Error(`文件位于游戏目录之外 · ${name}`)
   return actual
+}
+
+// Optional static bulletin in the user's installed Web checkout. Unlike the
+// pinned executable sources this is ordinary mutable data. Never download it,
+// execute fields from it, or turn a missing/invalid response into empty text.
+export function readLocalBulletin(root) {
+  try {
+    const path = sourcePath(root, 'server.json')
+    const info = statSync(path)
+    if (!info.isFile() || info.size > 16 * 1024) return null
+    const data = JSON.parse(readFileSync(path, 'utf8'))
+    if (typeof data?.motdContent !== 'string') return null
+    return { content:data.motdContent, title:typeof data.motdTitle === 'string' ? data.motdTitle : null,
+      show:data.showMotd === true }
+  } catch { return null }
 }
 
 export function readLanguage(directory, language) {

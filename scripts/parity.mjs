@@ -3,6 +3,7 @@
 // memory. No game files are served, copied into the plugin or sent over the
 // network, and neither side opens a user's save directory.
 import assert from 'node:assert/strict'
+import { runInContext } from 'node:vm'
 import { reference, freezeGame } from '../tests/reference.mjs'
 import { Session } from '../engine/session.js'
 import { advancedSave, source } from '../tests/source.mjs'
@@ -179,6 +180,87 @@ async function compareImportTiming() {
     plugin.runtime.dispose()
     await web.context().close()
   }
+}
+
+// In the reference UI, even its hidden map updates the party. The census
+// shares a random stream with the simulation: a different order of alias
+// reads can change real loot even when the first few ticks appear identical.
+async function compareVillageRngAndExpedition() {
+  const plugin = new Session(source,{save:copy})
+  const web = await reference(browser,copy,errors)
+  const pair = async (fn, label) => {
+    const js = '(' + fn.toString() + ')(game)'
+    const original = JSON.parse(JSON.stringify(await web.evaluate(js)))
+    const actual = JSON.parse(JSON.stringify(runInContext(js,plugin.runtime.ctx)))
+    assert.deepEqual(actual,original,label)
+    return original
+  }
+  try {
+    const ticks = await freezeGame(web)
+    for (let i=0; i<ticks; i++) plugin.tick()
+    await pair(g => {
+      g.opts.hodl = g.opts.enableRedshift = false
+      Object.assign(g.village.map,{lastBiome:'plains',currentBiome:null,energy:50,hqLevel:1})
+      for (const biome of g.village.map.biomes) biome.fauna = []
+      g.religion.getPact('fractured').val = 1
+      for (const k of g.village.sim.kittens) k.randTimer = 0
+      g.village.leader.randTimer = 1
+      let seed = 5678
+      g.testDraws = 0
+      Math.random = () => {
+        g.testDraws++
+        seed = (Math.imul(1664525,seed)+1013904223) >>> 0
+        return seed / 4294967296
+      }
+      g.isPaused = true
+      return true
+    })
+    await web.evaluate(() => { game.ui.activeTabId = 'Village'; game.ui.render() })
+    plugin.execute({op:'view',generation:plugin.generation,view:{tab:'Village'}})
+    const state = g => [g.testDraws,g.village.leader.randTimer,...g.village.sim.kittens.slice(-10).map(k => k.randTimer),
+      g.village.map.squad.atk,g.village.map.squad.def,g.village.map.squad.efficiency]
+    const rendered = await pair(state,'full village render')
+    assert.equal(rendered.at(-1),50/70)
+    await pair(g => { for (let i=0;i<35;i++) g.tick(); return true })
+    await pair(state,'35 paused frames including alias expiration')
+    await web.evaluate(() => {
+      const census = game.villageTab.censusPanel.census
+      census.statics.sortKittens = 'color'
+      census.render(census.container)
+    })
+    plugin.execute({op:'view',generation:plugin.generation,view:{tab:'Village',sort:'color'}})
+    await pair(state,'census-only render')
+    await pair(g => { g.villageTab.requestCensusRefresh(); g.ui.update(); return true })
+    await pair(state,'requested census refresh')
+    await pair(g => {
+      g.isPaused = false
+      g.resPool.get('manpower').value = 1000
+      g.village.huntAll()
+      return [g.resPool.get('furs').value,g.resPool.get('ivory').value]
+    },'real hunt drops after paused alias updates')
+    await pair(g => {
+      const map = g.village.map, plains = g.village.getBiome('plains')
+      g.resPool.get('manpower').value = 1000
+      map.squad.hp = map.getMaxHP()
+      for (let i=0;i<100 && !plains.fauna.length;i++) map.update()
+      return plains.fauna.length
+    }).then(count => assert.ok(count))
+    // The quick-explore control sets the active biome; compare each subsequent
+    // real combat tick, including target HP, party HP, XP and exploration.
+    await web.evaluate(() => { game.village.map.currentBiome = game.village.map.lastBiome })
+    plugin.execute({op:'act',generation:plugin.generation,view:{tab:'Village',sort:'color'},id:'explore:last'})
+    const outcome = await pair(g => {
+      const values = [], map = g.village.map, plains = g.village.getBiome('plains')
+      for (let i=0;i<70;i++) {
+        g.tick()
+        values.push([map.currentBiome,map.energy,map.squad.hp,plains.cp,plains.fauna[0]?.hp,
+          map.squad.efficiency,g.village.leader.combatExp])
+      }
+      return values
+    },'70 exploration and combat ticks')
+    assert.ok(outcome.some(frame => frame[3] > 0))
+    console.log('Web and plugin agree · village RNG, actual hunt, expedition efficiency and 70 combat ticks')
+  } finally { plugin.runtime.dispose(); await web.context().close() }
 }
 
 try {
@@ -443,6 +525,7 @@ try {
   await compareCensusOutcome('collapsed')
   await compareEarlyVillage()
   await compareImportTiming()
+  await compareVillageRngAndExpedition()
 
   const ticking = await reference(browser, advancedSave(), errors)
   try {

@@ -1173,3 +1173,27 @@ test('a manual save stores the click count from before the click then counts the
   const saved = g._parseLSSaveData(writes.at(-1).current.save)
   assert.equal(saved.stats.find(stat => stat.name === 'totalClicks').val, 0)
 })
+
+test('UI-only clicks preceding Save in the same poll are already in the saved file', integration, t => {
+  const { s, g, writes } = fixture(t)
+  const stat = g.stats.getStat('totalClicks')
+  stat.val = 0
+  for (const clicksBefore of [-1, 3, 1.5]) {
+    assert.throws(() => s.execute({op:'save', generation:s.generation, clicks:2, clicksBefore}))
+    assert.equal(stat.val, 0)
+  }
+  s.execute({op:'save', generation:s.generation, clicks:2, clicksBefore:1})
+  assert.equal(stat.val, 2)
+  const saved = g._parseLSSaveData(writes.at(-1).current.save)
+  assert.equal(saved.stats.find(entry => entry.name === 'totalClicks').val, 1)
+})
+
+test('Time preserves raw Web reset reward and flux-cap values without changing the reward', integration, t => {
+  const {g, panel} = fixture(t)
+  const reset = g.getResetPrestige.bind(g)
+  g.getResetPrestige = () => ({...reset(), paragonPoints:12473})
+  g.resPool.get('temporalFlux').maxValue = 12345
+  assert.match(panel('Time','time').meters[0].value, / \/ 12345$/)
+  assert.match(panel('Time','reset').note, /: 12473 \(/)
+  assert.equal(g.getResetPrestige().paragonPoints, 12473)
+})

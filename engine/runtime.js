@@ -1,5 +1,5 @@
 import { createContext, runInContext } from 'node:vm'
-import { isLanguage, managers, readLanguage } from './source.js'
+import { isLanguage, managers, readLanguage, readLocalBulletin } from './source.js'
 import { createAdapter } from './adapter.js'
 import { sortCensus } from './census.js'
 
@@ -87,6 +87,19 @@ export function boot(source, { save, language = 'zh', startup = true } = {}) {
   for (const file of ['core.js', ...managers, 'game.js']) run(file)
 
   const g = ctx.game = ctx.gamePage = new ctx.com.nuclearunicorn.game.ui.GamePage()
+  // Preserve the upstream refresh cadence and achievement check without
+  // enabling KGNet, telemetry or any new network request.
+  g.server.refresh = function () {
+    const bulletin = readLocalBulletin(source.root)
+    if (!bulletin) return
+    this.motdTitle = bulletin.title
+    this.showMotd = bulletin.show
+    this.motdContent = bulletin.content
+    if (this.motdContentPrevious !== bulletin.content) {
+      this.motdContentPrevious = bulletin.content
+      this.motdFreshMessage = true
+    }
+  }
   const config = new ctx.classes.KGConfig().statics
   // Web dialogs invoke callbacks with the game window as their receiver.
   // Some reset handlers use both the closed-over game and this.game.

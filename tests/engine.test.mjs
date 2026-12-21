@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { readSource } from '../engine/source.js'
@@ -36,6 +36,31 @@ test('only selected upstream files are read and changes reject the pin', integra
   for (const file of ['index.html', 'js/ui.js', 'js/toolbar.js', 'test/res/save.js']) {
     assert.equal(source.contents.has(file), false)
   }
+})
+
+test('Silent Hills requires an explicitly empty local bulletin; unavailable data is not empty', integration, t => {
+  const root = realpathSync(checkout(t)) // readSource returns a canonical root
+  const path = join(root,'server.json')
+  const s = new Session({...source,root})
+  t.after(() => s.runtime.dispose())
+  const g = s.runtime.g
+  const badge = g.achievements.getBadge('silentHill')
+  function refresh() {
+    g.server.refresh()
+    g.achievements.update()
+    return [g.server.motdContent, !!badge.unlocked]
+  }
+  assert.deepEqual(refresh(),[null,false])
+  for (const invalid of ['{','null','{}','{"motdContent":null}','{"motdContent":false}']) {
+    writeFileSync(path,invalid)
+    assert.deepEqual(refresh(),[null,false])
+  }
+  writeFileSync(path,JSON.stringify({motdContent:'Praise the sun!',showMotd:true}))
+  assert.deepEqual(refresh(),['Praise the sun!',false])
+  writeFileSync(path,'{')
+  assert.deepEqual(refresh(),['Praise the sun!',false])
+  writeFileSync(path,JSON.stringify({motdContent:''}))
+  assert.deepEqual(refresh(),['',true])
 })
 
 test('upstream engine starts from a CRLF checkout with a space and Unicode in its path', integration, t => {

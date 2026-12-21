@@ -256,6 +256,12 @@ export class Session {
       requireState(Number.isSafeInteger(cmd.clicks) && cmd.clicks > 0 && cmd.clicks <= 10000)
       clicks = cmd.clicks
     }
+    const before = cmd.clicksBefore ?? 0
+    requireState(Number.isSafeInteger(before) && before >= 0 && before <= clicks)
+    if (before) {
+      g.stats.getStat('totalClicks').val += before
+      clicks -= before
+    }
     // The Web counter listens on the document, after the click handler has
     // finished (including any save it made).
     const countClicks = () => { if (clicks) this.runtime.g.stats.getStat('totalClicks').val += clicks }

@@ -58,7 +58,7 @@ export function censusModel(runtime, view, register) {
       // triggers an upstream census re-render and sorts the simulation.
       controls.push(register(identity(k) + (government ? '/promoteLeader' : '/promote'), label, () => {
         sim.promote(k)
-        if (government) adapter.updateView(runtime.activeView,false,false)
+        if (government) adapter.census.updateNames()
         else refresh()
       }))
     }

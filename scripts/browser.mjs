@@ -54,6 +54,20 @@ try {
   assert.equal(await find('.kg-connect, .kg-error').count(),0)
   assert.equal(await find('iframe').count(),0)
   assert.equal(await find('.kg-menu').getByRole('button',{name:/对话/}).count(),0)
+  // Dispatch in one browser task so a poll cannot flush the first, UI-only
+  // click between it and Save. The save handler runs before its own click
+  // bubbles to the document counter, but after the first click has bubbled.
+  const savedClicks = page.waitForResponse(r => r.url().endsWith('/api/kittens/run') &&
+    r.request().postDataJSON()?.payload?.op === 'save')
+  await page.evaluate(() => {
+    document.querySelector('.kg-root').click()
+    document.querySelector('.kg-menu button').click()
+  })
+  const saved = await savedClicks
+  const clickCommand = saved.request().postDataJSON().payload
+  assert.equal(clickCommand.clicks,2)
+  assert.equal(clickCommand.clicksBefore,1)
+  assert.equal((await saved.json()).result.ok,true)
   for (let i=0; i<14; i++) await click(action('gather'))
   await find(action('buildings:field')+'[aria-disabled=false]').waitFor()
   await find(action('buildings:field')).hover()

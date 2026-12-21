@@ -16,16 +16,24 @@ export function useSession(request) {
   // Web counts clicks in its document. Scope that event to the game and
   // carry it with the next request. A dropped reply never retries a click.
   const clicks = useRef(0)
+  const clickEvent = useRef(null)
   const countClick = useCallback(event => {
     // The original button links stop propagation before the document counter.
-    if (!event.target.closest('[data-link]')) clicks.current++
+    if (!event.target.closest('[data-link]')) {
+      clicks.current++
+      clickEvent.current = event.nativeEvent
+    }
   }, [])
   const send = useCallback((cmd = { op: 'state' }) => {
     const read = cmd.op === 'state'
     const command = { ...cmd, view: viewRef.current, generation: generation.current, pageGeneration:pageGeneration.current }
     if (!read && clicks.current) {
       command.clicks = clicks.current
+      // Only the event still dispatching belongs *after* this handler.
+      // Earlier UI-only clicks must already be present in a manual save.
+      command.clicksBefore = clicks.current - (clickEvent.current?.eventPhase ? 1 : 0)
       clicks.current = 0
+      clickEvent.current = null
     }
     pending.current++
     const execute = async () => {
@@ -35,6 +43,7 @@ export function useSession(request) {
           command.op = 'clicks'
           command.clicks = clicks.current
           clicks.current = 0
+          clickEvent.current = null
         }
         const previous = frame.current
         command.after = previous?.cursor || ''
