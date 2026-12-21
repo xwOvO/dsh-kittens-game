@@ -96,7 +96,7 @@ export function censusModel(runtime, view, register) {
   const head = leader ? { name: adapter.kittenName(leader), ...census.appearance(leader),
     experience: t('village.census.exp.desc') + '\n' + t(Math.floor(village.getRankExp(leader.rank)) > leader.exp
       ? 'village.census.exp.notready' : 'village.census.exp.ready') } : null
-  return { note: lines.join('\n'), rows, census: { page, total, filters, selected,
+  return { note: lines.join('\n'), rows, census: { page, total, empty:sim.kittens.length === 0, filters, selected,
     head, government, leader:leader ? management(leader, true) : [] } }
 }
 

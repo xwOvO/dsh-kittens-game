@@ -6,6 +6,27 @@ import { sortCensus } from './census.js'
 const saveKey = 'com.nuclearunicorn.kittengame.savedata'
 const noop = () => {}
 
+// The Web paste box removes whitespace before decoding Base64. Keep the
+// payload limit (including on host restarts) without rejecting an otherwise
+// valid export merely for excessive paste whitespace. Bound intermediate
+// allocation even for a long, invalid or whitespace-only string. Ordinary
+// UTF-16 local saves may contain meaningful spaces and take the original path.
+const saveLimit = 16_000_000
+function boundedSave(text) {
+  if (typeof text !== 'string') throw new Error('存档为空或过大')
+  if (text.length <= saveLimit) return text
+  let count = 0
+  const parts = []
+  for (let at = 0; at < text.length; at += 64 * 1024) {
+    const part = text.slice(at,at+64*1024).replace(/\s/g,'')
+    if (!part) continue
+    count += part.length
+    if (count > saveLimit || /[^A-Za-z0-9+/=]/.test(part)) throw new Error('存档为空或过大')
+    parts.push(part)
+  }
+  return parts.join('')
+}
+
 // This runs in the game's realm so array and object prototypes match its managers.
 function installPrimitives() {
   const signals = new Map()
@@ -53,7 +74,7 @@ function installPrimitives() {
   })
 }
 
-export function boot(source, { save, language = 'zh', startup = true } = {}) {
+export function boot(source, { save, language = 'zh', startup = true, bulletins } = {}) {
   if (!isLanguage(language)) throw new Error('不支持此语言')
   const timers = new Set()
   const stop = id => { timers.delete(id); clearTimeout(id) }
@@ -87,18 +108,26 @@ export function boot(source, { save, language = 'zh', startup = true } = {}) {
   for (const file of ['core.js', ...managers, 'game.js']) run(file)
 
   const g = ctx.game = ctx.gamePage = new ctx.com.nuclearunicorn.game.ui.GamePage()
-  // Preserve the upstream refresh cadence and achievement check without
-  // enabling KGNet, telemetry or any new network request.
-  g.server.refresh = function () {
-    const bulletin = readLocalBulletin(source.root)
+  // Refresh on the engine's own clock. A failed fetch is unknown, not an
+  // empty bulletin, and preserves the previous successful response.
+  let bulletinEpoch = 0
+  function applyBulletin(bulletin) {
     if (!bulletin) return
-    this.motdTitle = bulletin.title
-    this.showMotd = bulletin.show
-    this.motdContent = bulletin.content
-    if (this.motdContentPrevious !== bulletin.content) {
-      this.motdContentPrevious = bulletin.content
-      this.motdFreshMessage = true
+    const server = g.server
+    server.motdTitle = bulletin.title
+    server.showMotd = bulletin.show
+    server.motdContent = bulletin.content
+    if (server.motdContentPrevious !== bulletin.content) {
+      server.motdContentPrevious = bulletin.content
+      server.motdFreshMessage = true
     }
+  }
+  g.server.refresh = function () {
+    const epoch = ++bulletinEpoch
+    if (!bulletins?.online) { applyBulletin(readLocalBulletin(source.root)); return }
+    return bulletins.read().then(value => {
+      if (epoch === bulletinEpoch && bulletins.online) applyBulletin(value)
+    })
   }
   const config = new ctx.classes.KGConfig().statics
   // Web dialogs invoke callbacks with the game window as their receiver.
@@ -167,8 +196,9 @@ export function boot(source, { save, language = 'zh', startup = true } = {}) {
   g.setUI(ui)
   g.telemetry.version = source.version.version
   if (save !== undefined) {
-    if (typeof save !== 'string' || !save.trim() || save.length > 16_000_000) throw new Error('存档为空或过大')
-    const text = save.replace(/^\uFEFF/, '')
+    const candidateText = boundedSave(save)
+    if (!candidateText.trim()) throw new Error('存档为空或过大')
+    const text = candidateText.replace(/^\uFEFF/, '')
     // Base64 exported by the Web UI may have whitespace inserted during
     // copying. UTF-16 compressed local saves can themselves contain spaces.
     const compact = text.replace(/\s/g, '')
@@ -318,6 +348,6 @@ export function boot(source, { save, language = 'zh', startup = true } = {}) {
       }
     },
     exportSave() { return g.compressLZData(JSON.stringify(g.save())) },
-    dispose() { for (const id of timers) stop(id) }
+    dispose() { bulletinEpoch++; for (const id of timers) stop(id) }
   }
 }

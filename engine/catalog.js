@@ -134,12 +134,15 @@ export function catalog(runtime, view = {}, quote) {
         const trade = controls[0]
         if (trade) {
           for (const ratio of [20,50,100]) {
-            const amount = Math.floor(count / (100 / ratio))
+            const amount = ratio === 100 ? count : Math.floor(count / (100 / ratio))
             if (ratio < 100 && !g.opts.showNonApplicableButtons && !g.diplomacy.hasMultipleResources(race, ratio === 20 ? 25 : 50)) continue
             const qty = 'x' + g.getDisplayValueExt(amount, false, false, 0)
             const label = ratio === 100 ? t('btn.all.minor') : g.opts.usePercentageConsumptionValues ? ratio + '%' : qty
             const perform = () => ratio === 100 ? g.diplomacy.tradeAll(race) : g.diplomacy.tradeMultiple(race, amount)
-            const link = register(trade.id + '/' + ratio, label, perform, amount > 0)
+            // A shown Web link is clickable even when one affordable caravan
+            // rounds down to zero. tradeImpl may still unlock a resource/policy.
+            // Undefined max (cannot trade at all) must not become a zero trade.
+            const link = register(trade.id + '/' + ratio, label, perform)
             const tip = ratio === 100 || g.opts.usePercentageConsumptionValues ? qty : ratio + '%'
             trade.links.push({ ...link, disabled: !link.enabled, tip })
           }

@@ -9,7 +9,7 @@ function Government({ census, note, act }) {
   const { head, leader } = census
   const [info, xp, bonus] = note.split('\n')
   const start = head ? info.indexOf(head.name) : -1
-  return <div className="kg-government">
+  return <div className="kg-government" data-web-keys="link">
     <div>{start < 0 ? info : <>
       {info.slice(0,start)}<span aria-hidden="true">♔ </span>
       <Name kitten={head}>{head.name}</Name>{info.slice(start + head.name.length)}
@@ -25,9 +25,9 @@ function Kitten({ row, act, labels }) {
   const unassign = control('unassign')
   const favorite = control('favorite')
   const icon = (c, glyph, label = c?.label) => c &&
-    <button type="button" data-control={c.id} onClick={() => act(c.id)} title={label} aria-label={label}>{glyph}</button>
+    <button type="button" data-web-keys="pointer" data-control={c.id} onClick={() => act(c.id)} title={label} aria-label={label}>{glyph}</button>
   return <div className="kg-data kg-kitten" data-kitten={row.id}>
-    <div className="kg-kitten-actions">
+    <div className="kg-kitten-actions" data-web-keys="link">
       {icon(control('promote'), '^')}
       {icon(favorite, favorite?.label, labels['village.census.btn.favorite'])}
       {icon(control('leader'), row.leader ? '⚑' : '⚐')}
@@ -48,13 +48,13 @@ export function Census({ section, act, labels, changeView }) {
     {census.government && <Government census={census} note={note} act={act}/>}
     <div className="kg-census">
       {Object.entries(census.filters).map(([key,choices]) =>
-        <select key={key} data-filter={key} aria-label={choices[0].label} value={census.selected[key]}
+        <select key={key} data-filter={key} disabled={census.empty} aria-label={choices[0].label} value={census.selected[key]}
           onChange={e => changeView({ [key]:e.target.value, census:0 })}>
           {choices.map(item => <option value={item.id} key={item.id}>{item.label}</option>)}
         </select>)}
     </div>
     {rows.map(row => <Kitten key={row.id} row={row} act={act} labels={labels}/>)}
-    <div className="kg-pager">
+    <div className="kg-pager" data-web-keys="link">
       <span>{navigate(0,'<<')}{navigate(census.page-1,labels['village.btn.previous'])}</span>
       {census.page+1} / {pages}
       <span>{navigate(census.page+1,labels['village.btn.next'])}{navigate(pages-1,'>>')}</span>

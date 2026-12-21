@@ -65,6 +65,14 @@ export function sourcePath(root, name) {
   return actual
 }
 
+// Only plain data can cross the boundary; never interpret the announcement
+// (or telemetry URLs or other fields) as markup, code or another request.
+export function parseBulletin(data) {
+  if (typeof data?.motdContent !== 'string') return null
+  return { content:data.motdContent, title:typeof data.motdTitle === 'string' ? data.motdTitle : null,
+    show:data.showMotd === true }
+}
+
 // Optional static bulletin in the user's installed Web checkout. Unlike the
 // pinned executable sources this is ordinary mutable data. Never download it,
 // execute fields from it, or turn a missing/invalid response into empty text.
@@ -73,10 +81,7 @@ export function readLocalBulletin(root) {
     const path = sourcePath(root, 'server.json')
     const info = statSync(path)
     if (!info.isFile() || info.size > 16 * 1024) return null
-    const data = JSON.parse(readFileSync(path, 'utf8'))
-    if (typeof data?.motdContent !== 'string') return null
-    return { content:data.motdContent, title:typeof data.motdTitle === 'string' ? data.motdTitle : null,
-      show:data.showMotd === true }
+    return parseBulletin(JSON.parse(readFileSync(path, 'utf8')))
   } catch { return null }
 }
 

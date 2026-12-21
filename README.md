@@ -16,6 +16,8 @@ This is an unofficial DSH plugin. It adds a **kittens** tab beside Conversation 
 - **Keeps running when you switch away** — while the host is running, production and autosave continue when you switch back to the conversation or minimize the window. They pause when the computer sleeps or the host exits. When you return, the [original offline progress rules](https://github.com/nuclear-unicorn/kittensgame/blob/d67497d5bf9306720825f9f255a687abbbdee59b/js/time.js#L233-L312) apply. Offline progress is off by default in new games. To turn it on, go to Options → More options, enable it, and save.
 - **Optional Agent proposals** — other trusted host plugins can read the game state and suggest actions. Each action runs once, only after you confirm it. Background automation is off by default.
 
+**Silent Hills badge:** By default the game checks the local Web checkout’s `server.json`. In Options → More options, you can instead use the official bulletin (anonymous, no save, account, or cookies sent). Only an explicitly empty announcement unlocks the badge; failed reads retain the last successful value. This preference is local to the plugin installation, not exported or imported with saves.
+
 ## Before you start
 
 - **Kittens Game Web source** — verified game files are cached in the user data directory. The plugin downloads them from the original Kittens Game repository on first use. Because the plugin executes code from that directory, use only trusted sources.

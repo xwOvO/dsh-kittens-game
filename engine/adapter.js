@@ -472,6 +472,13 @@ export function describe(runtime, actions, id, button, view, quote) {
     try {
       const result = c.buyItem(m, event)
       const prompt = runtime.signals.prompt
+      // The original stackable *button* (not the purchase controller) forces
+      // a full render after a click. For buy-all it runs after the blocking
+      // confirm returns, on cancel too. Don't change passive filter membership.
+      if (c instanceof ctx.com.nuclearunicorn.game.ui.BuildingStackableBtnController) {
+        if (prompt) prompt.after.push(() => g.render())
+        else g.render()
+      }
       if (adore && prompt && prompt !== adore.prompt) prompt.after.push(accepted => {
         if (!accepted) return
         const entry = g.undoChange?.events?.find(e => e.managerId === g.religion.id && e.data?.action === 'adore')

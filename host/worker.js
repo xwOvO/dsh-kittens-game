@@ -1,7 +1,7 @@
 import { parentPort, workerData } from 'node:worker_threads'
 import { Session } from '../engine/session.js'
 import { storeAt } from './storage.js'
-import { checkUpstreamVersion, commit, prepareLanguage, prepareSource, resolveSource, sourceDirectory } from './upstream.js'
+import { checkUpstreamVersion, commit, createBulletins, prepareLanguage, prepareSource, resolveSource, sourceDirectory } from './upstream.js'
 import { createUpdates } from './updates.js'
 
 const store = storeAt(workerData.dir)
@@ -56,7 +56,8 @@ async function start() {
       throw error
     })
     shutdown.signal.throwIfAborted()
-    session = new Session(source, record, (record, previous) => store.commit(record, previous))
+    session = new Session(source, record, (record, previous) => store.commit(record, previous),
+      createBulletins(store,shutdown.signal))
     updates = createUpdates(session)
     timer = setInterval(() => {
       try {

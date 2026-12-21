@@ -3,7 +3,7 @@ import { constants, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync,
 import { randomUUID } from 'node:crypto'
 import { dirname, isAbsolute, join, resolve } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
-import { fingerprintFormat, languageFiles, readLanguage, readSource, sourceFiles, sourcePath } from '../engine/source.js'
+import { fingerprintFormat, languageFiles, parseBulletin, readLanguage, readSource, sourceFiles, sourcePath } from '../engine/source.js'
 import { dataDirectory, retryFileAccess } from './storage.js'
 
 // Neither the installed folder nor the revision can be set through RPC.
@@ -178,6 +178,49 @@ export async function prepareLanguage(signal, root, language) {
   } catch (error) {
     if (error.code !== 'ENOENT') throw error
     await download(root, signal, names, path => readLanguage(path, language))
+  }
+}
+
+// Per-install setting, never part of an imported/shared save. No request
+// unless the player opts in. No caller-controlled URL, headers, credentials
+// or redirects; discard pending responses when the source changes.
+export function createBulletins(store, shutdown, request = fetch) {
+  let online = store.onlineBulletin()
+  let pending
+  return {
+    get online() { return online },
+    set(enabled) {
+      if (enabled === online) return
+      store.setOnlineBulletin(enabled)
+      online = enabled
+      pending?.cancel.abort()
+      pending = undefined
+    },
+    read() {
+      if (!online || shutdown.aborted) return Promise.resolve(null)
+      if (pending) return pending.result
+      const cancel = new AbortController()
+      const signal = AbortSignal.any([shutdown,cancel.signal,AbortSignal.timeout(8000)])
+      const entry = {cancel}
+      pending = entry
+      entry.result = (async () => {
+        const response = await request('https://kittensgame.com/web/server.json', {
+          method:'GET', redirect:'error', credentials:'omit', referrerPolicy:'no-referrer',
+          cache:'no-store', signal
+        })
+        if (!response.ok || !response.body) { await response.body?.cancel(); return null }
+        const chunks = []
+        let size = 0
+        for await (const chunk of response.body) {
+          size += chunk.length
+          if (size > 16*1024) return null
+          chunks.push(chunk)
+        }
+        if (signal.aborted || !online) return null
+        return parseBulletin(JSON.parse(Buffer.concat(chunks).toString('utf8')))
+      })().catch(() => null).finally(() => { if (pending === entry) pending = undefined })
+      return entry.result
+    }
   }
 }
 

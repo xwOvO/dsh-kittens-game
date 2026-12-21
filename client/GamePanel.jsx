@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState, useContext, useCallback, useMemo } from 'react'
 import { Game, Commands, External, Links, Log, Main, Prices, Resources, Tooltip } from './Controls.jsx'
 import { modifiers, useSession } from './useSession.js'
-import { useGameKeys, usePreference } from './navigation.js'
+import { useGameKeys, usePreference, webControlKeys } from './navigation.js'
 import css from './style.css'
 
 const upstream = 'https://github.com/nuclear-unicorn/kittensgame'
@@ -65,7 +65,7 @@ function Header({ open }) {
       {state.calendar.ironWillEvent && <b data-event-alert="" title={l['calendar.msg.event']} aria-live="polite">[EVENT!]</b>}
       <span role="status">{saved && l[state.saveKind === 'auto' ? 'ui.autosave.tooltip' : 'ui.save.tooltip']}</span>
     </div>
-    <div className="kg-menu"><Links>
+    <div className="kg-menu" data-web-keys="link"><Links>
       <button onClick={() => send({ op: 'save' })}>{l['menu.save']}</button>
       <button onClick={() => open('options')}>{l['menu.options']}</button>
       <button onClick={() => send({ op: 'reset' })}>{l['menu.reset']}</button>
@@ -202,6 +202,11 @@ function Options({ theme, setHostTheme, close, cancel }) {
       {loadingLanguage && <div role="status">{en ? 'Preparing language…' : '正在准备语言……'}</div>}
       {flags(false)}
       <details><summary>{l['ui.option.more']}</summary>
+        {typeof opts.onlineBulletin === 'boolean' && <label>
+          <input type="checkbox" checked={opts.onlineBulletin} onChange={e => update('onlineBulletin',e.target.checked)}/>
+          {en ? 'Use the official bulletin for the Silent Hills badge (anonymous read from kittensgame.com)'
+            : '用官网公告判定 Silent Hills 徽章（匿名读取 kittensgame.com）'}
+        </label>}
         <label>{l['ui.option.batch.size']} <input type="number" min="1" max="9999" defaultValue={opts.batchSize}
           onInput={e => {
             const n = Math.max(1, Math.min(9999, Number(e.target.value)))
@@ -322,6 +327,7 @@ export function GamePanel({ request }) {
     <div className="kg-root" data-theme={activeTheme} data-hide-background={state?.hideBackground}
       lang={state?.language === 'zht' ? 'zh-Hant' : state?.language === 'br' ? 'pt-BR' : state?.language === 'cz' ? 'cs' : state?.language}
       ref={host}
+      onKeyDownCapture={webControlKeys}
       onClickCapture={state && !state.prompt ? session.countClick : undefined}>
       {!state ? <Connecting/> : <>
         <Header open={dialog}/>

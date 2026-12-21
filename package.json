@@ -75,7 +75,7 @@
     "test": "npm run test:unit && node --test tests/engine.test.mjs tests/parity.test.mjs tests/host.test.mjs tests/updates.test.mjs",
     "test:adapter": "npm test && npm run test:actions && npm run test:parity && npm run test:browser && npm run test:updates && npm run test:visual && npm run profile",
     "test:visual": "npm run build && node scripts/visual.mjs",
-    "test:parity": "node scripts/parity.mjs",
+    "test:parity": "node scripts/parity.mjs && node scripts/interaction-parity.mjs",
     "test:browser": "node scripts/browser.mjs",
     "test:updates": "npm run build && node scripts/updates.mjs",
     "check": "npm run audit:package && npm test",

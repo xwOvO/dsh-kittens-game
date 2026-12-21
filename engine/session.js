@@ -77,10 +77,11 @@ function option(runtime, cmd) {
 }
 
 export class Session {
-  constructor(source, record, persist = () => {}) {
+  constructor(source, record, persist = () => {}, bulletins) {
+    this.bulletins = bulletins
     this.source = source
     this.persist = persist
-    this.runtime = boot(source, {save: record?.save, language: record?.language})
+    this.runtime = boot(source, {save: record?.save, language: record?.language, bulletins})
     try {
       validatePanels(this.runtime)
     } catch (error) {
@@ -113,7 +114,7 @@ export class Session {
 
   // Only switch to a replacement after it has loaded, validated and saved.
   replace(save, language, { previous } = {}) {
-    const next = boot(this.source, { save, language })
+    const next = boot(this.source, { save, language, bulletins:this.bulletins })
     try {
       validatePanels(next)
       const record = this.record(next, next.readSave() ?? next.serialize())
@@ -134,7 +135,7 @@ export class Session {
 
   importSave(save) {
     const rt = this.runtime
-    const next = boot(this.source, { save, language:rt.language, startup:false })
+    const next = boot(this.source, { save, language:rt.language, startup:false, bulletins:this.bulletins })
     let record
     try {
       validatePanels(next)
@@ -203,6 +204,7 @@ export class Session {
 
   state(view = {}) {
     const { state } = snapshot(this.runtime, view)
+    if (state.options && this.bulletins) state.options.onlineBulletin = this.bulletins.online
     return { ...state, generation: this.generation, pageGeneration:this.pageGeneration, revision: this.revision,
       lastSaved: this.lastSaved, saveKind: this.saveKind, availableUpdate: this.availableUpdate, proposal: this.proposal }
   }
@@ -313,7 +315,18 @@ export class Session {
         filter.enabled = cmd.enabled
         break
       }
-      case 'option': option(rt, cmd); break
+      case 'option':
+        if (cmd.id === 'onlineBulletin') {
+          requireState(this.bulletins && typeof cmd.value === 'boolean')
+          if (this.bulletins.online !== cmd.value) {
+            this.bulletins.set(cmd.value)
+            // Don't use a local blank bulletin as a fresh online response (or vice versa).
+            g.server.motdContent = g.server.motdContentPrevious = g.server.motdTitle = null
+            g.server.motdFreshMessage = false
+            g.server.refresh()
+          }
+        } else option(rt, cmd)
+        break
       case 'queue': queueCommand(g, cmd); break
       case 'reset': g.reset(); break
       case 'wipe': g.wipe(); break

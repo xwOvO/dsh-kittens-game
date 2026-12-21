@@ -71,6 +71,14 @@ export function storeAt(dir) {
     unlock() {
       if (locked) { retryFileAccess(() => unlinkSync(lock)); locked = false }
     },
+    onlineBulletin() {
+      try { return readJSON(join(dir,'bulletin-preference.json'))?.online === true }
+      catch { return false } // Missing or damaged preferences never authorize a request.
+    },
+    setOnlineBulletin(online) {
+      if (!locked || typeof online !== 'boolean') throw new Error('公告设置无效')
+      atomic(join(dir,'bulletin-preference.json'),{online})
+    },
     read() {
       if (!existsSync(current)) return
       return validateRecord(readJSON(current))

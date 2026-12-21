@@ -253,6 +253,8 @@ export async function smoke(dsh,env) {
       await page.keyboard.press('Shift+KeyV')
       assert.equal(await find('[data-tab=Bonfire][aria-pressed=true]').count(),1)
       await find('.kg-modal summary').click()
+      const bulletin = find('.kg-modal').getByLabel(/官网公告.*Silent Hills/)
+      assert.equal(await bulletin.isChecked(),false) // Don't contact an external site in this smoke test.
       const offline = find('.kg-modal').getByLabel('启用离线进度',{exact:true})
       assert.equal(await offline.isChecked(), false)
       await offline.click()

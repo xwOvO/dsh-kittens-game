@@ -20,7 +20,7 @@ const project = [
   'client/Controls.jsx', 'client/GamePanel.jsx', 'client/Records.jsx', 'client/navigation.js', 'client/patch.js',
   'client/plugin.jsx', 'client/style.css', 'client/useSession.js',
   'scripts/actions.mjs', 'scripts/audit.mjs', 'scripts/browser.mjs', 'scripts/build.mjs', 'scripts/dev.mjs',
-  'scripts/dsh-smoke.mjs', 'scripts/harness.mjs', 'scripts/parity.mjs', 'scripts/platform.mjs',
+  'scripts/dsh-smoke.mjs', 'scripts/harness.mjs', 'scripts/parity.mjs', 'scripts/interaction-parity.mjs', 'scripts/platform.mjs',
   'scripts/profile.mjs', 'scripts/source.mjs', 'scripts/updates.mjs', 'scripts/visual.mjs',
   'tests/compat.test.mjs', 'tests/dsh-fixtures.mjs', 'tests/engine.test.mjs', 'tests/host.test.mjs',
   'tests/parity.test.mjs', 'tests/performance.test.mjs', 'tests/platform.test.mjs', 'tests/protocol.test.mjs',

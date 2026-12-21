@@ -285,6 +285,20 @@ test('import tolerates Base64 whitespace and preserves pause, old messages and g
   if (startup.isEldermass()) assert.equal(startup.resPool.get('elderBox').value,1)
 })
 
+test('a pasted Web export is limited by payload, not whitespace, and oversized data cannot replace a valid save', integration, t => {
+  const {s,send} = game(t)
+  const donor = game(t)
+  donor.s.runtime.g.resPool.get('catnip').value = 37
+  const data = donor.s.runtime.exportSave()
+  const padded = data.slice(0,10)+' \n'.repeat(8_000_001)+data.slice(10)
+  send('import',{confirmed:true,save:padded})
+  assert.equal(s.runtime.g.resPool.get('catnip').value,37)
+  for (const invalid of ['A'.repeat(16_000_001),' '.repeat(16_000_001),'%'.repeat(16_000_001)]) {
+    assert.throws(()=>send('import',{confirmed:true,save:invalid}),/过大/)
+    assert.equal(s.runtime.g.resPool.get('catnip').value,37)
+  }
+})
+
 test('import preserves the queue clock and accepts entries the upstream queue will skip', integration, t => {
   const {s, tick, send} = game(t)
   const target = game(t)

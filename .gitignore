@@ -57,6 +57,7 @@
 !/scripts/dsh-smoke.mjs
 !/scripts/harness.mjs
 !/scripts/parity.mjs
+!/scripts/interaction-parity.mjs
 !/scripts/platform.mjs
 !/scripts/profile.mjs
 !/scripts/source.mjs
