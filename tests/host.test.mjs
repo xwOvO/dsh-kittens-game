@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
-import { dirname, join } from 'node:path'
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { setTimeout as delay } from 'node:timers/promises'
 import { createService, endpoint } from '../host/service.js'
@@ -83,23 +83,6 @@ test('a linked local source is digest-validated and used without a network reque
   assert.equal(requested, 0)
   assert.equal(unlinkSource(dir), true)
   assert.equal(readSourcePin(dir), null)
-})
-
-test('a valid checkout in the old plugin kittens folder is adopted into the digest cache', integration, async t => {
-  const dir = folder(t)
-  const legacy = folder(t)
-  for (const [name, text] of source.contents) {
-    const path = join(legacy, name)
-    mkdirSync(dirname(path), { recursive: true })
-    writeFileSync(path, text)
-  }
-  let requested = 0
-  t.mock.method(globalThis, 'fetch', async () => { requested++; throw new Error('must not download') })
-  const loaded = await resolveSource(new AbortController().signal, dir, { legacyRoot: legacy })
-  assert.equal(loaded.root, sourceDirectory(dir))
-  assert.equal(loaded.digest, source.digest)
-  assert.equal(requested, 0)
-  assert.equal(existsSync(join(sourceDirectory(dir), 'game.js')), true)
 })
 
 test('additional language files are independently verified, downloaded only when needed and reused offline', integration, async t => {

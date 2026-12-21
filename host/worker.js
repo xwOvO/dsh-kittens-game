@@ -1,8 +1,7 @@
 import { parentPort, workerData } from 'node:worker_threads'
 import { Session } from '../engine/session.js'
 import { storeAt } from './storage.js'
-import { checkUpstreamVersion, commit, legacyGameRoot, prepareLanguage, prepareSource, resolveSource,
-  sourceDirectory } from './upstream.js'
+import { checkUpstreamVersion, commit, prepareLanguage, prepareSource, resolveSource, sourceDirectory } from './upstream.js'
 import { createUpdates } from './updates.js'
 
 const store = storeAt(workerData.dir)
@@ -44,7 +43,7 @@ async function start() {
   try {
     const source = await (workerData.source
       ? prepareSource(shutdown.signal, workerData.source)
-      : resolveSource(shutdown.signal, workerData.dir, { legacyRoot: legacyGameRoot })
+      : resolveSource(shutdown.signal, workerData.dir)
     ).catch(error => {
       error.setup = { directory: sourceDirectory(workerData.dir), commit }
       throw error

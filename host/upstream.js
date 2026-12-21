@@ -11,10 +11,6 @@ export const commit = 'd67497d5bf9306720825f9f255a687abbbdee59b'
 export const digest = 'dd621cd3697001f402c0cfb0fd44a7e659d8d5d9002bd8fa86c9208e14b9d4bc'
 const base = `https://raw.githubusercontent.com/nuclear-unicorn/kittensgame/${commit}/`
 
-// The old install-local checkout. A valid copy is imported once into the
-// persistent digest cache below, then reused even after the plugin is replaced.
-export const legacyGameRoot = join(dirname(import.meta.dirname), 'kittens')
-
 // Verified game files belong in the user's data directory: plugin updates and
 // reinstalls replace the installation folder, not this directory. The digest
 // names the directory, so a new engine cannot collide with an old checkout
@@ -22,7 +18,6 @@ export const legacyGameRoot = join(dirname(import.meta.dirname), 'kittens')
 export function sourceDirectory(dataDir = dataDirectory()) {
   return join(dataDir, 'sources', digest)
 }
-export const gameRoot = sourceDirectory()
 
 export function sourcePinFile(dataDir = dataDirectory()) {
   return join(dataDir, 'source.json')
@@ -142,7 +137,7 @@ async function download(root, shutdown, names, verify) {
   }
 }
 
-export async function prepareSource(signal, root = gameRoot) {
+export async function prepareSource(signal, root = sourceDirectory()) {
   try {
     return readSource(root, digest)
   } catch (error) {
@@ -151,31 +146,10 @@ export async function prepareSource(signal, root = gameRoot) {
   }
 }
 
-// Copy a validated checkout from the previous install-local kittens/ folder
-// into the digest cache. Only the selected source files are copied; the
-// complete checkout and any test saves stay where they are.
-function adoptLegacy(root, legacyRoot) {
-  const old = readSource(legacyRoot, digest)
-  mkdirSync(dirname(root), { recursive: true, mode: 0o700 })
-  const stage = mkdtempSync(join(dirname(root), '.kittens-'))
-  try {
-    for (const name of sourceFiles) {
-      const target = join(stage, name)
-      mkdirSync(dirname(target), { recursive: true })
-      copyFileSync(sourcePath(old.root, name), target)
-    }
-    readSource(stage, digest)
-    if (existsSync(root)) installMissing(stage, root, sourceFiles.filter(name => !existsSync(join(root, name))))
-    else retryFileAccess(() => renameSync(stage, root))
-    return readSource(root, digest)
-  } finally { rmSync(stage, { recursive: true, force: true, maxRetries: 3 }) }
-}
-
 // Resolve the verified source for one data directory. A linked local
-// checkout wins, then the digest-addressed cache, then a valid legacy
-// checkout from the old installation folder. Network download is the last
-// resort for a first install, writing into the same digest-addressed cache.
-export async function resolveSource(signal, dataDir = dataDirectory(), { legacyRoot } = {}) {
+// checkout wins, then the digest-addressed cache. Network download is the
+// last resort for a first install, writing into the same digest-addressed cache.
+export async function resolveSource(signal, dataDir = dataDirectory()) {
   let pinError
   try {
     const pin = readSourcePin(dataDir)
@@ -187,12 +161,6 @@ export async function resolveSource(signal, dataDir = dataDirectory(), { legacyR
   const root = sourceDirectory(dataDir)
   try { return readSource(root, digest) } catch (error) {
     if (error.code !== 'ENOENT') throw error
-  }
-
-  if (legacyRoot) {
-    try { return adoptLegacy(root, legacyRoot) } catch (error) {
-      if (error.code !== 'ENOENT') pinError ??= error
-    }
   }
 
   try { return await download(root, signal, sourceFiles, path => readSource(path, digest)) }
