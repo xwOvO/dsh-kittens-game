@@ -7,6 +7,7 @@ import { reference, freezeGame } from '../tests/reference.mjs'
 import { Session } from '../engine/session.js'
 import { advancedSave, source } from '../tests/source.mjs'
 import { launchBrowser } from './platform.mjs'
+import { modifiers } from '../client/useSession.js'
 
 assert.ok(source, 'Place the full pinned Web checkout in kittens/')
 const copy = advancedSave()
@@ -15,7 +16,7 @@ const errors = []
 const normalize = str => str.replace(/\s/g, '')
 const session = new Session(source, { save: copy })
 const send = (op, args) => session.execute({ op, generation: session.generation, ...args })
-const act = (tab, id, batch = false) => send('act', { view: { tab }, id, batch })
+const act = (tab, id, ctrl = false) => send('act', { view: { tab }, id, ctrl })
 const section = (tab, id) => session.state({ tab }).sections.find(s => s.id === id)
 
 function prepareBirth(game) {
@@ -47,9 +48,12 @@ async function compareCensusOutcome(change) {
     const ticks = await freezeGame(web)
     for (let i=0; i<ticks; i++) plugin.tick()
     await web.evaluate(() => { game.ui.activeTabId = 'Village'; game.ui.render(); game.ui.update() })
-    doPlugin({op:'census',censusPanel:'oracle',open:true})
+    doPlugin({op:'view'})
     let newborn
-    if (change === 'birth') {
+    if (change === 'birth' || change === 'collapsed') {
+      if (change === 'collapsed') {
+        await web.evaluate(() => game.villageTab.censusPanel.collapse(true))
+      }
       await web.evaluate(`(${prepareBirth})(game)`)
       const old = new Set(sim.kittens)
       const webBirths = await web.evaluate(() => {
@@ -71,6 +75,7 @@ async function compareCensusOutcome(change) {
       await web.locator('.census-block .promoteHref').nth(i).click()
       await web.evaluate(() => game.ui.update())
       doPlugin({op:'act',id:rows[i].controls.find(c => c.id.endsWith('/promote')).id})
+      plugin.runtime.g.ui.update()
     }
     const webOutcome = await web.evaluate(`(() => {
       (${prepareStarvation})(game)
@@ -86,10 +91,94 @@ async function compareCensusOutcome(change) {
       keptNewborn:newborn ? sim.kittens.includes(newborn) : null}
     assert.equal(webOutcome.lost,1)
     assert.ok(webOutcome.lostLast)
-    if (change === 'birth') assert.ok(webOutcome.keptNewborn)
+    if (change !== 'promotion') assert.ok(webOutcome.keptNewborn)
     assert.deepEqual(pluginOutcome,webOutcome)
     console.log('Web and plugin agree · ' + change + ' followed by starvation, both lose ' + webOutcome.name)
   } finally { plugin.runtime.dispose(); await web.context().close() }
+}
+
+async function compareEarlyVillage() {
+  const plugin = new Session(source)
+  const web = await reference(browser,plugin.runtime.exportSave(),errors)
+  const {g} = plugin.runtime
+  function prepare(game) {
+    game.ironWill = false
+    game.villageTab.visible = true
+    Object.assign(game.bld.get('hut'),{val:1,on:1})
+    game.calculateAllEffects()
+    const sim = game.village.sim
+    sim.addKitten()
+    sim.addKitten()
+    sim.kittens[0].exp = 50
+    sim.kittens[0].skills.woodcutter = 50
+    sim.kittens[1].exp = 0
+    return game.science.get('civil').researched
+  }
+  try {
+    const ticks = await freezeGame(web)
+    for (let i=0; i<ticks; i++) plugin.tick()
+    assert.equal(prepare(g),false)
+    assert.equal(await web.evaluate(`(${prepare})(game)`),false)
+    const expected = await web.evaluate(() => {
+      game.ui.activeTabId = 'Village'
+      game.ui.render()
+      game.villageTab.buttons.find(b => b.opts.job === 'woodcutter').domNode.click()
+      return game.village.sim.kittens.find(k => k.job).exp
+    })
+    const view = {tab:'Village'}
+    plugin.execute({op:'view',generation:plugin.generation,view})
+    assert.ok(!plugin.state(view).sections.some(p => p.census))
+    plugin.execute({op:'act',generation:plugin.generation,view,id:'job:woodcutter'})
+    assert.equal(g.village.sim.kittens.find(k => k.job).exp,expected)
+    assert.equal(expected,50)
+    await web.evaluate(`(${prepareStarvation})(game)`)
+    prepareStarvation(g)
+    await web.evaluate(() => game.tick())
+    plugin.tick()
+    const survivors = await web.evaluate(() => game.village.sim.kittens.map(k => k.exp))
+    assert.deepEqual(Array.from(g.village.sim.kittens,k=>k.exp),survivors)
+    assert.deepEqual(survivors,[0])
+    console.log('Web and plugin agree · assignment and starvation before Civil Service')
+  } finally { plugin.runtime.dispose(); await web.context().close() }
+}
+
+async function compareImportTiming() {
+  const plugin = new Session(source)
+  const copy = plugin.runtime.exportSave()
+  const target = new Session(source,{save:copy})
+  const web = await reference(browser,copy,errors)
+  try {
+    const ticks = await freezeGame(web)
+    for (let i=0; i<ticks; i++) plugin.tick()
+    for (let i=0; i<4; i++) {
+      plugin.tick()
+      await web.evaluate(()=>game.tick())
+    }
+    const {g} = target.runtime
+    g.resPool.get('catnip').value = 100
+    g.time.queue.addToQueue('field','buildings',g.bld.get('field').label,{})
+    const save = target.runtime.exportSave()
+    const status = game => [game.ticks,game.ticksBeforeSave,game.timer.handlers.at(-1).phase,
+      game.bld.get('field').val,game.time.queue.queueLength()]
+    await web.evaluate(save => {
+      game.saveImportText(save, error => { if (error) throw error })
+      game.timer.updateScheduledEvents()
+    },save)
+    plugin.execute({op:'import',generation:plugin.generation,confirmed:true,save})
+    const readWeb = () => web.evaluate(`(${status})(game)`)
+    assert.deepEqual(status(plugin.runtime.g), await readWeb())
+    for (let i=0; i<11; i++) {
+      await web.evaluate(()=>game.tick())
+      plugin.tick()
+      assert.deepEqual(status(plugin.runtime.g),await readWeb())
+    }
+    assert.equal(plugin.runtime.g.bld.get('field').val,1)
+    console.log('Web and plugin agree · imported queue uses the existing timer phase and autosave deadline')
+  } finally {
+    target.runtime.dispose()
+    plugin.runtime.dispose()
+    await web.context().close()
+  }
 }
 
 try {
@@ -202,7 +291,7 @@ try {
     })
   })
   const counts = ['off','off','on','on','off25','onAll'].map((link, i) => {
-    send('act', { view:{tab:'Bonfire'}, id:'buildings:mine/' + link, shift:i % 2 === 0, batch:i % 2 !== 0 })
+    send('act', { view:{tab:'Bonfire'}, id:'buildings:mine/' + link, shift:i % 2 === 0, ctrl:i % 2 !== 0 })
     return live.bld.get('mine').on
   })
   assert.deepEqual(counts, mine)
@@ -338,7 +427,7 @@ try {
       return game.village.sim.kittens.map(k=>k.name+' '+k.surname)
     })
     ops.runtime.g.village.sim.kittens[5].favorite=true
-    ops.execute({op:'census', generation:ops.generation, censusPanel:'parity', open:true, view:{tab:'Village',sort:'favorite'}})
+    ops.execute({op:'view', generation:ops.generation, view:{tab:'Village',sort:'favorite'}})
     const pageCensus = ops.state({tab:'Village', sort:'favorite'}).sections.find(section=>section.census)
     assert.deepEqual(Array.from(ops.runtime.g.village.sim.kittens, k=>k.name+' '+k.surname), webOrder)
     assert.notDeepEqual(webOrder, initialOrder)
@@ -351,6 +440,9 @@ try {
 
   await compareCensusOutcome('promotion')
   await compareCensusOutcome('birth')
+  await compareCensusOutcome('collapsed')
+  await compareEarlyVillage()
+  await compareImportTiming()
 
   const ticking = await reference(browser, advancedSave(), errors)
   try {
@@ -481,6 +573,106 @@ try {
   } finally {
     phase2.runtime.dispose()
     await phase2Page.close()
+  }
+
+  const regressionPage = await reference(browser,copy,errors)
+  const regression = new Session(source,{save:copy})
+  try {
+    regressionPage.on('dialog',dialog => dialog.accept())
+    const ticks = await freezeGame(regressionPage)
+    for (let i=0;i<ticks;i++) regression.tick()
+    const {g} = regression.runtime
+    const religion = {tab:'Religion'}
+    const command = (op, fields) => regression.execute({op,generation:regression.generation,...fields})
+    function prepareTranscend(game, tier) {
+      const r = game.religion
+      game.science.get('cryptotheology').researched = true
+      r.transcendenceTier = tier
+      r.tcratio = r._getTranscendTotalPrice(tier)
+      r.faithRatio = r._getTranscendNextPrice() + 10
+      Object.assign(r.getRU('transcendence'),{val:1,on:1})
+      for (const upgrade of r.transcendenceUpgrades) {
+        Object.assign(upgrade,{val:0,on:0,unlocked:upgrade.tier<=tier})
+      }
+    }
+    for (const [tier,name] of [[0,'blackObelisk'],[2,'blackNexus'],[4,'blackCore']]) {
+      prepareTranscend(g,tier)
+      await regressionPage.evaluate(`(${prepareTranscend})(game,${tier})`)
+      const webState = await regressionPage.evaluate(name => {
+        game.ui.activeTabId='Religion'; game.ui.render(); game.ui.update()
+        game.religionTab.transcendBtn.domNode.click()
+        game.ui.update()
+        return [game.religion.transcendenceTier,game.religion.faithRatio,game.religion.getTU(name).unlocked]
+      },name)
+      command('act',{view:religion,id:'religion:transcendBtn'})
+      command('answer',{id:regression.state().prompt.id,accept:true})
+      assert.deepEqual([g.religion.transcendenceTier,g.religion.faithRatio,g.religion.getTU(name).unlocked],webState)
+      assert.equal(webState[2],true)
+      assert.ok(regression.state(religion).sections.flatMap(s=>s.items).some(i=>i.id==='transcendenceUpgrades:'+name))
+    }
+    console.log('Web and plugin agree · transcendence immediately unlocks tiers 1, 3 and 5')
+    for (const key of ['metaKey','ctrlKey']) {
+      const prepare = game => {
+        game.opts.batchSize=10
+        game.religion.getZU('blackPyramid').unlocked=true
+        game.resPool.get('tears').value=1e6
+        game.resPool.get('sorrow').value=0
+      }
+      prepare(g)
+      await regressionPage.evaluate(`(${prepare})(game)`)
+      const result = await regressionPage.evaluate(key => {
+        game.ui.update()
+        game.religionTab.refineBtn.domNode.dispatchEvent(new MouseEvent('click',{bubbles:true,[key]:true}))
+        return [game.resPool.get('tears').value,game.resPool.get('sorrow').value]
+      },key)
+      command('act',{view:religion,id:'religion:refineBtn',...modifiers({[key]:true})})
+      assert.deepEqual([g.resPool.get('tears').value,g.resPool.get('sorrow').value],result)
+      assert.deepEqual(result,key==='metaKey'?[990000,1]:[900000,10])
+    }
+    console.log('Web and plugin agree · Command and Ctrl consume the same amounts for their own modifier')
+
+    g.ticksBeforeSave=7
+    const sale = await regressionPage.evaluate(() => {
+      game.ticksBeforeSave=7
+      game.ui.activeTabId='Bonfire'; game.ui.render(); game.ui.update()
+      game.bldTab.children.find(b=>b.model?.metadata?.name==='mine').sellHref.link
+        .dispatchEvent(new MouseEvent('click',{bubbles:true,shiftKey:true}))
+      return [game.bld.get('mine').val,game.ticksBeforeSave]
+    })
+    command('act',{view:{tab:'Bonfire'},id:'buildings:mine/sell',shift:true})
+    command('answer',{id:regression.state().prompt.id,accept:true})
+    assert.deepEqual([g.bld.get('mine').val,g.ticksBeforeSave],sale)
+    console.log('Web and plugin agree · a sale confirmation preserves the pending autosave')
+
+    const target = new Session(source)
+    let exported
+    try {
+      target.runtime.g.calendar.year=111
+      target.runtime.g.resPool.get('elderBox').value=0
+      exported=target.runtime.exportSave()
+    } finally { target.runtime.dispose() }
+    const pasted=exported.slice(0,33)+' '+exported.slice(33)
+    const imported = await regressionPage.evaluate(data => {
+      game.msg('Prior event')
+      game.togglePause()
+      document.querySelector('#importData').value=data
+      game.saveImport()
+      game.timer.updateScheduledEvents()
+      return [game.calendar.year,game.isPaused,game.resPool.get('elderBox').value,
+        game.console.messages.some(m=>m.text==='Prior event'),game.console.messages.some(m=>m.text===$I('save.import.msg'))]
+    },pasted)
+    g.msg('Prior event')
+    command('pause')
+    command('import',{confirmed:true,save:pasted})
+    const next=regression.runtime.g
+    assert.deepEqual([next.calendar.year,next.isPaused,next.resPool.get('elderBox').value,
+      next.console.messages.some(m=>m.text==='Prior event'),
+      next.console.messages.some(m=>m.text===regression.runtime.t('save.import.msg'))],imported)
+    assert.deepEqual(imported,[111,true,0,true,true])
+    console.log('Web and plugin agree · spaced import preserves pause, logs and gift balance')
+  } finally {
+    regression.runtime.dispose()
+    await regressionPage.close()
   }
 
   assert.deepEqual(errors, [])

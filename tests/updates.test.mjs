@@ -20,11 +20,13 @@ function setup(t, save) {
     let frame
     return (view = {}, cmd = {}) => {
       const previous = frame?.state
-      const reply = wire(frames.request({op:'state', generation:previous?.generation, ...cmd, view, after:frame?.cursor || ''}))
+      const reply = wire(frames.request({op:'state', generation:previous?.generation, pageGeneration:previous?.pageGeneration,
+        ...cmd, view, after:frame?.cursor || ''}))
       frame = receiveFrame(frame, reply)
       const { state } = frame
       // Compare on the same tick, after serialization like the HTTP client.
-      assert.deepEqual(state,wire(s.state(view)))
+      const actualView = previous?.pageGeneration && previous.pageGeneration !== state.pageGeneration ? {locale:view.locale} : view
+      assert.deepEqual(state,wire(s.state(actualView)))
       return {reply,state,previous}
     }
   }
@@ -163,4 +165,23 @@ test('queue tooltips, edits in a second window and closing the queue clear old d
   assert.equal(a(focus).state.queue.tip,undefined)
   assert.equal(a({}).state.queue.items,undefined)
   assert.equal(a(view).state.queue.length,0)
+})
+
+test('a page reload resets the shared game view while an import preserves it', integration, t => {
+  const { s, window } = setup(t,advancedSave())
+  const a = window(), b = window(), view = {tab:'Village',sort:'favorite',queue:true,options:true}
+  const first = a(view).state
+  b(view)
+  const exported = s.runtime.exportSave()
+  const imported = a(view,{op:'import',confirmed:true,save:exported}).state
+  assert.equal(imported.pageGeneration,first.pageGeneration)
+  assert.equal(imported.tab,'Village')
+  assert.ok(imported.queue.items)
+  const changed = a(view,{op:'language',language:'en',pageGeneration:first.pageGeneration}).state
+  assert.notEqual(changed.pageGeneration,first.pageGeneration)
+  assert.equal(changed.tab,'Bonfire')
+  assert.equal(changed.queue.items,undefined)
+  const other = b(view,{op:'state',pageGeneration:first.pageGeneration}).state
+  assert.equal(other.tab,'Bonfire')
+  assert.equal(other.pageGeneration,changed.pageGeneration)
 })

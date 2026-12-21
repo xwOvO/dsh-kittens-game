@@ -2,7 +2,7 @@ import { constants, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync,
   renameSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
-import { readSource, sourceFiles, sourcePath } from '../engine/source.js'
+import { languageFiles, readLanguage, readSource, sourceFiles, sourcePath } from '../engine/source.js'
 import { retryFileAccess } from './storage.js'
 
 // Neither the installed folder nor the revision can be set through RPC.
@@ -51,14 +51,14 @@ function installMissing(stage, root, missing) {
   }
 }
 
-async function download(root, shutdown) {
+async function download(root, shutdown, names, verify) {
   const cancel = new AbortController()
   const signal = AbortSignal.any([shutdown, cancel.signal, AbortSignal.timeout(90_000)])
   const existing = existsSync(root) && realpathSync(root)
   const stage = mkdtempSync(join(dirname(root), '.kittens-'))
   try {
     const missing = []
-    for (const name of sourceFiles) {
+    for (const name of names) {
       const path = join(stage, name)
       mkdirSync(dirname(path), { recursive: true })
       if (existing && existsSync(join(existing, name))) copyFileSync(sourcePath(existing, name), path)
@@ -72,10 +72,10 @@ async function download(root, shutdown) {
         writeFileSync(join(stage, name), files[index], { flag: 'wx' })
       }
     }
-    readSource(stage, digest)
+    verify(stage)
     if (existsSync(root)) installMissing(stage, root, missing)
     else retryFileAccess(() => renameSync(stage, root))
-    return readSource(root, digest)
+    return verify(root)
   } finally {
     cancel.abort()
     rmSync(stage, { recursive: true, force: true, maxRetries: 3 })
@@ -87,6 +87,54 @@ export async function prepareSource(signal, root = gameRoot) {
     return readSource(root, digest)
   } catch (error) {
     if (error.code !== 'ENOENT') throw error
-    return download(root, signal)
+    return download(root, signal, sourceFiles, path => readSource(path, digest))
   }
+}
+
+export async function prepareLanguage(signal, root, language) {
+  const names = languageFiles(language)
+  if (!names.length) return
+  try {
+    readLanguage(root, language)
+  } catch (error) {
+    if (error.code !== 'ENOENT') throw error
+    await download(root, signal, names, path => readLanguage(path, language))
+  }
+}
+
+// The Web deployment uses its own build counter. Build r180 was checked
+// against the pinned runtime files of 1.6.1.12; the repository's r3 is a
+// different counter.
+const webBuildRevision = 180
+async function metadata(name, signal) {
+  const response = await fetch('https://kittensgame.com/web/' + name, {
+    signal, redirect: 'error', cache: 'no-store'
+  })
+  if (!response.ok) {
+    await response.body?.cancel()
+    throw new Error('Invalid upstream version response')
+  }
+  const chunks = []
+  let size = 0
+  for await (const chunk of response.body) {
+    size += chunk.length
+    if (size > 4096) throw new Error('Invalid upstream version response')
+    chunks.push(chunk)
+  }
+  return JSON.parse(Buffer.concat(chunks).toString('utf8'))
+}
+
+export async function checkUpstreamVersion(currentVersion, shutdown) {
+  const signal = AbortSignal.any([shutdown, AbortSignal.timeout(8000)])
+  const [version, build] = await Promise.all([metadata('version.json', signal), metadata('build.version.json', signal)])
+  const valid = value => typeof value === 'string' && /^1(?:\.\d{1,4}){3}$/.test(value)
+  if (!valid(version.version) || !valid(currentVersion) || !Number.isSafeInteger(build.buildRevision) ||
+      build.buildRevision < 0 || version.platform !== 'web') throw new Error('Invalid upstream version metadata')
+  const current = currentVersion.split('.').map(Number)
+  const remote = version.version.split('.').map(Number)
+  const difference = remote.findIndex((number, index) => number !== current[index])
+  if (difference >= 0 ? remote[difference] > current[difference] : build.buildRevision > webBuildRevision) {
+    return { version:version.version, revision:build.buildRevision }
+  }
+  return null
 }

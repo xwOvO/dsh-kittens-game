@@ -4,6 +4,13 @@ import { plain } from './adapter.js'
 // stack, computes all modifiers and formats its own cap/depletion forecasts.
 export function resourceDetail(runtime, resource, row) {
   const {g, signals} = runtime
+  const name = resource.name
+  const hasDetail = g.getResourcePerTick(name, false) !== 0 || g.getResourcePerTickConvertion(name) !== 0 ||
+    g.workshop.getEffectEngineer(name) !== 0 || g.getResourcePerDay(name) !== 0 ||
+    g.getResourceOnYearProduction(name) !== 0 || name === 'antimatter' ||
+    name === 'kittens' && g.village.sim.kittens.length < g.village.sim.maxKittens ||
+    !!g.workshop.getConsumptionEngineers()[name]
+  if (!hasDetail) return
   const lines = []
   let note = ''
   if (g.resPool.resources.includes(resource)) {

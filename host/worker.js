@@ -1,12 +1,40 @@
 import { parentPort, workerData } from 'node:worker_threads'
 import { Session } from '../engine/session.js'
 import { storeAt } from './storage.js'
-import { commit, gameRoot, prepareSource } from './upstream.js'
+import { checkUpstreamVersion, commit, gameRoot, prepareLanguage, prepareSource } from './upstream.js'
 import { createUpdates } from './updates.js'
 
 const store = storeAt(workerData.dir)
 const shutdown = new AbortController()
-let timer, session, fatal, updates, starting
+let timer, session, fatal, updates, starting, versionCheck
+let lastVersionCheck = 0
+const languageDownloads = new Map()
+
+function ensureLanguage(language) {
+  if (!languageDownloads.has(language)) {
+    languageDownloads.set(language, prepareLanguage(shutdown.signal, gameRoot, language)
+      .finally(() => languageDownloads.delete(language)))
+  }
+  return languageDownloads.get(language)
+}
+
+function updateNotice() {
+  if (!session.runtime.signals.checkForUpdates) return
+  session.runtime.signals.checkForUpdates = false
+  const now = Date.now()
+  if (versionCheck || now - lastVersionCheck < 5 * 60_000) return
+  lastVersionCheck = now
+  versionCheck = checkUpstreamVersion(session.source.version.version, shutdown.signal)
+    .then(available => {
+      if (!shutdown.signal.aborted) {
+        session.availableUpdate = available
+        updates.advance()
+      }
+    })
+    .catch(() => { /* A network failure must not interrupt local play. */ })
+    .finally(() => { versionCheck = undefined })
+}
+
 async function start() {
   try { store.lock() } catch (error) {
     if (error.code === 'EEXIST') throw new Error('另一实例正在使用这份存档，请先关闭该实例')
@@ -18,11 +46,18 @@ async function start() {
       throw error
     })
     shutdown.signal.throwIfAborted()
-    session = new Session(source, store.read(), (record, previous) => store.commit(record, previous))
+    const record = store.read()
+    if (record) await ensureLanguage(record.language).catch(error => {
+      error.setup = { directory: gameRoot, commit }
+      throw error
+    })
+    shutdown.signal.throwIfAborted()
+    session = new Session(source, record, (record, previous) => store.commit(record, previous))
     updates = createUpdates(session)
     timer = setInterval(() => {
       try {
         session.tick()
+        updateNotice()
         updates.advance()
       } catch (error) {
         clearInterval(timer)
@@ -43,6 +78,7 @@ parentPort.on('message', async ({ seq, op, payload }) => {
       shutdown.abort()
       if (starting) await starting.catch(() => {})
       clearInterval(timer)
+      await Promise.allSettled([...languageDownloads.values(), versionCheck])
       try {
         if (session && !fatal) session.close()
       } finally {
@@ -61,7 +97,11 @@ parentPort.on('message', async ({ seq, op, payload }) => {
     let value
     switch (op) {
       case 'request':
-        session.renewCensus(payload)
+        if (payload.op === 'language' && payload.generation === session.generation && !session.runtime.signals.prompt) {
+          await ensureLanguage(payload.language)
+          shutdown.signal.throwIfAborted()
+          if (fatal) throw fatal
+        }
         value = updates.request(payload)
         break
       case 'inspect': value = session.inspect(payload); break

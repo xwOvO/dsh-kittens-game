@@ -70,7 +70,7 @@ async function compare(late) {
   ui.setDefaultTimeout(5000)
   ui.on('pageerror',e => errors.push(e.message))
   await ui.route('**/*',r => r.request().url().startsWith(host.origin+'/') ? r.continue() : r.abort())
-  await ui.addInitScript(() => localStorage.setItem('dsh-kittens-game.theme', JSON.stringify('classic')))
+  await ui.addInitScript(() => localStorage.setItem('dsh-kittens-game.hostTheme', JSON.stringify(false)))
   const find = selector => ui.locator(selector)
   const both = fn => Promise.all([web,ui].map(fn))
   const photo = async (name,move=true) => {
@@ -254,6 +254,29 @@ async function compare(late) {
     await web.getByText('[x]',{exact:true}).first().click()
     await find('.kg-slot').nth(1).waitFor({state:'detached'})
     await queueLabels()
+    await web.locator('.queue-container input').click()
+    await web.evaluate(()=>game.ui.update())
+    const sorting = ui.waitForResponse(r => {
+      const p = r.request().method() === 'POST' && r.request().postDataJSON().payload
+      return p?.op === 'queue' && p.change === 'sort'
+    })
+    await find('.kg-queue input').click()
+    await sorting
+    await web.locator('#logLink').click()
+    await find('.kg-log nav button').first().click()
+    await find('.kg-enqueue').waitFor({state:'detached'})
+    await web.locator('#queueLink').click()
+    await find('.kg-log nav button').nth(1).click()
+    await find('.kg-enqueue').waitFor()
+    const queueAdd = ui.waitForResponse(r => {
+      const p = r.request().method() === 'POST' && r.request().postDataJSON().payload
+      return p?.op === 'queue' && p.change === 'add'
+    })
+    await web.locator('.queue-container button').first().click()
+    await find('.kg-enqueue button').click()
+    await queueAdd
+    await ui.waitForTimeout(200)
+    await queueLabels()
     // A DOM-order check alone misses flex/float reversal. Compare by actual
     // screen coordinates, then exercise all three links on disposable saves.
     await tab('Shift+KeyI','Time')
@@ -364,7 +387,7 @@ async function compareFixture(stage, check) {
     await freezeGame(web)
     await web.setViewportSize(desktop)
     await web.evaluate(`(${stage})(game,com)`)
-    await ui.addInitScript(() => localStorage.setItem('dsh-kittens-game.theme',JSON.stringify('classic')))
+    await ui.addInitScript(() => localStorage.setItem('dsh-kittens-game.hostTheme',JSON.stringify(false)))
     // Use the real engine and cursor protocol with deterministic synthetic events.
     // No debug injection API is added to the production Worker.
     await ui.route('**/*',r => {
@@ -372,7 +395,6 @@ async function compareFixture(stage, check) {
       if (!request.url().startsWith(host.origin+'/')) return r.abort()
       if (request.method() !== 'POST') return r.continue()
       const { payload } = request.postDataJSON()
-      testSession.renewCensus(payload)
       return r.fulfill({json:{result:{ok:true,value:frames.request(payload)}}})
     })
     await ui.goto(host.origin)
@@ -485,8 +507,8 @@ async function compareLogHistory(web,ui,testSession,frames) {
     return [n.textContent,stamp,n.dataset.bullet === 'true',st.color,+st.opacity]
   }))
   assert.equal(ww.length,40)
-  assert.equal(uu.filter(r => !r[1]).length,38,'keep engine history independent of decorative date bars')
-  assert.deepEqual(uu.slice(0,40),ww)
+  assert.equal(uu.length,40,'date headers count toward the visible history limit')
+  assert.deepEqual(uu,ww)
   assert.equal(uu[24][4],1)
   assert.equal(uu[25][4],.9375)
   assert.equal(uu[39][4],.0625)
@@ -567,6 +589,31 @@ async function compareLogHistory(web,ui,testSession,frames) {
   await rows.first().waitFor({state:'detached'})
   assert.equal(testSession.runtime.g.console.messages.length,0)
   console.log('Log · original four tones, date breaks, bullets, 15 fade steps, independent scroll and working filters/clear')
+
+  const {g} = testSession.runtime
+  g.resPool.get('catnip').value=420
+  g.ironWill=true
+  g.calendar.observeRemainingTime=30
+  testSession.availableUpdate={version:'1.6.1.13',revision:1}
+  frames.advance()
+  const special=ui.locator('[data-resource=catnip] [data-special=blaze]')
+  await special.waitFor()
+  assert.notEqual(await special.evaluate(el=>getComputedStyle(el).animationName),'none')
+  await ui.emulateMedia({reducedMotion:'reduce'})
+  assert.equal(await special.evaluate(el=>getComputedStyle(el).animationName),'none')
+  await ui.emulateMedia({reducedMotion:'no-preference'})
+  await ui.locator('[data-event-alert]').waitFor()
+  const observe=ui.locator('.kg-observe button[data-iron-will=true]')
+  await observe.click()
+  await ui.locator('[data-event-alert]').waitFor({state:'detached'})
+  const update=ui.locator('.kg-update')
+  await update.waitFor()
+  assert.match(await update.innerText(),/1\.6\.1\.13/)
+  await verifyFit()
+  testSession.availableUpdate=null
+  frames.advance()
+  await update.waitFor({state:'detached'})
+  console.log('Visual notices · special stock animation, reduced motion, Iron Will event and verified-version reminder')
 }
 
 try {

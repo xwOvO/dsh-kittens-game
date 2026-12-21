@@ -6,14 +6,16 @@ import { resourceDetail, craftDetail, calendarDetail, pollutionNotice, toolbarDe
 const labels = [
   'menu.save','menu.reset','menu.wipe','menu.getTheApp','menu.options','ui.save.tooltip','ui.autosave.tooltip',
   'ui.log.link','ui.queue.link','ui.clear.log','ui.log.filters.block','ui.pause','ui.unpause','ui.undo',
-  'ui.close','ui.option.language','ui.option.notation','ui.option.scheme','ui.option.export.button',
+  'ui.close','ui.option.language','ui.option.language.apply','ui.option.notation','ui.option.scheme','ui.option.export.button',
   'ui.option.import.button','ui.option.import.warning','left.resources','left.resources.tip','left.craft',
   'left.font.inc','left.font.dec','res.show.hidden','resources.craftTable.all','queue.alphabeticalToggle',
   'queue.add','console.intro','navbar.observe','general.food.advisor.text','ui.option.export.text',
   'common.expand.all','common.collapse.all','mid.buildings.tip','village.btn.previous','village.btn.next',
-  'resources.sorrow.full','village.census.btn.favorite','village.census.lbl.leader'
+  'resources.sorrow.full','village.census.btn.favorite','village.census.lbl.leader',
+  'left.trade','calendar.msg.event','ui.option.scheme.tip','ui.option.scheme.relock','ui.option.more',
+  'ui.option.batch.size','ui.option.export.simple.file','ui.option.export.full.file'
 ]
-const settingExcluded = new Set(['useWorkers', 'hideBGImage', 'disableTelemetry', 'hodl', 'ksEnabled', 'useSwipeNavigation'])
+const settingExcluded = new Set(['useWorkers', 'disableTelemetry', 'hodl', 'ksEnabled', 'useSwipeNavigation'])
 
 export function settings(runtime) {
   const { g } = runtime
@@ -77,6 +79,11 @@ export function inventory(g) {
   return main.concat(crafts)
 }
 
+const specialStock = {
+  42:'cosmic', 69:'nice', 404:'notfound', 420:'blaze', 666:'hail',
+  777:'pray', 7777:'pray', 888:'lucky', 8888:'lucky', 1337:'leet'
+}
+
 function resources(runtime, actions, focus) {
   const { g, t } = runtime
   const main = [], crafts = [], pins = []
@@ -93,6 +100,7 @@ function resources(runtime, actions, focus) {
       ...(leaderBonus && Object.hasOwn(leaderBonus, r.name) && { leaderBonus: true }),
       display: g.getDisplayValueExt(r.value), cap: r.maxValue ? g.getDisplayValueExt(r.maxValue) : '',
       rarity: r.type, color: r.color, hidden: !!r.isHidden, invisible: !r.visible,
+      ...(specialStock[r.value] && {special: specialStock[r.value]}),
       ...rate(g, t, r, modifiers)
     }
     if (focus === 'resource:' + r.name) detail = resourceDetail(runtime,r,row)
@@ -123,7 +131,7 @@ function resources(runtime, actions, focus) {
         shortcuts.push({ id, label: t('resources.craftTable.all'), title: output(max) })
         actions.set(id, () => g.craftAll(r.name))
       }
-      crafts.push({ ...row, hidden, shortcuts })
+      crafts.push({ ...row, hidden, shortcuts, engineered: g.workshop.getEffectEngineer(r.name) !== 0 })
       actions.set('hideCraft:' + r.name, () => {
         if (r.name === 'wood') r.isHiddenFromCrafting = !r.isHiddenFromCrafting
         else g.resPool.setResourceIsHidden(r.name, !r.isHidden)
@@ -139,21 +147,24 @@ function resources(runtime, actions, focus) {
   if (hunts && (g.resPool.get('paragon').value > 0 || g.science.get('archery').researched) && !g.challenges.isActive('pacifism')) {
     pin('hunt', t('left.hunt') + times(hunts), () => g.village.huntAll())
   }
+  const map = g.village.map
+  if (map.lastBiome && !map.currentBiome && map.squad.hp >= map.getMaxHP()) {
+    const biome = g.village.getBiome(map.lastBiome)
+    if (biome) pin('explore:last', t('left.explore', [biome.title]), () => { map.currentBiome = map.lastBiome })
+  }
   const sacrifices = g.religion.getAvailableUnicornSacrifices()
   if (sacrifices && g.religion.getHasUnlockedUnicornSacrifice()) {
     pin('sacrifice', t('left.sacrifice') + times(sacrifices), () => g.religion.sacrificeAllUnicorns())
   }
-  if (g.religion.faith > 0 && !g.challenges.isActive('atheism')) pin('praise', t('left.praise'), () => g.religion.praise())
-  for (const race of g.diplomacy.races.filter(r => r.unlocked && r.pinned)) {
+  if (g.religion.faith > 0) pin('praise', t('left.praise'), () => g.religion.praise())
+  for (const race of g.diplomacy.races.filter(r => r.pinned)) {
     const trade = [race.buys[0], race.sells[0]].filter(Boolean).map(({name}) =>
       ({ id:name, label:plain(g.resPool.get(name).title) }))
     pin('pinned:' + race.name, t('left.trade') + ' ' + race.title, () => g.diplomacy.tradeAll(race), {trade})
   }
-  if (g.prestige.getPerk('engeneering').researched) {
-    for (const l of g.village.loadoutController.loadouts) {
-      if (l.pinned) pin('pinned:' + identity(l,'loadout'), t('left.loadout.do', [l.title]),
-        () => l.setLoadout(true), {selected:!!l.lastSelected})
-    }
+  for (const l of g.village.loadoutController.loadouts) {
+    if (l.pinned) pin('pinned:' + identity(l,'loadout'), t('left.loadout.do', [l.title]),
+      () => l.setLoadout(true), {selected:!!l.lastSelected})
   }
   const calendar = g.calendar
   const winter = calendar.daysPerSeason - (calendar.getCurSeason().name === 'winter' ? calendar.day : 0)
@@ -170,17 +181,23 @@ function queueState(runtime, view) {
   const q = g.time.queue
   const sources = q.queueSourcesArr.filter(s => q.queueSources[s.name]).map(s => ({ id: s.name, label: plain(s.label) }))
   const source = sources.find(s => s.id === view.queueType)?.id ?? sources[0]?.id
-  const options = source ? q.getQueueOptions(source).map(o => ({ id: o.name, label: plain(o.label) })) : []
-  const [days,known] = q.queueItems.length ? q.getFirstItemEtaDay() : [0,false]
+  let entries = source ? q.getQueueOptions(source) : []
+  if (source && q.alphabeticalSort && typeof view.locale === 'string' && view.locale.length <= 64) {
+    // The original selector sorts using the browser's locale.
+    let collator
+    try { collator = new Intl.Collator(view.locale) } catch { /* Use the engine locale. */ }
+    if (collator) entries = q.getQueueOptionsUnsorted(source).sort((a,b) => collator.compare(a.label,b.label))
+  }
+  const options = entries.map(o => ({ id: o.name, label: plain(o.label) }))
   let tip
   const items = q.queueItems.map((entry, index) => {
+    if (!entry) return { invalid:true, label:'???', focus:'queue:' + index + ':invalid' }
     const item = { id: entry.name, type: entry.type, count: entry.value, label: plain(entry.label),
       focus: 'queue:' + index + ':' + entry.type + ':' + entry.name }
     tip = describeQueue(runtime, entry, item, view) || tip
     return item
   })
   return {
-    eta: known && days > 0 ? plain(g.toDisplayDays(days)) : '',
     sources, source, options, sorted: !!q.alphabeticalSort, length: q.queueLength(), cap: q.cap,
     title: t('queue.length.indicator', [q.queueLength(), q.cap]),
     items, tip
@@ -213,13 +230,17 @@ export function snapshot(runtime, view = {}) {
   const pollution = notice && (g.bld.cathPollution > 100000 || g.science.get('ecology').researched)
   const sorrow = g.resPool.get('sorrow')
   const cycle = g.science.get('astronomy').researched && cal.cycles[cal.cycle]
+  const today = new Date()
+  const aprilFools = today.getMonth() === 3 && today.getDate() === 1
   const state = {
     version: source.version.version, fingerprint: source.digest.slice(0, 12), language,
+    scheme: g.colorScheme, hideBackground: !!g.opts.hideBGImage,
+    ...(aprilFools && { aprilFools: plain(t('console.intro.zebra')) }),
     paused: g.isPaused, undo: !!g.undoChange,
     undoDescription: g.undoChange ? plain(g.undoChange.getEventDescription(g.undoChange.events[0])) : '',
     prompt: prompt && { id: prompt.id, title: plain(prompt.title), text: plain(prompt.text), input: !!prompt.input },
     labels: runtime.labels ??= Object.fromEntries(labels.map(key => [key, plain(runtime.messages[key] || key)])),
-    calendar: { date: plain(date), observe,
+    calendar: { date: plain(date), observe, ironWillEvent: observe && g.ironWill,
       fullYear: plain(fullYear),
       glyph: cycle ? plain(cycle.glyph) : '', cycle: cycle ? plain(cycle.title) + ' (' + t('calendar.year') + ' ' + cal.cycleYear + ')' : '',
       cycleColor: cycle ? cal.cycleYearColor() : '' },
@@ -251,7 +272,15 @@ export function snapshot(runtime, view = {}) {
   if (view.options) state.options = {
     flags: settings(runtime), batchSize: g.opts.batchSize, notation: g.opts.notation,
     notations: runtime.adapter.notations,
-    notationNames: Object.fromEntries(runtime.adapter.notations.map(n => [n, plain(t('opts.notation.' + n))]))
+    notationNames: Object.fromEntries(runtime.adapter.notations.map(n => [n, plain(t('opts.notation.' + n))])),
+    languages: runtime.ctx.i18nLang.getAvailableLocales().map(id => ({
+      id, label: runtime.ctx.i18nLang.getAvailableLocaleLabels()[id]
+    })),
+    schemes: g.ui.allSchemes.map(id => ({
+      id, label:plain(t('opts.theme.' + id)), unlocked:g.unlockedSchemes.includes(id)
+    })),
+    exportName: 'Kittens Game - Run ' + (g.stats.getStat('totalResets').val + 1) + ' - ' +
+      plain(t('calendar.year.full', [cal.year, season, Math.floor(cal.day)]))
   }
   return { state, actions }
 }

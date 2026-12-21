@@ -1,7 +1,6 @@
 // Stable identities survive sorting, filtering and new arrivals. Never send an
 // engine object, function, or user-supplied kitten name as an action identifier.
 const identities = new WeakMap()
-const reserveRanks = new WeakMap()
 let sequence = 0
 export function identity(entity, type = 'kitten') {
   if (!identities.has(entity)) identities.set(entity, ++sequence)
@@ -17,7 +16,14 @@ export function sortCensus(sim, sort) {
   }
 }
 
-export function censusModel({g,t,adapter}, view, register) {
+export function censusPage(kittens, census, selected, requested) {
+  const filtered = kittens.filter(k => census.matches(k, selected)).reverse()
+  const page = Math.max(0, Math.min(Number.isSafeInteger(requested) ? requested : 0, Math.ceil(filtered.length / 10) - 1))
+  return { page, total:filtered.length, kittens:filtered.slice(page * 10, page * 10 + 10) }
+}
+
+export function censusModel(runtime, view, register) {
+  const {g,t,adapter,activeView} = runtime
   const village = g.village
   const sim = village.sim
   const census = adapter.census
@@ -33,14 +39,16 @@ export function censusModel({g,t,adapter}, view, register) {
   }
   const selected = Object.fromEntries(Object.entries(filters).map(([key,list]) =>
     [key, list.find(item => item.id === view[key])?.id ?? list[0].id]))
-  const sort = () => sortCensus(sim, selected.sort)
-  register('census:sort', '', sort)
-  // Display sorting stays read-only. The session handles actual census renders
-  // and the actions below reproduce the corresponding upstream row refreshes.
-  const display = Object.assign(Object.create(sim), { kittens: sim.kittens.slice() })
-  sortCensus(display, selected.sort)
-  const kittens = display.kittens.filter(k => census.matches(k, selected)).reverse()
-  const page = Math.max(0, Math.min(Number.isSafeInteger(view.census) ? view.census : 0, Math.ceil(kittens.length / 10) - 1))
+  // The active Village preserves the order of its last upstream census
+  // rebuild. Other views can preview a different sort without changing it.
+  let shown = census.renderedPage(selected,view.census)
+  if (!shown) {
+    const display = Object.assign(Object.create(sim), { kittens: sim.kittens.slice() })
+    if (activeView?.tab !== 'Village' || activeView.sort !== selected.sort) sortCensus(display, selected.sort)
+    shown = censusPage(display.kittens, census, selected, view.census)
+  }
+  const {page,total,kittens} = shown
+  const refresh = () => g.villageTab.requestCensusRefresh()
   function management(k, government = false) {
     const controls = []
     if (sim.canPromote(k)) {
@@ -50,27 +58,29 @@ export function censusModel({g,t,adapter}, view, register) {
       // triggers an upstream census re-render and sorts the simulation.
       controls.push(register(identity(k) + (government ? '/promoteLeader' : '/promote'), label, () => {
         sim.promote(k)
-        if (!government) sort()
+        if (government) adapter.updateView(runtime.activeView,false,false)
+        else refresh()
       }))
     }
     if (k.job) controls.push(register(identity(k) + '/unassign', t(government ? 'village.btn.unassign' : 'village.btn.unassign.job'), () => {
       village.unassignJob(k)
       village.updateResourceProduction()
-      sort()
+      if (government) g.render()
+      else refresh()
     }))
     return controls
   }
   const hidden = adapter.fractured()
-  const rows = kittens.slice(page * 10, page * 10 + 10).map(k => {
+  const rows = kittens.filter(k => sim.kittens.includes(k)).map(k => {
     const id = identity(k)
     const controls = management(k)
-    if (!k.isLeader && !g.challenges.isActive('anarchy')) {
+    if (!g.challenges.isActive('anarchy')) {
       controls.push(register(id + '/leader', t('village.census.btn.leader'), () => {
         village.makeLeader(k)
-        sort()
+        g.render()
       }))
     }
-    controls.push(register(id + '/favorite', k.favorite ? '★' : '☆', () => { k.favorite = !k.favorite; sort() }))
+    controls.push(register(id + '/favorite', k.favorite ? '★' : '☆', () => { k.favorite = !k.favorite; refresh() }))
     const age = (hidden ? '???' : k.age) + ' ' + t('village.census.age')
     const trait = hidden ? '???' : k.trait?.title
     const rank = k.rank ? t('village.census.rank') + ' ' + k.rank : ''
@@ -80,13 +90,14 @@ export function censusModel({g,t,adapter}, view, register) {
       g.getDisplayValueExt(k.exp) + ' XP'
     ].filter(Boolean).join(' · '), controls }
   })
-  const leader = village.leader
-  const lines = census.government()
+  const government = !g.challenges.isActive('anarchy')
+  const leader = government && village.leader
+  const lines = government ? census.government() : []
   const head = leader ? { name: adapter.kittenName(leader), ...census.appearance(leader),
     experience: t('village.census.exp.desc') + '\n' + t(Math.floor(village.getRankExp(leader.rank)) > leader.exp
       ? 'village.census.exp.notready' : 'village.census.exp.ready') } : null
-  return { note: lines.join('\n'), rows, census: { page, total: kittens.length, filters, selected,
-    head, leader:leader ? management(leader, true) : [] } }
+  return { note: lines.join('\n'), rows, census: { page, total, filters, selected,
+    head, government, leader:leader ? management(leader, true) : [] } }
 }
 
 // A reserve is not an inventory until the corresponding perk is unlocked.
@@ -121,10 +132,7 @@ export function reserveModel({ g, t, adapter }, plain) {
   if (detailed && reserveKittens.length) {
     const hidden = adapter.fractured()
     for (const k of reserveKittens.slice(0, adapter.maxReserved)) {
-      // Cosmetic decoy ranks belong to the view. Never change a kitten's
-      // actual rank or consume gameplay randomness on each refresh.
-      if (hidden && !reserveRanks.has(k)) reserveRanks.set(k, 2 * Math.floor(Math.random() * 4) + Number(Math.random() < .25))
-      const rank = hidden ? reserveRanks.get(k) : k.rank
+      const rank = hidden ? adapter.reserveRank(k) : k.rank
       rows.push({ label: adapter.kittenName(k), value: (hidden ? '???' : k.trait.title) +
         (rank ? ' (' + t('village.census.rank') + ' ' + rank + ')' : '') })
     }

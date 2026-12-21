@@ -384,6 +384,8 @@ export async function smoke(dsh,env) {
       await apply.click()
       await find('.kg-modal .kg-standard').last().click()
       await apply.waitFor({state:'detached'})
+      await find('[data-tab=Bonfire][aria-pressed=true]').waitFor()
+      await find('[data-tab=Challenges]').click()
       await find('[data-section=reserves] .kg-data').first().waitFor()
       assert.equal(await find('[data-action="reserve:claim"]').count(), 0)
       assert.equal(await find('.kg-error').count(), 0)

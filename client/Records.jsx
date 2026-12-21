@@ -30,7 +30,7 @@ function Kitten({ row, act, labels }) {
     <div className="kg-kitten-actions">
       {icon(control('promote'), '^')}
       {icon(favorite, favorite?.label, labels['village.census.btn.favorite'])}
-      {row.leader ? <span aria-label={labels['village.census.lbl.leader']}>⚑</span> : icon(control('leader'), '⚐')}
+      {icon(control('leader'), row.leader ? '⚑' : '⚐')}
       {unassign && <button data-control={unassign.id} onClick={() => act(unassign.id)}>{unassign.label}</button>}
     </div>
     <div title={row.value}><Name kitten={row}>{row.label}</Name>, {row.info}</div>
@@ -39,14 +39,14 @@ function Kitten({ row, act, labels }) {
   </div>
 }
 
-export function Census({ section, act, labels, changeView, bindCensus }) {
+export function Census({ section, act, labels, changeView }) {
   const { census, rows, note } = section
   const pages = Math.max(1, Math.ceil(census.total / 10))
   const navigate = (page, label) => <button disabled={page < 0 || page >= pages || page === census.page}
     onClick={() => changeView({ census:page })}>{label}</button>
   return <>
-    <Government census={census} note={note} act={act}/>
-    <div className="kg-census" ref={bindCensus}>
+    {census.government && <Government census={census} note={note} act={act}/>}
+    <div className="kg-census">
       {Object.entries(census.filters).map(([key,choices]) =>
         <select key={key} data-filter={key} aria-label={choices[0].label} value={census.selected[key]}
           onChange={e => changeView({ [key]:e.target.value, census:0 })}>

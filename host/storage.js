@@ -2,6 +2,7 @@ import { closeSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, u
 import { join } from 'node:path'
 import { homedir } from 'node:os'
 import { randomUUID } from 'node:crypto'
+import { isLanguage } from '../engine/source.js'
 
 export function dataDirectory(home = process.env.DSH_HOME || join(homedir(), '.dsh')) {
   return join(home, 'dsh-kittens-game')
@@ -43,7 +44,7 @@ function hasSourceInfo(record) {
 // the enclosed save, including imports from a different game version.
 function validateRecord(record) {
   if (!hasSourceInfo(record) || !Number.isSafeInteger(record.timestamp) || record.timestamp <= 0 ||
-      !['zh','en'].includes(record.language) || typeof record.save !== 'string' || !record.save.length) {
+      !isLanguage(record.language) || typeof record.save !== 'string' || !record.save.length) {
     throw new Error('本地存档记录无效，已停止写入')
   }
   return record

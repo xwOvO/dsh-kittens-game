@@ -4,6 +4,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { createAdapter } from '../engine/adapter.js'
 import { Session } from '../engine/session.js'
+import { modifiers } from '../client/useSession.js'
 import { source, advancedSave, integration } from './source.mjs'
 
 function fixture(t, record = { save: advancedSave() }) {
@@ -62,6 +63,36 @@ test('masked census and reserves share stable aliases and do not write to the si
   assert.ok(sourceKittens.every((kitten, i) => g.village.sim.kittens[i] === kitten))
   g.religion.getPact('fractured').val = 0
   assert.equal(census().rows[0].label, first.label)
+})
+
+test('fractured names advance on paused Village updates and reserve ranks reroll on tab renders', integration, t => {
+  const {s,g,send,adapter} = fixture(t)
+  g.religion.getPact('fractured').val = 1
+  g.isPaused = true
+  send('view',{view:{tab:'Village'}})
+  const kitten = g.village.sim.kittens.slice(-10).find(k => !k.isLeader)
+  kitten.randTimer = 1
+  const before = g.ticks
+  s.tick()
+  assert.equal(kitten.randTimer,0)
+  s.tick()
+  assert.ok(kitten.randTimer >= 10)
+  assert.equal(g.ticks,before)
+  const timer = kitten.randTimer
+  s.state({tab:'Village'})
+  s.state({tab:'Village',sort:'color'})
+  assert.equal(kitten.randTimer,timer)
+
+  g.prestige.getPerk('ascoh').researched = true
+  g.challenges.reserves.reserveKittens = [kitten]
+  g.rand = () => 0
+  send('view',{view:{tab:'Challenges'}})
+  assert.equal(adapter.reserveRank(kitten),1)
+  g.rand = n => n-1
+  assert.equal(adapter.reserveRank(kitten),1)
+  send('view',{view:{tab:'Bonfire'}})
+  send('view',{view:{tab:'Challenges'}})
+  assert.equal(adapter.reserveRank(kitten),6)
 })
 
 test('paradox masks tick/day/year rates, regular display follows weather and both cap thresholds', integration, t => {
@@ -133,7 +164,8 @@ test('ethical totals, star hints and hidden badges follow the upstream visibilit
   normal.starUnlocked = true
   assert.equal(achievements().stars, old.stars.replace('☆','★'))
   g.achievements.badgesUnlocked = false
-  assert.equal(badges(), undefined)
+  assert.match(badges().note, /\d+ \/ 20/)
+  assert.equal(badges().rows.length, 20)
 })
 
 test('challenge reset preserves the old save, keeps reserves locked and reclaims them exactly once', integration, t => {
@@ -310,7 +342,7 @@ test('sell refunds, embassy chances and leader details remain read-only even on 
   ctx.ButtonModernHelper.getSellTooltip = old
 })
 
-test('pending confirmations freeze ticks, production and undo TTL until answered', integration, t => {
+test('pending confirmations freeze ticks until answered, then catch up the missed ticks', integration, t => {
   const { s, g, send, panel } = fixture(t)
   const field = g.bld.get('field')
   const undo = g.registerUndoChange()
@@ -325,9 +357,129 @@ test('pending confirmations freeze ticks, production and undo TTL until answered
   assert.equal(after.prompt, null)
   assert.equal(g.undoChange, undo)
   assert.equal(field.val, frozen.val)
+  assert.equal(g.ticks, frozen.ticks + 20)
+  assert.equal(undo.ttl, frozen.ttl - 20)
   s.tick()
-  assert.equal(g.ticks, frozen.ticks + 1)
-  assert.equal(undo.ttl, frozen.ttl - 1)
+  assert.equal(g.ticks, frozen.ticks + 21)
+  assert.equal(undo.ttl, frozen.ttl - 21)
+})
+
+test('transcendence checks tier-gated unlocks after the confirmation completes', integration, t => {
+  for (const [from, name] of [[0,'blackObelisk'], [2,'blackNexus'], [4,'blackCore']]) {
+    const { s, g, send } = fixture(t)
+    const r = g.religion
+    g.science.get('cryptotheology').researched = true
+    r.transcendenceTier = from
+    r.tcratio = r._getTranscendTotalPrice(from)
+    r.faithRatio = r._getTranscendNextPrice() + 10
+    Object.assign(r.getRU('transcendence'), { on:1, val:1 })
+    for (const upgrade of r.transcendenceUpgrades) {
+      Object.assign(upgrade, { val:0, on:0, unlocked:upgrade.tier <= from })
+    }
+    const view = { tab:'Religion' }
+    const transcend = () => send('act',{view,id:'religion:transcendBtn'}).prompt
+    const initialFaith = r.faithRatio
+    send('answer',{id:transcend().id,accept:false})
+    assert.equal(r.transcendenceTier,from)
+    assert.equal(r.faithRatio,initialFaith)
+    assert.equal(r.getTU(name).unlocked,false)
+    const state = send('answer',{id:transcend().id,accept:true,view})
+    assert.equal(r.transcendenceTier,from+1)
+    assert.equal(r.getTU(name).unlocked,true)
+    assert.ok(state.sections.flatMap(section => section.items).some(item => item.id === 'transcendenceUpgrades:'+name))
+    const order = s.state(view).sections.find(section => section.id === 'faith').items.map(item => item.id)
+    assert.equal(order.indexOf('religion:transcendBtn'),order.indexOf('religion:transcendence')+1)
+  }
+})
+
+test('confirmed purchases and sales do not save their previous state or postpone autosave', integration, t => {
+  const { s, g, send, writes } = fixture(t)
+  const view = { tab:'Bonfire' }
+  const sell = () => send('act',{id:'buildings:mine/sell',view,shift:true}).prompt
+  const initial = g.bld.get('mine').val
+  assert.ok(initial > 0)
+  g.ticksBeforeSave = 7
+  const saved = s.state().lastSaved
+  const count = writes.length
+  send('answer',{id:sell().id,accept:false})
+  assert.equal(g.ticksBeforeSave,7)
+  send('answer',{id:sell().id,accept:true})
+  assert.equal(g.bld.get('mine').val,0)
+  assert.equal(g.ticksBeforeSave,7)
+  assert.equal(s.state().lastSaved,saved)
+  assert.equal(writes.length,count)
+  for (let i=0;i<7;i++) s.tick()
+  assert.equal(writes.length,count+1)
+  const data = g._parseLSSaveData(writes.at(-1).current.save)
+  assert.equal(data.buildings.find(b => b.name === 'mine')?.val ?? 0,0)
+  assert.equal(s.state().saveKind,'auto')
+  send('save')
+  assert.equal(s.state().saveKind,'manual')
+})
+
+test('Mac Command and Ctrl are forwarded separately to the real controllers', integration, t => {
+  const { g, send } = fixture(t)
+  g.opts.batchSize = 10
+  g.religion.getZU('blackPyramid').unlocked = true
+  for (const [keys,count] of [[{metaKey:true},1],[{ctrlKey:true},10],[{},1]]) {
+    const tears = g.resPool.get('tears')
+    const sorrow = g.resPool.get('sorrow')
+    tears.value = 1e6
+    sorrow.value = 0
+    send('act',{id:'religion:refineBtn',view:{tab:'Religion'},...modifiers(keys)})
+    assert.equal(tears.value,1e6-count*10000)
+    assert.equal(sorrow.value,count)
+  }
+})
+
+test('ambassador status, government visibility and engineer hint follow the game state', integration, t => {
+  const { s, g, panel, t:msg } = fixture(t)
+  const job = g.village.getJob('ambassador')
+  job.unlocked = true
+  job.value = 1
+  for (const [lack, status] of [[false,'active'],[true,'blocked']]) {
+    job.lackResConvert = lack
+    assert.equal(panel('Village','jobs').items.find(i=>i.id==='job:ambassador').activity,status)
+  }
+  g.challenges.getChallenge('anarchy').active = true
+  g.village.removeLeader()
+  const census = panel('Village','census')
+  assert.equal(census.census.government,false)
+  assert.equal(census.note,'')
+  assert.equal(census.census.leader.length,0)
+  const craft = panel('Workshop','craft')
+  assert.ok(craft.noteTip.includes(msg('workshop.craftPanel.header.tooltip').split('<br>')[0]))
+  assert.ok(s.state({tab:'Village'}).sections.some(section=>section.census))
+})
+
+test('special quantities, Iron Will observation and April 1 are exposed only when applicable', integration, t => {
+  const { s, g, send, t:msg } = fixture(t, {})
+  const res = g.resPool.get('catnip')
+  res.unlocked = true
+  res.visible = true
+  const row = () => s.state().main.find(r => r.id === 'catnip')
+  for (const [value, style] of [[42,'cosmic'],[69,'nice'],[404,'notfound'],[420,'blaze'],[666,'hail'],
+    [777,'pray'],[7777,'pray'],[888,'lucky'],[8888,'lucky'],[1337,'leet'],[41,undefined]]) {
+    res.value = value
+    assert.equal(row().special,style)
+  }
+  g.ironWill = true
+  g.calendar.observeRemainingTime = 15
+  assert.equal(s.state().calendar.ironWillEvent,true)
+  g.ironWill = false
+  assert.equal(s.state().calendar.ironWillEvent,false)
+  g.ironWill = true
+  send('act',{id:'observe'})
+  assert.equal(s.state().calendar.ironWillEvent,false)
+  const gold = g.resPool.get('gold')
+  gold.unlocked = true
+  assert.equal(s.state({focus:'resource:gold'}).detail,undefined)
+  t.mock.timers.enable({apis:['Date'],now:new Date(2026,3,1,12)})
+  try {
+    assert.equal(s.state().aprilFools,msg('console.intro.zebra'))
+    t.mock.timers.setTime(new Date(2026,3,2,12).getTime())
+    assert.equal(s.state().aprilFools,undefined)
+  } finally { t.mock.timers.reset() }
 })
 
 test('shift sell confirmations create the original restorable undo for every sell controller', integration, t => {
@@ -418,10 +570,56 @@ test('pinned trade resources and loadout selection survive a save and a language
   assert.deepEqual(Array.from(loadouts(),i => i.label),['> Team A <','Team B'])
   assert.deepEqual(pinned().map(p => p.selected),[true,false])
   send('act',{id:pinned()[1].id})
+  send('save')
   send('language',{language:'en'})
   assert.deepEqual(Array.from(loadouts(),i => i.label),['Team A','> Team B <'])
   assert.deepEqual(pinned().map(p => [p.label,p.selected]),[['Set loadout Team A',false],['Set loadout Team B',true]])
   assert.deepEqual(trade(s.state()).trade.map(r => r.id),['slab','iron'])
+})
+
+test('quick actions remain available with carried-over exploration, worship and pinned entries', integration, t => {
+  const {s,g,ctx,send} = fixture(t)
+  g.challenges.getChallenge('atheism').active = true
+  g.religion.faith = 100
+  g.resPool.get('faith').value = 10
+  const map = g.village.map
+  map.lastBiome = map.biomes[0].name
+  map.currentBiome = null
+  map.squad.hp = map.getMaxHP()
+  const race = g.diplomacy.get('zebras')
+  Object.assign(race,{unlocked:false,pinned:true})
+  g.prestige.getPerk('engeneering').researched = false
+  const loadout = new ctx.com.nuclearunicorn.game.village.Loadout(g)
+  Object.assign(loadout,{title:'Saved loadout',pinned:true})
+  g.village.loadoutController.loadouts.push(loadout)
+  const pins = s.state().pins
+  assert.ok(pins.some(p=>p.id === 'pinned:zebras'))
+  assert.ok(pins.some(p=>p.id.startsWith('pinned:loadout:')))
+  send('act',{id:'praise'})
+  assert.ok(g.religion.faith > 100)
+  send('act',{id:'explore:last'})
+  assert.equal(map.currentBiome,map.lastBiome)
+  assert.ok(!s.state().pins.some(p=>p.id === 'explore:last'))
+})
+
+test('solar revolution tooltip uses current worship even before the next UI update', integration, t => {
+  const {s,g,send} = fixture(t)
+  const sr = g.religion.getRU('solarRevolution')
+  Object.assign(sr,{val:1,on:1,unlocked:true})
+  g.religion.faith = 11
+  g.religion.faithRatio = 0
+  g.resPool.get('faith').value = 100
+  sr.calculateEffects(sr,g)
+  const view = {tab:'Religion',focus:'religion:solarRevolution'}
+  const effects = () => s.state(view).sections.flatMap(p=>p.items).find(i=>i.id===view.focus).effects
+  const before = effects()
+  send('act',{view,id:'religion:praiseBtn'})
+  const rate = g.religion.getSolarRevolutionRatio()
+  const actual = g.getEffectDisplayParams('solarRevolutionRatio',rate,false)
+  assert.notDeepEqual(effects(),before)
+  assert.ok(effects().some(([label,value])=> label === actual.displayEffectName && Number.parseFloat(value) === Number.parseFloat(actual.displayEffectValue)))
+  g.ui.update()
+  assert.equal(sr.effects.solarRevolutionRatio,rate)
 })
 
 test('building automation links work before the first copy is built', integration, t => {
@@ -456,7 +654,7 @@ test('census sorting changes the live kitten order used by later actions', integ
   const before = sim.kittens.slice()
   assert.equal(before.filter(k => k.favorite).length, 0)
   sim.kittens[5].favorite = true
-  const sort = key => s.execute({op:'census', generation:s.generation, censusPanel:'test', open:true, view:{tab:'Village',sort:key}})
+  const sort = key => s.execute({op:'view', generation:s.generation, view:{tab:'Village',sort:key}})
   const expected = sim.kittens.slice().sort((a,b) => a.rank - b.rank || a.exp - b.exp)
   expected.sort((a,b) => a.favorite === b.favorite ? 0 : a.favorite ? 1 : -1)
   const page = s.state({ tab:'Village', sort:'favorite' }).sections.find(section => section.census)
@@ -476,7 +674,7 @@ test('census sorting changes the live kitten order used by later actions', integ
   assert.ok(sim.kittens.every((k, i) => k === byExp[i]))
 })
 
-test('census refresh follows real population events only while a census is open', integration, t => {
+test('census refresh follows the last selected game tab even when its client stops polling', integration, t => {
   const { s, g, send } = fixture(t)
   let now = Date.now()
   t.mock.method(Date, 'now', () => now)
@@ -484,11 +682,10 @@ test('census refresh follows real population events only while a census is open'
   const sim = g.village.sim
   const favorite = sim.kittens[5]
   favorite.favorite = true
-  const command = (censusPanel, sort, open = true) => ({ censusPanel, open, view:{tab:'Village', sort} })
-  const visit = (...args) => send('census', command(...args))
+  const visit = (sort, tab = 'Village') => send('view', {view:{tab,sort}})
   const add = () => { sim.addKitten(); return sim.kittens.at(-1) }
 
-  visit('main','favorite')
+  visit('favorite')
   assert.equal(sim.kittens.at(-1), favorite)
   const born = add()
   g.villageTab.requestCensusRefresh()
@@ -507,32 +704,27 @@ test('census refresh follows real population events only while a census is open'
   s.tick()
   assert.ok(original.every((k,i) => k === sim.kittens[i]), 'unrelated reads and ticks do not re-sort')
 
-  visit('another','exp')
+  visit('exp')
   assert.notEqual(sim.kittens.at(-1), favorite)
-  visit('another','exp',false)
-  now += 2000
-  s.renewCensus({...command('main','favorite'),generation:s.generation})
-  now += 2000
+  visit('favorite')
+  now += 60_000
   add()
   s.tick()
-  assert.ok(sim.kittens.at(-1).favorite, 'closing another pane preserves the live favorite sort')
-
-  now += 4000
-  const afterDisconnect = add()
+  assert.ok(sim.kittens.at(-1).favorite, 'a background Village still processes population refreshes')
+  s.state({ tab:'Bonfire' })
+  add()
   s.tick()
-  assert.equal(sim.kittens.at(-1), afterDisconnect, 'stale panes cannot keep sorting after disconnect')
-  visit('main','favorite')
-  assert.ok(sim.kittens.at(-1).favorite, 'reopening applies the visible sort')
-  visit('main','favorite',false)
+  assert.ok(sim.kittens.at(-1).favorite, 'a passive view in another window does not select a tab')
+  visit('favorite','Bonfire')
   const afterClose = add()
   s.tick()
-  assert.equal(sim.kittens.at(-1), afterClose, 'closing the final census restores background behavior')
+  assert.equal(sim.kittens.at(-1), afterClose, 'switching to Bonfire stops Village rebuilds')
 })
 
 test('census row promotion reorders real cats but the government shortcut only updates its display', integration, t => {
   const { s, g, send, panel } = fixture(t)
   const view = {tab:'Village',sort:'exp'}
-  send('census',{censusPanel:'main',open:true,view})
+  send('view',{view})
   const sim = g.village.sim
   const census = () => panel('Village','census',view)
   const index = census().rows.findIndex((row,i) => i > 0 && row.controls.some(c => c.id.endsWith('/promote')))
@@ -549,8 +741,42 @@ test('census row promotion reorders real cats but the government shortcut only u
   // Give the same leader enough XP to make the row action available again.
   kitten.exp = g.village.getRankExp(kitten.rank) + 100
   send('act',{id:row.id,view})
+  assert.equal(sim.kittens.at(-1-index),kitten, 'a row refresh waits for the UI update')
+  g.ui.update()
   assert.equal(kitten.rank,rank+2)
   assert.equal(sim.kittens.at(-1),kitten, 'row promotion triggers the original census sort')
+})
+
+test('the filtered census keeps its rendered rows until the original refresh event', integration, t => {
+  const {s,g,send} = fixture(t)
+  g.village.clearJobs(true)
+  g.village.updateResourceProduction()
+  g.village.assignJob(g.village.getJob('woodcutter'),1)
+  const view = {tab:'Village',sort:'exp',job:'woodcutter'}
+  const rows = () => s.state(view).sections.find(p=>p.census).rows
+  send('view',{view})
+  assert.equal(rows().length,1)
+  const first = rows()[0].id
+  send('act',{view,id:'job:woodcutter'})
+  g.ui.update()
+  assert.equal(g.village.getWorkerKittens('woodcutter'),2)
+  assert.deepEqual(Array.from(rows(),k=>k.id),[first])
+  g.villageTab.requestCensusRefresh()
+  g.ui.update()
+  assert.equal(rows().length,2)
+})
+
+test('viewing statistics updates the upstream values that will be saved', integration, t => {
+  const {s,g,send} = fixture(t)
+  const stat = g.stats.getStat('transcendenceTier')
+  stat.val = 0
+  s.state({tab:'Stats'})
+  assert.equal(stat.val,0)
+  send('view',{view:{tab:'Stats'}})
+  assert.equal(stat.val,g.religion.transcendenceTier)
+  g.religion.transcendenceTier++
+  g.ui.update()
+  assert.equal(stat.val,g.religion.transcendenceTier)
 })
 
 test('adore confirmation repairs the undo entry with the epiphany gained after the callback', integration, t => {
@@ -786,4 +1012,164 @@ test('toolbar visibility follows the five-kitten boundary and electricity resear
   Object.assign(pool, {energyProd:0,energyCons:0,energyWinterProd:0})
   assert.ok(s.state().toolbar.energy.startsWith('0'))
   assert.equal(s.state({focus:'toolbar:energy'}).detail.lines.length, 2)
+})
+
+test('an Iron Will build confirmation suspends the redshift queue loop until answered', integration, t => {
+  const s = new Session(source)
+  t.after(() => s.runtime.dispose())
+  const g = s.runtime.g
+  g.science.get('archery').researched = true
+  g.ironWill = true
+  g.resPool.get('wood').value = 100
+  g.resPool.get('catnip').value = 100
+  g.time.queue.addToQueue('hut', 'buildings', 'Hut')
+  g.time.queue.addToQueue('field', 'buildings', 'Field')
+  g.isPaused = false
+  g.opts.enableRedshift = true
+  g.time.timestamp -= 1250 * 2000
+  s.tick()
+  assert.ok(s.runtime.signals.prompt)
+  assert.equal(g.bld.get('hut').val, 0)
+  assert.equal(g.time.queue.queueItems.length, 2)
+  s.execute({ op:'answer', generation:s.generation, id:s.runtime.signals.prompt.id, accept:true })
+  assert.equal(g.bld.get('hut').val, 2)
+  assert.equal(g.bld.get('field').val, 1)
+  assert.equal(g.time.queue.queueItems.length, 0)
+  assert.equal(g.resPool.get('catnip').value, 90)
+  assert.equal(g.ironWill, false)
+  for (let i = 0; i < 25; i++) s.tick()
+  assert.equal(g.resPool.get('catnip').value, 94.6875)
+})
+
+test('a government promotion plus a view reopen re-sorts the live census and the leader flag is an action', integration, t => {
+  const { s, g, send, panel } = fixture(t)
+  const view = { tab:'Village', sort:'exp' }
+  send('view', { view })
+  const sim = g.village.sim
+  const census = () => panel('Village', 'census', view)
+  const row = census().rows[1]
+  send('act', { view, id:row.controls.find(control => control.id.endsWith('/leader')).id })
+  const leader = g.village.leader
+  assert.equal(leader, sim.kittens.at(-2))
+  const promoteLeader = census().census.leader.find(control => control.id.endsWith('/promoteLeader'))
+  send('act', { view, id:promoteLeader.id })
+  assert.equal(leader.rank, 16)
+  const before = sim.kittens.slice()
+  send('view', { view, reopen:true })
+  assert.equal(sim.kittens.at(-1), leader)
+  assert.ok(before.some((kitten, i) => kitten !== sim.kittens[i]))
+  sim.kittens.reverse()
+  const flag = census().rows.find(row => row.leader).controls.find(control => control.id.endsWith('/leader'))
+  assert.ok(flag)
+  send('act', { view, id:flag.id })
+  assert.equal(sim.kittens.at(-1), leader)
+})
+
+test('importing a save that hides the Village returns the engine view to Bonfire', integration, t => {
+  const { s, send } = fixture(t)
+  send('view', { view:{ tab:'Village', sort:'favorite' } })
+  assert.equal(s.runtime.activeView.tab, 'Village')
+  const early = new Session(source)
+  t.after(() => early.runtime.dispose())
+  const earlySave = early.execute({ op:'export', generation:early.generation })
+  send('import', { confirmed:true, save:earlySave })
+  assert.equal(s.runtime.activeView.tab, 'Bonfire')
+  assert.equal(s.runtime.g.villageTab.visible, false)
+  const late = new Session(source, { save:advancedSave() })
+  t.after(() => late.runtime.dispose())
+  const lateSave = late.execute({ op:'export', generation:late.generation })
+  send('import', { confirmed:true, save:lateSave })
+  assert.equal(s.runtime.activeView.tab, 'Bonfire')
+  assert.equal(s.runtime.g.village.sim.kittens.at(-1).name, late.runtime.g.village.sim.kittens.at(-1).name)
+  assert.equal(s.runtime.g.village.sim.kittens.at(-1).favorite, false)
+})
+
+test('fractured Village renders advance aliases with the hidden map refresh counts', integration, t => {
+  const { s, g } = fixture(t)
+  g.religion.getPact('fractured').val = 1
+  g.isPaused = true
+  s.execute({ op:'view', generation:s.generation, view:{ tab:'Village' } })
+  const leader = g.village.leader
+  let leaderCalls = 0
+  let kittenCalls = 0
+  const original = g.village.getStyledName
+  g.village.getStyledName = function (kitten, ...args) {
+    if (kitten === leader) leaderCalls++
+    else kittenCalls++
+    return original.call(this, kitten, ...args)
+  }
+  const count = fn => { leaderCalls = 0; kittenCalls = 0; fn(); return [leaderCalls, kittenCalls] }
+  assert.deepEqual(count(() => g.ui.render()), [6, 30])
+  assert.deepEqual(count(() => g.ui.update()), [2, 10])
+  g.villageTab.requestCensusRefresh()
+  assert.deepEqual(count(() => g.ui.update()), [4, 20])
+  assert.deepEqual(count(() => s.execute({ op:'view', generation:s.generation, view:{ tab:'Village', sort:'color' } })), [2, 10])
+  assert.deepEqual(count(() => s.tick()), [2, 10])
+})
+
+test('a village refresh updates squad stats from the last exploration', integration, t => {
+  const { s, g } = fixture(t)
+  g.isPaused = true
+  const map = g.village.map
+  map.squad.atk = 2
+  map.squad.def = 1
+  s.execute({ op:'view', generation:s.generation, view:{ tab:'Village' } })
+  assert.equal(map.squad.atk, 39)
+  assert.equal(map.squad.def, 38)
+  assert.equal(map.squad.atk, map.getLeaderCombatStats(g.village.leader).atk + g.getEffect('explorerAtk'))
+})
+
+test('building filter membership stays frozen until the building tab renders again', integration, t => {
+  const { s, g } = fixture(t)
+  g.opts.highlightUnavailable = true
+  const view = { tab:'Bonfire' }
+  const items = () => s.state(view).sections.find(section => section.id === 'buildings').items
+  const item = items().find(item => item.filters?.allEnabled)
+  assert.ok(item)
+  for (const price of g.bld.getBuildingExt(item.id.slice('buildings:'.length)).meta.prices) {
+    g.resPool.get(price.name).value = 0
+  }
+  const stale = items().find(row => row.id === item.id)
+  assert.equal(stale.enabled, false)
+  assert.equal(stale.filters.allEnabled, true)
+  s.execute({ op:'view', generation:s.generation, view, reopen:true })
+  assert.equal(items().find(row => row.id === item.id).filters.allEnabled, false)
+})
+
+test('challenge actions and tooltips live outside the collapsible challenge list', integration, t => {
+  const { s, g } = fixture(t)
+  g.challenges.challenges.find(challenge => challenge.unlocked).pending = true
+  g.challenges.reserves.reserveResources = { wood:1 }
+  const page = s.state({ tab:'Challenges' })
+  assert.ok(!page.sections.find(section => section.id === 'challenges').items.some(item => item.id === 'challenge:apply'))
+  const apply = page.sections.find(section => section.id === 'challenge-actions').items[0]
+  assert.equal(apply.id, 'challenge:apply')
+  assert.ok(apply.description)
+  const claim = page.sections.flatMap(section => section.items).find(item => item.id === 'reserve:claim')
+  assert.ok(claim.description)
+  const effects = page.sections.find(section => section.id === 'details').items[0]
+  assert.equal(effects.description, s.runtime.t('challendge.effects.toggle.desc'))
+  assert.ok(effects.description.length > 0)
+})
+
+test('a blocked policy click only logs the upstream message', integration, t => {
+  const { s, g } = fixture(t)
+  const policy = g.science.policies.find(policy => policy.requiredLeaderJob)
+  assert.ok(policy)
+  g.village.leader.job = 'engineer'
+  const before = g.console.messages.length
+  s.execute({ op:'act', generation:s.generation, view:{ tab:'Science' }, id:'policies:' + policy.name })
+  assert.equal(g.console.messages.length, before + 1)
+  assert.ok(g.console.messages.at(-1).text.includes(policy.label))
+  assert.equal(policy.researched, false)
+})
+
+test('a manual save stores the click count from before the click then counts the click', integration, t => {
+  const { s, g, writes } = fixture(t)
+  const clicks = g.stats.getStat('totalClicks')
+  clicks.val = 0
+  s.execute({ op:'save', generation:s.generation, clicks:1 })
+  assert.equal(clicks.val, 1)
+  const saved = g._parseLSSaveData(writes.at(-1).current.save)
+  assert.equal(saved.stats.find(stat => stat.name === 'totalClicks').val, 0)
 })

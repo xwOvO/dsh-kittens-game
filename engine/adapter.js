@@ -1,4 +1,5 @@
 import { collectLines, createDeclarations } from './definitions.js'
+import { censusPage } from './census.js'
 
 function required(value, name) {
   if (!value) throw new Error('上游接口不兼容 · ' + name)
@@ -7,7 +8,7 @@ function required(value, name) {
 
 // This is the boundary between version-specific controller/widget layouts and
 // the catalog. None of these references are sent to a client.
-export function createAdapter(ctx, g, config) {
+export function createAdapter(ctx, g, config, viewRandom = fn => fn()) {
   const ui = ctx.com.nuclearunicorn.game.ui
   const types = ctx.classes.ui
   const controllers = {
@@ -78,20 +79,24 @@ export function createAdapter(ctx, g, config) {
     }))
   }
 
-  // The upstream name formatter writes temporary names and timers on kittens.
-  // Keep cosmetic state off the simulation and advance it at most once per tick,
-  // independent of client count, tooltips and repeated reads while paused.
+  // Advance the upstream aliases on UI updates, including paused ticks.
+  // Other panels can read a stable preview without using the game's RNG.
   const masks = new WeakMap()
+  const reserveRanks = new WeakMap()
+  let renderedCensus
+  const rememberName = (kitten, display, html) => {
+    const entry = { html, color:display.fakeColor, variety:display.fakeVariety }
+    masks.set(kitten, entry)
+    return entry
+  }
+  const advanceName = kitten => rememberName(kitten, kitten, g.village.getStyledName(kitten))
+  const randomRank = rand => 2 * rand(4) + Number(rand(100) < 25)
   function styledName(kitten) {
     if (!fractured()) return g.village.getStyledName(kitten)
     let entry = masks.get(kitten)
     if (!entry) {
-      entry = { copy: Object.create(kitten) }
-      masks.set(kitten, entry)
-    }
-    if (entry.tick !== g.ticks) {
-      entry.html = g.village.getStyledName(entry.copy)
-      entry.tick = g.ticks
+      const copy = Object.create(kitten)
+      entry = rememberName(kitten, copy, viewRandom(() => g.village.getStyledName(copy)))
     }
     return entry.html
   }
@@ -100,11 +105,42 @@ export function createAdapter(ctx, g, config) {
   }
   const village = Object.assign(Object.create(g.village), { getStyledName: styledName })
   const censusView = Object.assign(Object.create(census), { game: Object.assign(Object.create(g), { village }) })
+  const matches = (k, filter) => censusView._applyJobFilter(k, filter.job) && censusView._applyTraitFilter(k, filter.trait)
+  function appearance(k, color, variety) {
+    return { color:color ? k.colors?.[color+1]?.color : undefined,
+      pattern:variety ? k.varieties?.[variety+1]?.style : undefined }
+  }
+  // The original filters aggregate building groups only while it rebuilds the
+  // tab; rendered rows stay put until the next full render.
+  let buildingFilters
+  function captureBuildingFilters() {
+    const filters = { available:new Set(), allEnabled:new Set(), togglable:new Set() }
+    for (const id of g.bld.unrollBuildingGroups(g.bld.getBuildingGroups(true))) {
+      const meta = g.bld.getBuildingExt(id).getMeta()
+      if (!meta.unlocked) continue
+      const kind = meta.stages ? 'stagedBuilding' : 'building'
+      const m = new controllers[kind](g).fetchModel({ key:id, type:'buildings', building:id,
+        name:meta.label, description:meta.description })
+      if (!m.visible) continue
+      if (!m.resourceIsLimited) filters.available.add(id)
+      if (m.enabled) filters.allEnabled.add(id)
+      if (m.togglable) filters.togglable.add(id)
+    }
+    buildingFilters = filters
+  }
+  captureBuildingFilters()
   return {
     notations: [...config.notations],
     census: {
       sortOptions: censusView.sortOptions,
-      matches: (k, filter) => censusView._applyJobFilter(k, filter.job) && censusView._applyTraitFilter(k, filter.trait),
+      matches,
+      renderedPage(selected, requested) {
+        const page = requested || 0
+        if (renderedCensus && (renderedCensus.requested === page || renderedCensus.page.page === page) &&
+            Object.keys(selected).every(key => selected[key] === renderedCensus.selected[key])) {
+          return renderedCensus.page
+        }
+      },
       skills(k) {
         const lines = censusView.getSkillInfo(k).split(/<br\s*\/?>/i).filter(Boolean)
         return lines.map(line => ({
@@ -114,11 +150,10 @@ export function createAdapter(ctx, g, config) {
       },
       appearance(k) {
         if (fractured()) styledName(k)
-        const mask = fractured() && masks.get(k)?.copy
-        const color = mask ? mask.fakeColor : k.color
-        const variety = mask ? mask.fakeVariety : k.variety
-        return { color: color ? k.colors?.[color+1]?.color : undefined,
-          pattern: variety ? k.varieties?.[variety+1]?.style : undefined }
+        const mask = fractured() && masks.get(k)
+        const color = mask ? mask.color : k.color
+        const variety = mask ? mask.variety : k.variety
+        return appearance(k,color,variety)
       },
       government() {
         const info = censusView.getGovernmentInfo()
@@ -126,6 +161,47 @@ export function createAdapter(ctx, g, config) {
       }
     },
     maxReserved, fractured,
+    buildingFilters: () => buildingFilters,
+    badgeAppearance: k => appearance(k, fractured() ? k.fakeColor : k.color, fractured() ? k.fakeVariety : k.variety),
+    updateView(view, rebuild, refreshed, censusOnly = false) {
+      if (view.tab === 'Bonfire' && rebuild) captureBuildingFilters()
+      if (view.tab === 'Village') {
+        if (refreshed || !renderedCensus) {
+          const selected = {
+            sort:view.sort,
+            job:view.job === 'unemployed' || g.village.jobs.some(j => j.unlocked && j.name === view.job) ? view.job : '',
+            trait:g.village.traits.some(t => t.name === view.trait) ? view.trait : ''
+          }
+          renderedCensus = { selected, requested:view.census || 0,
+            page:censusPage(g.village.sim.kittens,{matches},selected,view.census) }
+          // The original clamps the starting row when the filtered herd shrinks.
+          view.census = renderedCensus.page.page
+        }
+        g.village.map.updateSquadStats()
+        if (!fractured()) return
+        const {kittens} = renderedCensus.page
+        const leader = !g.challenges.isActive('anarchy') && g.village.leader
+        const updates = censusOnly ? 1 : rebuild ? 3 : refreshed ? 2 : 1
+        for (let i = 0; i < updates; i++) {
+          if (leader) advanceName(leader)
+          for (const kitten of kittens) advanceName(kitten)
+          // The map widget refreshes the leader's name alongside the census.
+          if (leader) advanceName(leader)
+        }
+        return
+      }
+      renderedCensus = undefined
+      if (fractured() && view.tab === 'Challenges' && rebuild && g.prestige.getPerk('ascoh').researched) {
+        for (const kitten of g.challenges.reserves.reserveKittens.slice(0,maxReserved)) {
+          advanceName(kitten)
+          reserveRanks.set(kitten, randomRank(n => g.rand(n)))
+        }
+      }
+    },
+    reserveRank(kitten) {
+      if (!reserveRanks.has(kitten)) reserveRanks.set(kitten, randomRank(n => Math.floor(Math.random() * n)))
+      return reserveRanks.get(kitten)
+    },
     kittenName: kitten => plain(styledName(kitten)),
     tabs() {
       for (const tab of [g.villageTab, g.workshopTab, g.diplomacyTab]) tab.updateTab()
@@ -201,7 +277,8 @@ export function createAdapter(ctx, g, config) {
         ziggurat: tab.zgUpgradeButtons.map(b => [b.opts.id, b]),
         faith: tab.praiseBtn && {
           note: text(tab.faithCount),
-          controls: [...controls(tab, ['praiseBtn', 'adoreBtn', 'transcendBtn']), ...tab.rUpgradeButtons.map(b => [b.opts.id, b])]
+          controls: [...controls(tab, ['praiseBtn', 'adoreBtn']), ...tab.rUpgradeButtons.flatMap(b =>
+            b.opts.id === 'transcendence' ? [[b.opts.id, b], ...controls(tab, ['transcendBtn'])] : [[b.opts.id, b]])]
         },
         theology: tab.ctPanel.visible && { title: tab.ctPanel.name, controls: panelButtons(g.religionTab.ctPanel) },
         pacts: tab.ptPanel.visible && { title: tab.ptPanel.name, controls: panelButtons(g.religionTab.ptPanel) }
@@ -248,6 +325,12 @@ function extended(runtime, controller, model, view) {
   if (embassy && model.options.recalculateCheapestRace) {
     const race = g.diplomacy.get(g.diplomacy.getCheapestEmbassy())
     if (race) model = controller.fetchModel({ ...model.options, race, prices:race.embassyPrices })
+  }
+  const solar = g.religion.getRU('solarRevolution')
+  if (model.metadata === solar) {
+    const metadata = { ...solar, effects:{...solar.effects} }
+    metadata.calculateEffects(metadata, g)
+    model = { ...model, metadata }
   }
   runtime.signals.totals = view.totals === true
   try { controller.fetchExtendedModel(model) } finally { runtime.signals.totals = false }
@@ -350,6 +433,9 @@ export function describe(runtime, actions, id, button, view, quote) {
     item.activity = m.metadata.lackResConvert ? 'blocked' : 'active'
   }
   if (m.craft?.value > 0) item.activity = m.craft.isLimitedAmt ? 'blocked' : 'active'
+  if (m.job?.value > 0 && typeof m.job.lackResConvert === 'boolean') {
+    item.activity = m.job.lackResConvert ? 'blocked' : 'active'
+  }
   if (focus === id) {
     item.description = plain(m.description)
     Object.assign(item, extended(runtime, c, m, view))
@@ -367,6 +453,15 @@ export function describe(runtime, actions, id, button, view, quote) {
         if (!accepted) return
         const entry = g.undoChange?.events?.find(e => e.managerId === g.religion.id && e.data?.action === 'adore')
         if (entry) entry.data.epiphanyGained = g.religion.faithRatio - adore.ratio
+      })
+      if (id === 'religion:transcendBtn' && prompt) prompt.after.push(accepted => {
+        if (!accepted) return
+        // The Web button checks locks after its synchronous confirmation.
+        // The React prompt completes later, so revisit the engine's unlocks.
+        const unlocks = g.religion.transcendenceUpgrades
+          .filter(upgrade => !upgrade.unlocked && upgrade.tier <= g.religion.transcendenceTier)
+          .map(upgrade => upgrade.name)
+        g.unlock({ transcendenceUpgrades: unlocks })
       })
       return result
     } finally { delete ctx.event }

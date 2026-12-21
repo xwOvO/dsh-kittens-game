@@ -27,16 +27,21 @@ export function createUpdates(session) {
   return {
     advance() { epoch++ },
     request(cmd) {
-      const {view = {}, after} = cmd
-      const key = JSON.stringify([view.tab || 'Bonfire', view.focus || '', !!view.totals,
-        view.job || '', view.trait || '', view.sort || '', view.census || 0,
-        !!view.queue, view.queueType || '', !!view.options])
+      let {view = {}} = cmd
+      const {after} = cmd
+      const page = session.pageGeneration
       let exported
       if (cmd.op !== 'state') {
         // Always execute the original validation, even on repeated commands.
         epoch++
         exported = session.execute(cmd)
       }
+      if (session.pageGeneration !== page || cmd.pageGeneration && cmd.pageGeneration !== session.pageGeneration) {
+        view = { locale:view.locale }
+      }
+      const key = JSON.stringify([view.tab || 'Bonfire', view.focus || '', !!view.totals,
+        view.job || '', view.trait || '', view.sort || '', view.census || 0,
+        !!view.queue, view.queueType || '', view.queue ? view.locale || '' : '', !!view.options])
       if (generation !== session.generation) {
         views.clear()
         recent.clear()

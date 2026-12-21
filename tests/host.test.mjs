@@ -5,8 +5,8 @@ import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { setTimeout as delay } from 'node:timers/promises'
 import { createService, endpoint } from '../host/service.js'
-import { commit, prepareSource } from '../host/upstream.js'
-import { sourceFiles } from '../engine/source.js'
+import { checkUpstreamVersion, commit, prepareLanguage, prepareSource } from '../host/upstream.js'
+import { languageFiles, sourceFiles } from '../engine/source.js'
 import { integration, source } from './source.mjs'
 
 function folder(t) {
@@ -68,6 +68,64 @@ test('first use downloads the pinned files into kittens/ and reuses them offline
   writeFileSync(join(root, 'game.js'), 'modified')
   await assert.rejects(prepare(), /变化/)
   assert.equal(files.length, count)
+})
+
+test('additional language files are independently verified, downloaded only when needed and reused offline', integration, async t => {
+  const dir = folder(t)
+  const root = join(dir,'kittens')
+  const signal = new AbortController().signal
+  const base = `https://raw.githubusercontent.com/nuclear-unicorn/kittensgame/${commit}/`
+  const requests = []
+  let corrupt = false
+  t.mock.method(globalThis,'fetch',async url => {
+    assert.ok(url.startsWith(base))
+    const name = url.slice(base.length)
+    requests.push(name)
+    return new Response(corrupt ? '{}' : readFileSync(join(source.root,name)))
+  })
+  assert.equal((await prepareSource(signal,root)).digest,source.digest)
+  assert.deepEqual(requests,sourceFiles)
+  requests.length = 0
+  await prepareLanguage(signal,root,'zh')
+  await prepareLanguage(signal,root,'en')
+  assert.deepEqual(requests,[])
+  const names = languageFiles('ja')
+  await prepareLanguage(signal,root,'ja')
+  assert.deepEqual(requests,names)
+  await prepareLanguage(signal,root,'ja')
+  assert.deepEqual(requests,names)
+  assert.equal((await prepareSource(signal,root)).digest,source.digest)
+  await assert.rejects(prepareLanguage(signal,root,'../en'),/语言/)
+  corrupt = true
+  await assert.rejects(prepareLanguage(signal,root,'fr'),/校验/)
+  assert.ok(languageFiles('fr').every(name => !existsSync(join(root,name))))
+})
+
+test('upstream version notices compare version and revision using only public metadata', async t => {
+  const signal = new AbortController().signal
+  const requests = []
+  let version = '1.6.1.12', revision = 180
+  t.mock.method(globalThis,'fetch',async (url,options) => {
+    assert.ok(url.startsWith('https://kittensgame.com/web/'))
+    assert.equal(options.redirect,'error')
+    requests.push(url)
+    return Response.json(url.endsWith('/version.json') ? {version,platform:'web'} : {buildRevision:revision})
+  })
+  const check = () => checkUpstreamVersion('1.6.1.12',signal)
+  assert.equal(await check(),null)
+  revision = 181
+  assert.deepEqual(await check(),{version,revision})
+  version = '1.6.1.13'
+  revision = 1
+  assert.deepEqual(await check(),{version,revision})
+  version = '1.6.1.9'
+  revision = 999
+  assert.equal(await check(),null)
+  version = 'invalid'
+  await assert.rejects(check(),/metadata/)
+  assert.deepEqual(new Set(requests),new Set([
+    'https://kittensgame.com/web/version.json','https://kittensgame.com/web/build.version.json'
+  ]))
 })
 
 test('Worker uses the plugin folder, retries failed startup and recovers progress on restart', integration, async t => {

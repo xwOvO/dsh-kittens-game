@@ -124,6 +124,18 @@ test('the data directory follows DSH_HOME consistently', () => {
   }
 })
 
+test('save envelopes accept every supported language without accepting arbitrary paths', t => {
+  const store = storeAt(folder(t))
+  const record = {save:'example', digest:'a'.repeat(64), version:'1.6.1.12', timestamp:1, language:'ja'}
+  store.lock()
+  try {
+    store.commit(record)
+    assert.deepEqual(store.read(),record)
+    assert.throws(()=>store.commit({...record,language:'../ja'}),/存档记录无效/)
+    assert.deepEqual(store.read(),record)
+  } finally { store.unlock() }
+})
+
 test('sharing violations retry without hiding permanent errors', () => {
   const failures = ['EPERM','EBUSY','EACCES']
   let attempts = 0

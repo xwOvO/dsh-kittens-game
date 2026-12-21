@@ -12,9 +12,10 @@ export function catalog(runtime, view = {}, quote) {
   const model = (id, kind, opts) => button(id, adapter.control(kind, opts))
   const list = (type, items) => items.map(item => model(type + ':' + item.name, type, { id: item.name }))
   const buttons = (prefix, controls) => controls.map(([key, b]) => button(prefix + ':' + key, b))
-  const register = (id, label, handler, enabled = true) => {
+  const register = (id, label, handler, enabled = true, description) => {
     if (enabled) actions.set(id, handler)
-    return { id, label: plain(label), enabled, prices: [], links: [] }
+    return { id, label: plain(label), enabled, prices: [], links: [],
+      ...(description && { description: plain(description) }) }
   }
   const toggle = (manager, key, label) => {
     const id = 'toggle:' + manager + ':' + key
@@ -40,6 +41,12 @@ export function catalog(runtime, view = {}, quote) {
         })
         if (item) {
           item.groups = layout.filter(group => group.buildings.includes(id)).map(group => group.name)
+          const filters = adapter.buildingFilters()
+          item.filters = {
+            available: filters.available.has(id),
+            allEnabled: filters.allEnabled.has(id),
+            togglable: filters.togglable.has(id)
+          }
           controls.push(item)
         }
       }
@@ -64,7 +71,6 @@ export function catalog(runtime, view = {}, quote) {
       }
       if (management) section('management', management.name, buttons('village', management.controls), { note: management.note })
       if (census) section('census', census, [], censusModel(runtime, view, register))
-      else actions.set('census:sort', () => {}) // The Village tab can unlock before the census.
       break
     }
     case 'Science': {
@@ -107,7 +113,9 @@ export function catalog(runtime, view = {}, quote) {
           { title:t('workshop.craftPanel.consumption.label'), rows:g.resPool.resources.filter(r => consumption[r.name])
             .map(r => [plain(r.title),g.getDisplayValueExt(consumption[r.name],false,true)]) }
         ].filter(table => table.rows.length)
-        section('craft', t('workshop.craftPanel.label'), items, { note, tables })
+        section('craft', t('workshop.craftPanel.label'), items, {
+          note, tables, noteTip: note ? plain(t('workshop.craftPanel.header.tooltip')) : ''
+        })
       }
       if (g.bld.getBuildingExt('zebraWorkshop').meta.val > 0) {
         section('zebra', t('workshop.zebraUpgradesPanel.label'), list('zebraUpgrades', w.zebraUpgrades))
@@ -128,11 +136,12 @@ export function catalog(runtime, view = {}, quote) {
           for (const ratio of [20,50,100]) {
             const amount = Math.floor(count / (100 / ratio))
             if (ratio < 100 && !g.opts.showNonApplicableButtons && !g.diplomacy.hasMultipleResources(race, ratio === 20 ? 25 : 50)) continue
-            const qty = '×' + g.getDisplayValueExt(amount, false, false, 0)
+            const qty = 'x' + g.getDisplayValueExt(amount, false, false, 0)
             const label = ratio === 100 ? t('btn.all.minor') : g.opts.usePercentageConsumptionValues ? ratio + '%' : qty
             const perform = () => ratio === 100 ? g.diplomacy.tradeAll(race) : g.diplomacy.tradeMultiple(race, amount)
             const link = register(trade.id + '/' + ratio, label, perform, amount > 0)
-            trade.links.push({ ...link, disabled: !link.enabled, tip: qty + ' · ' + ratio + '%' })
+            const tip = ratio === 100 || g.opts.usePercentageConsumptionValues ? qty : ratio + '%'
+            trade.links.push({ ...link, disabled: !link.enabled, tip })
           }
         }
         const embassy = controls.find(c => c && /^(embassyButton|autoPinnedButton):/.test(c.id))
@@ -210,14 +219,16 @@ export function catalog(runtime, view = {}, quote) {
       const ch = g.challenges
       const items = list('challenge', ch.challenges)
       const count = ch.getCountPending()
-      if (count) items.push(register('challenge:apply', t('challendge.applyPending.label', [count]), () => ch.applyPending()))
       const pending = count ? t('challendge.panel.pending', [count]) +
         (g.bld.get('chronosphere').val ? t('challendge.btn.chronosphere.desc') : '') : ''
       section('challenges', t('challendge.panel.label'), items, { note: plain(pending) })
+      // The original keeps the apply button outside the collapsible challenge panel.
+      if (count) section('challenge-actions', '', [register('challenge:apply',
+        t('challendge.applyPending.label', [count]), () => ch.applyPending(), true, t('challendge.applyPending.desc'))])
       const reserves = ch.reserves
       if (reserves.reservesExist() || g.science.get('chronophysics').researched) {
         const { locked, rows, note } = reserveModel(runtime, plain)
-        const claim = reserves.reservesExist() && !locked ? register('reserve:claim',t('challendge.reclaimReserves.label'),() => reserves.addReserves()) : null
+        const claim = reserves.reservesExist() && !locked ? register('reserve:claim',t('challendge.reclaimReserves.label'),() => reserves.addReserves(), true, t('challendge.reclaimReserves.desc')) : null
         section('reserves', t('challendge.reserves.panel.label'), [claim], {rows,note})
       }
       const effects = []
@@ -232,7 +243,7 @@ export function catalog(runtime, view = {}, quote) {
       if (effects.length) {
         const show = !!g.detailedChallengeInfo
         section('details','',[register('challenge:effects',t(show ? 'challendge.effects.hide.label' : 'challendge.effects.show.label'),
-          () => { g.detailedChallengeInfo = !show })])
+          () => { g.detailedChallengeInfo = !show }, true, t('challendge.effects.toggle.desc'))])
         if (show) for (const {challenge,rows} of effects) {
           section('effects-'+challenge.name,t('challendge.effects.panel.label',[challenge.label]),[],{rows})
         }
@@ -242,7 +253,6 @@ export function catalog(runtime, view = {}, quote) {
     case 'Achievements': {
       const a = g.achievements
       for (const key of ['achievements', 'badges']) {
-        if (key === 'badges' && !a.badgesUnlocked) continue
         const badges = key === 'badges'
         const visible = a[key].filter(row => badges ? !row.fullyHidden : !row.hidden || row.unlocked)
         const counted = badges ? visible : visible.filter(row => !row.unethical)
@@ -251,7 +261,7 @@ export function catalog(runtime, view = {}, quote) {
         const filled = stars.filter(row => row.starUnlocked).length
         const rows = visible.map(row => ({
           label: row.unlocked ? plain(row.title) : '???',
-          ...(row.unlocked && row.name === 'fantasticFurColor' && g.village.leader && adapter.census.appearance(g.village.leader)),
+          ...(row.unlocked && row.name === 'fantasticFurColor' && g.village.leader && adapter.badgeAppearance(g.village.leader)),
           value: row.unlocked ? plain(row.description) : '', dim: !row.unlocked,
           unethical: !!row.unlocked && !!row.unethical,
           star: row.starCondition ? { earned: !!row.starUnlocked, tip: row.starUnlocked ? plain(row.starDescription) : '???' } : undefined

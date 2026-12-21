@@ -7,6 +7,8 @@ import css from './style.css'
 const upstream = 'https://github.com/nuclear-unicorn/kittensgame'
 const home = 'https://kittensgame.com/'
 
+const chinese = language => ['zh','zht'].includes(language)
+
 function Connecting() {
   const { error, setup, clearError, send } = useContext(Game)
   return <div className="kg-connect">
@@ -60,7 +62,8 @@ function Header({ open }) {
       {happiness && <span tabIndex={0} data-mood="" {...hover('toolbar:happiness')}><i aria-hidden="true"/> {happiness}</span>}
       {energy && <span tabIndex={0} data-alert={energyAlert} {...hover('toolbar:energy')}>⚡︎ {energy}</span>}
       {sorrow && <span className={sorrowMax ? 'kg-stars' : ''} title={l['resources.sorrow.full']}>{sorrow}</span>}
-      <span role="status">{saved && l['ui.save.tooltip']}</span>
+      {state.calendar.ironWillEvent && <b data-event-alert="" title={l['calendar.msg.event']} aria-live="polite">[EVENT!]</b>}
+      <span role="status">{saved && l[state.saveKind === 'auto' ? 'ui.autosave.tooltip' : 'ui.save.tooltip']}</span>
     </div>
     <div className="kg-menu"><Links>
       <button onClick={() => send({ op: 'save' })}>{l['menu.save']}</button>
@@ -70,11 +73,16 @@ function Header({ open }) {
       <button className="kg-store" onClick={() => open('app')}>{l['menu.getTheApp']}</button>
       <External href="https://store.steampowered.com/app/1097410/Kittens_Game/">Steam</External>
       <External href={upstream+'/blob/master/changelog.txt'}>Ver {state.version}</External>
+      {state.availableUpdate && <a className="kg-update" target="_blank" rel="noreferrer"
+        href={home+'web/changelog.txt'} title={chinese(state.language) ?
+          '原版有更新，请等待插件验证并升级引擎' : 'Upstream update available. The plugin stays on its verified engine until updated.'}>
+        {chinese(state.language) ? '原版更新' : 'Game update'} {state.availableUpdate.version}.r{state.availableUpdate.revision}
+      </a>}
     </Links></div>
   </header>
 }
 
-function Modal({ title, close, children }) {
+function Modal({ title, close, cancel = close, children }) {
   const { state, error, clearError } = useContext(Game)
   const ref = useRef(null)
   useEffect(() => {
@@ -82,26 +90,65 @@ function Modal({ title, close, children }) {
     dialog.showModal()
     return () => dialog.close()
   }, [])
-  return <dialog ref={ref} className="kg-modal" onCancel={e => { e.preventDefault(); close() }} aria-label={title}>
+  return <dialog ref={ref} className="kg-modal" onCancel={e => { e.preventDefault(); cancel() }} aria-label={title}>
     <div className="kg-modal-heading"><strong>{title}</strong><button onClick={close}>{state.labels['ui.close']}</button></div>
     {children}
     {error && <div role="alert" className="kg-negative">{error} <button onClick={clearError}>×</button></div>}
   </dialog>
 }
 
-function Options({ theme, setTheme, close }) {
+function Options({ theme, setHostTheme, close, cancel }) {
   const { state, send } = useContext(Game)
   const [mode, setMode] = useState('')
   const [save, setSave] = useState('')
   const [confirm, setConfirm] = useState(false)
   const [copy, setCopy] = useState('')
+  const [filename, setFilename] = useState('')
+  const [loadingLanguage, setLoadingLanguage] = useState(false)
+  const [language, selectLanguage] = useState(state.language)
+  useEffect(() => selectLanguage(state.language), [state.language])
   const opts = state.options
   const l = state.labels
-  const en = state.language === 'en'
+  const en = !chinese(state.language)
   const update = (id,value) => send({op:'option',id,value})
+  function exportFilename(result) {
+    const name = (result.exportName || opts.exportName || 'Kittens Game').replace(/[<>:"/\\|?*\x00-\x1f]/g,'-')
+      .slice(0,180).replace(/[. ]+$/g,'')
+    return name + '.txt'
+  }
   async function exportGame() {
     const result = await send({op:'export'})
-    if (result?.exported) { setSave(result.exported); setMode('export'); setCopy('') }
+    if (result?.exported) {
+      setSave(result.exported)
+      setFilename(exportFilename(result))
+      setMode('export')
+      setCopy('')
+    }
+  }
+  async function downloadGame(event, full) {
+    event.preventDefault()
+    const result = await send({op:'export'})
+    if (!result?.exported) return
+    const filename = full ? exportFilename(result) : 'Kittens Game.txt'
+    const url = URL.createObjectURL(new Blob([result.exported], {type:'text/plain'}))
+    const link = document.createElement('a')
+    link.href = url
+    link.download = filename
+    document.body.append(link)
+    link.click()
+    link.remove()
+    setTimeout(() => URL.revokeObjectURL(url), 1000)
+  }
+  async function changeLanguage(language) {
+    setLoadingLanguage(true)
+    try {
+      if (await send({op:'language',language})) close()
+    }
+    finally { setLoadingLanguage(false) }
+  }
+  async function changeTheme(value) {
+    if (value === 'host') return setHostTheme(true)
+    if (await update('scheme', value)) setHostTheme(false)
   }
   function flags(extra) {
     return <div className="kg-flags">{opts.flags.filter(f => f.extra === extra).map(f =>
@@ -127,31 +174,44 @@ function Options({ theme, setTheme, close }) {
         try { await navigator.clipboard.writeText(save); setCopy('✓') }
         catch { setCopy(en ? 'Select the text to copy' : '请选中文字复制') }
       }}>{en ? 'Copy' : '复制'} {copy}</button>
-      <a download="kittens.txt" href={'data:text/plain;charset=utf-8,' + encodeURIComponent(save)}>{en ? 'Download' : '下载文件'}</a>
+      <a download="Kittens Game.txt" href="#" onClick={e => downloadGame(e,false)}>
+        {l['ui.option.export.simple.file']}</a>
+      <a download={filename} href="#" onClick={e => downloadGame(e,true)}>
+        {l['ui.option.export.full.file']}</a>
     </div>}
   </Modal>
-  return <Modal title={l['menu.options']} close={close}>
+  return <Modal title={l['menu.options']} close={close} cancel={cancel}>
     {opts && <>
       <div className="kg-settings">
-        <label>{l['ui.option.language']} <select value={state.language} onChange={e => send({op:'language', language:e.target.value})}>
-          <option value="zh">中文</option><option value="en">English</option>
-        </select></label>
-        <label className="kg-scheme">{l['ui.option.scheme']} <select value={theme} onChange={e => setTheme(e.target.value)}>
-          <option value="host">DSH</option><option value="classic">{en ? 'Classic' : '原版浅色'}</option>
+        <label>{l['ui.option.language']} <select value={language} disabled={loadingLanguage}
+          onChange={e => selectLanguage(e.target.value)}>
+          {opts.languages.map(locale => <option key={locale.id} value={locale.id}>{locale.label}</option>)}
+        </select>{language !== state.language && <button type="button" className="kg-standard" disabled={loadingLanguage}
+          title={en ? 'Reload the last save' : '重新载入上次存档'}
+          onClick={() => changeLanguage(language)}>{l['ui.option.language.apply']}</button>}</label>
+        <label className="kg-scheme" title={l['ui.option.scheme.tip']}>{l['ui.option.scheme']}
+          <select value={theme} onChange={e => changeTheme(e.target.value)}>
+          <option value="host">DSH</option>
+          {opts.schemes.map(scheme => <option key={scheme.id} disabled={!scheme.unlocked}
+            value={scheme.id}>{scheme.label}{!scheme.unlocked && (en ? ' (locked)' : '（未解锁）')}</option>)}
         </select></label>
         <label>{l['ui.option.notation']} <select value={opts.notation} onChange={e => update('notation', e.target.value)}>
           {opts.notations.map(n => <option key={n} value={n}>{opts.notationNames[n]}</option>)}
         </select></label>
       </div>
+      {loadingLanguage && <div role="status">{en ? 'Preparing language…' : '正在准备语言……'}</div>}
       {flags(false)}
-      <details><summary>{en ? 'More options…' : '更多设置……'}</summary>
-        <label>{en ? 'Batch size' : '批量数量'} <input type="number" min="1" max="9999" defaultValue={opts.batchSize}
-          onBlur={e => {
-            const n = e.target.valueAsNumber
-            if (Number.isInteger(n) && n > 0 && n < 10000) update('batchSize', n)
-            else e.target.value = opts.batchSize
+      <details><summary>{l['ui.option.more']}</summary>
+        <label>{l['ui.option.batch.size']} <input type="number" min="1" max="9999" defaultValue={opts.batchSize}
+          onInput={e => {
+            const n = Math.max(1, Math.min(9999, Number(e.target.value)))
+            e.target.value = String(n)
+            update('batchSize', n)
           }}/></label>
         {flags(true)}
+        <button className="kg-relock" onClick={() => update('relockSchemes',true)}>{l['ui.option.scheme.relock']}</button>
+        <p className="kg-muted">{en ? 'The plugin runs in a background Worker. Game telemetry is disabled.' :
+          '插件使用独立后台线程运行，游戏遥测已关闭。'}</p>
       </details>
       <div className="kg-actions">
         <button className="kg-standard" onClick={exportGame}>{l['ui.option.export.button']}</button>
@@ -168,7 +228,7 @@ function Prompt() {
   const p = state.prompt
   const [text, setText] = useState(p.input ? p.text : '')
   const answer = accept => send({op:'answer', id:p.id, accept, text})
-  const en = state.language === 'en'
+  const en = !chinese(state.language)
   return <Modal title={p.title || 'Kittens Game'} close={() => answer(false)}>
     {p.input ? <input value={text} autoFocus onKeyDown={e => {
       if (e.key === 'Enter' && !e.nativeEvent.isComposing && !e.repeat) answer(true)
@@ -188,24 +248,29 @@ function Proposal() {
     <b>Agent · {p.label}</b>
     <div>{p.reason}</div><Prices prices={p.prices}/>
     <div className="kg-actions">
-      <button onClick={() => review(false)}>{state.language === 'en' ? 'Reject' : '驳回'}</button>
-      <button onClick={() => review(true)}>{state.language === 'en' ? 'Run once' : '执行一次'}</button>
+      <button onClick={() => review(false)}>{chinese(state.language) ? '驳回' : 'Reject'}</button>
+      <button onClick={() => review(true)}>{chinese(state.language) ? '执行一次' : 'Run once'}</button>
     </div>
   </div>
 }
 
 export function GamePanel({ request }) {
   const session = useSession(request)
-  const { state, changeView, bindCensus, send, error, clearError } = session
+  const { state, changeView, send, error, clearError } = session
   const host = useRef(null)
-  const [theme, setTheme] = usePreference('theme', 'host')
+  const [hostTheme, setHostTheme] = usePreference('hostTheme', true)
+  const activeTheme = hostTheme ? 'host' : state?.scheme || 'default'
   const [modal, open] = useState('')
   const [centered, center] = usePreference('centered', false)
   const [target, setTarget] = useState()
   const targetId = target?.id
+  useEffect(() => {
+    open('')
+    setTarget(null)
+  },[state?.pageGeneration])
   const selectTab = useCallback(tab => {
     setTarget(null)
-    changeView({ tab, focus:'', totals:false, census:0 })
+    changeView({ tab, focus:'', totals:false })
   }, [changeView])
   useGameKeys(host, state?.tabs, session.view.tab || state?.tab, !!modal || !!state?.prompt, selectTab)
   useEffect(() => {
@@ -223,10 +288,12 @@ export function GamePanel({ request }) {
       window.removeEventListener('blur',clear)
     }
   },[targetId,changeView])
-  function dialog(name) {
+  function dialog(name, rerender = true) {
     setTarget(null)
+    const closeOptions = rerender && modal === 'options' && name !== 'options'
     changeView({ options: name === 'options', focus: '', totals:false })
     open(name)
+    if (closeOptions) send({ op:'view', reopen:true })
   }
   const hover = useCallback(id => {
     function show(event) {
@@ -248,18 +315,20 @@ export function GamePanel({ request }) {
       } }
   }, [changeView])
   const commands = useMemo(() => ({
-    act: (id, event) => send({op:'act', id, ...modifiers(event)}), hover, changeView, selectTab, bindCensus
-  }), [send, hover, changeView, selectTab, bindCensus])
+    act: (id, event) => send({op:'act', id, ...modifiers(event)}), hover, changeView, selectTab
+  }), [send, hover, changeView, selectTab])
   return <Commands.Provider value={commands}><Game.Provider value={{...session, ...commands}}>
     <style>{css}</style>
-    <div className="kg-root" data-theme={theme} lang={state?.language} ref={host}
+    <div className="kg-root" data-theme={activeTheme} data-hide-background={state?.hideBackground}
+      lang={state?.language === 'zht' ? 'zh-Hant' : state?.language === 'br' ? 'pt-BR' : state?.language === 'cz' ? 'cs' : state?.language}
+      ref={host}
       onClickCapture={state && !state.prompt ? session.countClick : undefined}>
       {!state ? <Connecting/> : <>
         <Header open={dialog}/>
         <div className="kg-board" data-centered={centered} onScrollCapture={() => {
           if (targetId) { setTarget(null); changeView({focus:'',totals:false}) }
         }}>
-          <Resources/><Main/><Log centered={centered} center={center}/>
+          <Resources/><React.Fragment key={state.pageGeneration}><Main/><Log centered={centered} center={center}/></React.Fragment>
         </div>
         <footer><Links>
           <External href="https://wiki.kittensgame.com/">wiki</External>
@@ -269,7 +338,7 @@ export function GamePanel({ request }) {
         {state.proposal && !state.prompt && <Proposal/>}
         {!modal && <Tooltip target={target} host={host}/>}
         {state.prompt ? <Prompt key={state.prompt.id}/> :
-          modal === 'options' ? <Options theme={theme} setTheme={setTheme} close={() => dialog('')}/> :
+          modal === 'options' ? <Options theme={activeTheme} setHostTheme={setHostTheme} close={() => dialog('')} cancel={() => dialog('', false)}/> :
           modal && <Modal title={modal === 'app' ? state.labels['menu.getTheApp'] : 'Kittens Game'} close={() => dialog('')}>
             {modal === 'app' ? <Links>
               <External href="https://play.google.com/store/apps/details?id=com.nuclearunicorn.kittensgame">Android</External>
@@ -278,7 +347,7 @@ export function GamePanel({ request }) {
             </Links> : <>
               <p>Kittens Game © <External href={home}>bloodrizer</External> &amp; contributors</p>
               <p><External href={upstream+'/blob/master/index.html#L473-L538'}>Credits</External> · <External href={upstream+'/blob/master/license.txt'}>Wet Paws License</External></p>
-              <p>dsh-kittens-game · {state.language === 'en' ? 'Unofficial local plugin' : '非官方本地插件'}</p>
+              <p>dsh-kittens-game · {chinese(state.language) ? '非官方本地插件' : 'Unofficial local plugin'}</p>
             </>}
           </Modal>}
         {error && !modal && !state.prompt && <div role="alert" className="kg-error">{error}<button onClick={clearError}>×</button></div>}

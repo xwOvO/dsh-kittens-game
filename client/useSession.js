@@ -5,14 +5,14 @@ import { receiveFrame } from './patch.js'
 export function useSession(request) {
   const [state, setState] = useState(null)
   const [failure, setFailure] = useState(null)
-  const [view, setView] = useState({})
+  const [view, setView] = useState(() => ({locale:Intl.Collator().resolvedOptions().locale}))
   const viewRef = useRef(view)
   const generation = useRef()
+  const pageGeneration = useRef()
   const frame = useRef(null)
   const queue = useRef(Promise.resolve())
   const pending = useRef(0)
   const mounted = useRef(false)
-  const census = useRef({ node:null, panel:null, open:false })
   // Web counts clicks in its document. Scope that event to the game and
   // carry it with the next request. A dropped reply never retries a click.
   const clicks = useRef(0)
@@ -22,8 +22,7 @@ export function useSession(request) {
   }, [])
   const send = useCallback((cmd = { op: 'state' }) => {
     const read = cmd.op === 'state'
-    const command = { ...cmd, view: viewRef.current, generation: generation.current }
-    if (census.current.open || cmd.op === 'census') command.censusPanel = census.current.panel
+    const command = { ...cmd, view: viewRef.current, generation: generation.current, pageGeneration:pageGeneration.current }
     if (!read && clicks.current) {
       command.clicks = clicks.current
       clicks.current = 0
@@ -46,14 +45,26 @@ export function useSession(request) {
         if (mounted.current && command.view === viewRef.current) {
           if (read && received === previous) return reply
           frame.current = received
-          if (command.view.tab && command.view.tab !== next.tab) {
-            viewRef.current = { ...command.view, tab: next.tab, focus: '', census: 0 }
+          if (pageGeneration.current && pageGeneration.current !== next.pageGeneration) {
+            // Reset, wipe and language changes reload the original page.
+            // Ordinary imports retain the selected tab, filters and queue.
+            viewRef.current = { locale:command.view.locale }
             setView(viewRef.current)
+          } else if (command.view.tab && command.view.tab !== next.tab) {
+            viewRef.current = { ...command.view, tab: next.tab, focus: '' }
+            setView(viewRef.current)
+          } else if (command.view.tab === 'Village') {
+            const census = next.sections.find(section => section.census)?.census
+            if (census && (command.view.census || 0) !== census.page) {
+              viewRef.current = { ...command.view, census:census.page }
+              setView(viewRef.current)
+            }
           }
+          pageGeneration.current = next.pageGeneration
           setState(next)
           if (!read || !command.generation) setFailure(null)
         }
-        return reply
+        return cmd.op === 'export' ? {...reply, exportName:next.options?.exportName} : reply
       } catch (err) {
         // Recover with a full read. Never resend the failed operation.
         frame.current = null
@@ -62,40 +73,32 @@ export function useSession(request) {
     }
     return queue.current = queue.current.then(execute)
   }, [request])
-  const syncCensus = useCallback((resort = false) => {
-    const entry = census.current
-    const { node } = entry
-    const open = !!(viewRef.current.tab === 'Village' && !document.hidden &&
-      node?.getClientRects().length && !node.closest('[hidden],[inert]'))
-    if (entry.open === open && (!open || !resort)) return false
-    entry.open = open
-    entry.panel ??= crypto.getRandomValues(new Uint32Array(4)).join('-')
-    send({op:'census', open})
-    return true
-  }, [send])
-  const bindCensus = useCallback(node => {
-    census.current.node = node
-    syncCensus()
-  }, [syncCensus])
+  const announced = useRef(false)
+  useEffect(() => {
+    if (state && !announced.current) {
+      announced.current = true
+      send({op:'view', reopen:true})
+    }
+  }, [state, send])
   const changeView = useCallback(patch => {
-    if (Object.keys(patch).every(k => viewRef.current[k] === patch[k])) return
     const previous = viewRef.current
+    const reopen = Object.hasOwn(patch, 'tab')
+    const navigation = reopen || ['sort','job','trait','census'].some(k =>
+      Object.hasOwn(patch, k) && previous[k] !== patch[k])
+    if (!navigation && Object.keys(patch).every(k => previous[k] === patch[k])) return
     viewRef.current = { ...previous, ...patch }
     setView(viewRef.current)
-    const resort = ['sort','job','trait','census'].some(k =>
-      Object.hasOwn(patch, k) && previous[k] !== patch[k])
-    if (!syncCensus(resort)) send()
-  }, [send, syncCensus])
+    send(navigation && generation.current ? {op:'view', reopen} : undefined)
+  }, [send])
   useEffect(() => {
     mounted.current = true
     let timer
     function visibility() {
       clearInterval(timer)
-      syncCensus()
       if (document.hidden) return
       if (!pending.current) send()
       timer = setInterval(() => {
-        if (!pending.current && generation.current && !syncCensus()) send()
+        if (!pending.current && generation.current) send()
       }, 200)
     }
     visibility()
@@ -105,11 +108,11 @@ export function useSession(request) {
       clearInterval(timer)
       document.removeEventListener('visibilitychange', visibility)
     }
-  }, [send, syncCensus])
-  return { state, view, changeView, bindCensus, send, countClick, error: failure?.message, setup: failure?.setup,
+  }, [send])
+  return { state, view, changeView, send, countClick, error: failure?.message, setup: failure?.setup,
     clearError: () => setFailure(null) }
 }
 
 export function modifiers(event) {
-  return { shift: event?.shiftKey, batch: event?.ctrlKey || event?.metaKey }
+  return { shift: event?.shiftKey, ctrl: event?.ctrlKey, meta: event?.metaKey, alt: event?.altKey }
 }

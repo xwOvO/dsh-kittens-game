@@ -1,6 +1,7 @@
 import { createContext, runInContext } from 'node:vm'
-import { managers } from './source.js'
+import { isLanguage, managers, readLanguage } from './source.js'
 import { createAdapter } from './adapter.js'
+import { sortCensus } from './census.js'
 
 const saveKey = 'com.nuclearunicorn.kittengame.savedata'
 const noop = () => {}
@@ -52,8 +53,8 @@ function installPrimitives() {
   })
 }
 
-export function boot(source, { save, language = 'zh' } = {}) {
-  if (!['zh', 'en'].includes(language)) throw new Error('不支持此语言')
+export function boot(source, { save, language = 'zh', startup = true } = {}) {
+  if (!isLanguage(language)) throw new Error('不支持此语言')
   const timers = new Set()
   const stop = id => { timers.delete(id); clearTimeout(id) }
   const signals = { prompt: null, reload: false, saved: false, serial: 0 }
@@ -75,10 +76,14 @@ export function boot(source, { save, language = 'zh' } = {}) {
   for (const file of ['lib/lz-string.js', 'config.js', 'i18n.js']) run(file)
   const lang = ctx.i18nLang
   lang.updateLanguage(language)
-  const messages = file => JSON.parse(source.contents.get('res/i18n/' + file + '.json') || '{}')
+  const additional = readLanguage(source.root, language)
+  const messages = file => {
+    const path = 'res/i18n/' + file + '.json'
+    return JSON.parse(source.contents.get(path) || additional.get(path) || '{}')
+  }
   lang.messages = Object.assign(messages('en'), messages(language), messages('crowdin/' + language))
   // Web's native confirm ignores the title. Both dictionaries leave it empty.
-  lang.messages['sell.all.confirmation.title'] ||= language === 'en' ? 'Sell all' : '全部出售'
+  lang.messages['sell.all.confirmation.title'] ||= ['zh', 'zht'].includes(language) ? '全部出售' : 'Sell all'
   for (const file of ['core.js', ...managers, 'game.js']) run(file)
 
   const g = ctx.game = ctx.gamePage = new ctx.com.nuclearunicorn.game.ui.GamePage()
@@ -100,56 +105,204 @@ export function boot(source, { save, language = 'zh' } = {}) {
   // arrivals and deaths). Let the headless session consume the same signal,
   // without rendering a real panel or replacing an upstream method.
   const censusPanel = g.villageTab.censusPanel = { needsRefresh:false }
+  let activeView = { tab:'Bonfire' }
+  let adapter
+  function refreshView(rebuild = false, censusOnly = false) {
+    const refreshed = activeView.tab === 'Village' && (rebuild || censusPanel.needsRefresh)
+    if (refreshed) {
+      sortCensus(g.village.sim, activeView.sort)
+      censusPanel.needsRefresh = false
+    }
+    if (activeView.tab === 'Stats') g.statsTab.update()
+    if (activeView.tab === 'Religion' && !g.challenges.isActive('atheism')) {
+      const sr = g.religion.getRU('solarRevolution')
+      sr.calculateEffects(sr, g)
+    }
+    adapter?.updateView(activeView, rebuild, refreshed, censusOnly)
+  }
   const ui = {
-    defaultSchemes: [...config.defaultSchemes], allSchemes: config.schemes,
+    defaultSchemes: ['default', ...config.defaultSchemes], allSchemes: ['default', ...config.schemes],
     setGame(game) { this.game = game },
     confirm: dialog,
     prompt: (title, text, ok) => dialog(title, text, ok, null, true),
     resetConsole() { g.console.resetState() },
     save() { signals.saved = true },
-    unlockScheme(name) { if (!g.unlockedSchemes.includes(name)) g.unlockedSchemes.push(name) },
+    unlockScheme(name) {
+      if (!g.unlockedSchemes.includes(name)) {
+        g.unlockedSchemes.push(name)
+        g.msg(ctx.$I('opts.theme.unlocked') + ctx.$I('opts.theme.' + name), 'important')
+      }
+    },
     formatStackRow(label, value) {
       if (!signals.stack) return label + ' ' + value + '\n'
       signals.stack(label,value)
       return '\n' // A nonempty result tells the engine that this stack was shown.
     },
     isEffectMultiplierEnabled: () => !!signals.totals,
-    render() { censusPanel.needsRefresh = true },
-    update: noop, load: noop, updateOptions: noop, renderFilters: noop,
+    render() { refreshView(true) },
+    update() { refreshView() },
+    // ui.load swaps back to Bonfire when the loaded save hides the current tab.
+    load() {
+      if (!g.tabs.some(tab => tab.tabId === activeView.tab && tab.visible)) {
+        activeView = { tab: g.tabs[0]?.tabId ?? 'Bonfire' }
+      }
+    },
+    updateOptions: noop, renderFilters: noop,
     notifyLogEvent: noop, renderConsoleLog: noop, displayAutosave: noop, observeCallback: noop,
-    observeClear: noop, checkForUpdates: noop, pulse: noop, updateCalendar: noop
+    observeClear: noop, checkForUpdates() { signals.checkForUpdates = true }, pulse: noop, updateCalendar: noop
   }
   g.setUI(ui)
   g.telemetry.version = source.version.version
   if (save !== undefined) {
     if (typeof save !== 'string' || !save.trim() || save.length > 16_000_000) throw new Error('存档为空或过大')
-    const raw = save.trimStart().startsWith('{') ? save.trim() : save.replace(/[\r\n\t]/g, '')
-    let parsed
-    try { parsed = g._parseLSSaveData(raw) } catch { throw new Error('无法解码原版存档') }
-    if (!parsed?.game || !Array.isArray(parsed.resources) || !parsed.calendar || !parsed.village ||
-        parsed.saveVersion > g.saveVersion) throw new Error('存档结构不完整或来自更新的引擎')
-    storage[saveKey] = raw
+    const text = save.replace(/^\uFEFF/, '')
+    // Base64 exported by the Web UI may have whitespace inserted during
+    // copying. UTF-16 compressed local saves can themselves contain spaces.
+    const compact = text.replace(/\s/g, '')
+    const candidates = [
+      ...(text.trimStart().startsWith('{') ? [text.trim()] : []),
+      ...(/^[A-Za-z0-9+/=]+$/.test(compact) ? [compact] : []),
+      text, text.replace(/[\r\n\t]/g, '')
+    ]
+    let decoded = false
+    for (const candidate of new Set(candidates)) {
+      let parsed
+      try { parsed = g._parseLSSaveData(candidate) } catch { continue }
+      if (parsed) decoded = true
+      if (parsed?.game && Array.isArray(parsed.resources) && parsed.calendar && parsed.village &&
+          !(parsed.saveVersion > g.saveVersion)) {
+        storage[saveKey] = candidate
+        break
+      }
+    }
+    if (!storage[saveKey]) throw new Error(decoded ? '存档结构不完整或来自更新的引擎' : '无法解码原版存档')
   }
   if (g.load() === false || g.currentSaveIsBroken) throw new Error('原版引擎无法载入存档 · ' + (signals.lastError ?? ''))
-  g.updateKarma()
+  g.unlockedSchemes = [...new Set([...ui.defaultSchemes, ...g.unlockedSchemes])]
+  if (!g.unlockedSchemes.includes(g.colorScheme) || !ui.allSchemes.includes(g.colorScheme)) g.colorScheme = 'default'
+  if (startup) g.updateKarma()
   g.render()
-  const adapter = createAdapter(ctx, g, config)
+  const math = runInContext('Math', ctx)
+  adapter = createAdapter(ctx, g, config, fn => {
+    const random = math.random
+    try {
+      math.random = Math.random
+      return fn()
+    } finally { math.random = random }
+  })
   adapter.tabs()
-  g._publish('game/start')
-  g.checkEldermass?.()
+  if (startup) {
+    g._publish('game/start')
+    g.checkEldermass?.()
+  }
+  // The Web dialog blocks inside the redshift queue loop. Stop the loop at a
+  // pending confirmation and spend the same days after it is answered.
+  let redshift = null
+  function runRedshiftQueue(state) {
+    while (state.left > 0) {
+      const result = g.time.queue.getFirstItemEtaDay()
+      if (!result[1]) {
+        g.time.applyRedshift(state.left, true)
+        state.left = 0
+        break
+      }
+      let daysNeeded = result[0]
+      if (daysNeeded < 1) daysNeeded = 1
+      daysNeeded /= (g.calendar.daysPerSeason * g.calendar.seasonsPerYear)
+      daysNeeded = Math.ceil(daysNeeded)
+      daysNeeded *= (g.calendar.daysPerSeason * g.calendar.seasonsPerYear)
+      if (daysNeeded > state.left) {
+        g.time.applyRedshift(state.left, true)
+        state.left = 0
+        g.time.queue.update()
+        if (signals.prompt) { redshift = state; return }
+        break
+      }
+      g.time.applyRedshift(daysNeeded, true)
+      state.left -= daysNeeded
+      g.time.queue.update()
+      if (signals.prompt) { redshift = state; return }
+    }
+    const numberEvents = g.calendar.fastForward(state.daysOffset)
+    g.msg(ctx.$I('time.redshift', [state.daysOffset]) +
+      (numberEvents ? ' ' + ctx.$I('time.redshift.ext', [g.getDisplayValueExt(numberEvents)]) : ''))
+  }
+  g.time.calculateRedshift = function () {
+    const isRedshiftEnabled = this.game.isMobile() ? true : this.game.opts.enableRedshift
+    const currentTimestamp = Date.now()
+    const delta = isRedshiftEnabled ? currentTimestamp - this.timestamp : 0
+    this.timestamp = currentTimestamp
+    if (delta <= 0) return
+    let daysOffset = Math.round(delta / 2000)
+    if (daysOffset < 3) return
+    const maxYears = this.game.calendar.year >= 1000 || this.game.resPool.get('paragon').value > 0 ? 40 : 10
+    const offset = this.game.calendar.daysPerSeason * this.game.calendar.seasonsPerYear * maxYears
+    if (daysOffset > offset) daysOffset = offset
+    if (this.game.getFeatureFlag('QUEUE_REDSHIFT')) {
+      runRedshiftQueue({ daysOffset, left: daysOffset })
+    } else {
+      const numberEvents = this.applyRedshift(daysOffset)
+      this.game.msg(ctx.$I('time.redshift', [daysOffset]) +
+        (numberEvents ? ' ' + ctx.$I('time.redshift.ext', [this.game.getDisplayValueExt(numberEvents)]) : ''))
+    }
+  }
   censusPanel.needsRefresh = false
   return {
+
     g, ctx, signals, language, source, adapter, t: ctx.$I, messages: lang.messages,
-    consumeCensusRefresh() {
-      const refresh = censusPanel.needsRefresh
-      censusPanel.needsRefresh = false
-      return refresh
+    get activeView() { return activeView },
+    selectView(view, reopen = false) {
+      const tab = g.tabs.find(t => t.tabId === view.tab && t.visible)?.tabId ?? 'Bonfire'
+      const next = { tab }
+      if (tab === 'Village') {
+        next.sort = ['favorite','color','variety'].includes(view.sort) ? view.sort : 'exp'
+        next.job = view.job || ''
+        next.trait = view.trait || ''
+        next.census = view.census || 0
+      }
+      if (reopen || Object.keys(next).some(key => next[key] !== activeView[key])) {
+        const censusOnly = !reopen && tab === 'Village' && activeView.tab === tab
+        activeView = next
+        if (!signals.prompt) refreshView(true, censusOnly)
+        else if (tab === 'Village') censusPanel.needsRefresh = true
+        return true
+      }
+      return false
+    },
+    importBlob() {
+      const data = storage[saveKey]
+      return data.startsWith('{') ? g.compressLZData(data) : data
+    },
+    loadImport(data) {
+      let failure
+      g._loadSaveJson(data, error => { failure = error })
+      if (failure || g.currentSaveIsBroken) throw new Error('原版引擎无法导入存档 · ' + (failure || signals.lastError || ''))
     },
     readSave: () => storage[saveKey],
+    resumeRedshift() {
+      if (!redshift || signals.prompt) return
+      const state = redshift
+      redshift = null
+      runRedshiftQueue(state)
+    },
     serialize() {
       if (g.currentSaveIsBroken) throw new Error('存档损坏，已停止写入')
       g.save()
       return storage[saveKey]
+    },
+    checkpoint() {
+      // Backing up a future replacement must neither count as a save nor
+      // postpone the next autosave if the replacement is cancelled or fails.
+      const { ticksBeforeSave } = g
+      const { saved } = signals
+      const previous = storage[saveKey]
+      try { return this.serialize() }
+      finally {
+        g.ticksBeforeSave = ticksBeforeSave
+        signals.saved = saved
+        if (previous === undefined) delete storage[saveKey]
+        else storage[saveKey] = previous
+      }
     },
     exportSave() { return g.compressLZData(JSON.stringify(g.save())) },
     dispose() { for (const id of timers) stop(id) }

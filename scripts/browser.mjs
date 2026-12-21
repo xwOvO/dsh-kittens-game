@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict'
-import { mkdirSync, mkdtempSync, rmSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { launchBrowser } from './platform.mjs'
 import { preview } from './dev.mjs'
 import { commit } from '../host/upstream.js'
+import { Session } from '../engine/session.js'
 import { source, advancedSave } from '../tests/source.mjs'
 
 assert.ok(source, 'Place the full pinned Web checkout in kittens/')
@@ -79,12 +80,31 @@ try {
   const next = await host.agent.inspect('Bonfire')
   assert.equal(next.resources[0].value, state.resources[0].value+1)
   await options()
-  await find('.kg-settings select').nth(1).selectOption('classic')
-  await find('.kg-root[data-theme=classic]').waitFor()
-  assert.equal(await page.evaluate(() => JSON.parse(localStorage.getItem('dsh-kittens-game.theme'))),'classic')
+  await find('.kg-settings select').first().waitFor()
+  assert.equal(await find('.kg-settings select').first().locator('option').count(),19)
+  assert.equal(await find('.kg-scheme option').count(),29)
+  assert.ok(await find('.kg-scheme option:disabled').count())
+  await find('.kg-settings select').nth(1).selectOption('default')
+  await find('.kg-root[data-theme=default]').waitFor()
+  assert.equal(await page.evaluate(() => JSON.parse(localStorage.getItem('dsh-kittens-game.hostTheme'))),false)
   await find('.kg-modal .kg-standard').first().click()
   const start = await find('textarea[aria-label=export]').inputValue()
   assert.ok(start.length>100)
+  const filenames = await find('.kg-modal a[download]').evaluateAll(links=>links.map(link=>link.download))
+  assert.equal(filenames[0],'Kittens Game.txt')
+  assert.match(filenames[1],/^Kittens Game - Run \d+ - .+\.txt$/)
+  assert.doesNotMatch(filenames[1],/[<>:"/\\|?*]/)
+  await page.waitForTimeout(500)
+  const download = page.waitForEvent('download')
+  await find('.kg-modal a[download]').last().click()
+  const downloaded = await download
+  const sample = new Session(source)
+  try {
+    const read = text => sample.runtime.g._parseLSSaveData(text).calendar
+    const date = cal => ((cal.year * 4 + cal.season) * 100 + cal.day)
+    assert.ok(date(read(readFileSync(await downloaded.path(),'utf8'))) > date(read(start)))
+  } finally { sample.runtime.dispose() }
+  assert.match(downloaded.suggestedFilename(),/^Kittens Game - Run \d+ - .+\.txt$/)
   await page.keyboard.press('Escape')
   await find('.kg-modal .kg-standard').nth(1).click()
   const importField = find('textarea[aria-label=import]')
@@ -95,28 +115,105 @@ try {
   assert.ok(await find('.kg-modal').isVisible())
   await importText('{}')
   await find('.kg-modal [role=alert]').waitFor()
-  await importText(advancedSave())
+  const pinnedSave = new Session(source,{save:advancedSave()})
+  try {
+    pinnedSave.runtime.g.diplomacy.get('zebras').pinned=true
+    await importText(pinnedSave.runtime.exportSave())
+  } finally { pinnedSave.runtime.dispose() }
   await find('.kg-modal').waitFor({state:'hidden'})
   await find('.kg-tabs button').nth(10).waitFor()
-  async function censusVisibility(open, trigger, sort) {
+  await find('.kg-root[data-theme=dark]').waitFor()
+  assert.equal(await find('.kg-root').evaluate(el=>getComputedStyle(el).colorScheme),'dark')
+  await options()
+  await find('.kg-settings select').nth(1).selectOption('grassy')
+  await find('.kg-root[data-theme=grassy]').waitFor()
+  const background = () => find('.kg-root').evaluate(el=>getComputedStyle(el).backgroundImage)
+  assert.notEqual(await background(),'none')
+  const hideBackground = find('.kg-flags label').filter({hasText:/隐藏背景图片/}).locator('input')
+  await hideBackground.click()
+  await page.waitForFunction(()=>getComputedStyle(document.querySelector('.kg-root')).backgroundImage==='none')
+  await hideBackground.click()
+  await page.waitForFunction(()=>getComputedStyle(document.querySelector('.kg-root')).backgroundImage!=='none')
+  // Exercise the host's inherited dark color scheme and check the new
+  // foregrounds against its actual background using sRGB canvas values.
+  await page.evaluate(()=>{
+    const style=document.documentElement.style
+    style.colorScheme='dark'
+    style.setProperty('--dsw-alias-bg-base','#151517')
+    style.setProperty('--dsw-alias-label-primary','#f9fafb')
+  })
+  await find('.kg-settings select').nth(1).selectOption('host')
+  await find('.kg-root[data-theme=host]').waitFor()
+  await page.keyboard.press('Escape')
+  const contrast = await page.evaluate(()=>{
+    const canvas=document.createElement('canvas')
+    canvas.width=canvas.height=1
+    const ctx=canvas.getContext('2d')
+    const sample=color=>{
+      ctx.clearRect(0,0,1,1); ctx.fillStyle=color;ctx.fillRect(0,0,1,1)
+      const pixels=ctx.getImageData(0,0,1,1).data
+      const [r,g,b]=[...pixels].slice(0,3).map(value=>{
+        const v=value/255
+        return v<=.04045?v/12.92:((v+.055)/1.055)**2.4
+      })
+      return .2126*r+.7152*g+.0722*b
+    }
+    const bg=sample(getComputedStyle(document.querySelector('.kg-root')).backgroundColor)
+    return ['[data-resource=unobtainium] .kg-res-name','[data-resource=antimatter] .kg-res-name',
+      '.kg-action.kg-limited .kg-buy','.kg-tabs button[aria-pressed=true]'].map(selector=>{
+        const el=document.querySelector(selector)
+        if (!el) return 0
+        const foreground=sample(getComputedStyle(el).color)
+        return (Math.max(foreground,bg)+.05)/(Math.min(foreground,bg)+.05)
+      })
+  })
+  assert.ok(contrast.every(ratio=>ratio>=4.5),'Host dark text contrast: '+contrast.join(', '))
+  await page.evaluate(()=>document.documentElement.removeAttribute('style'))
+  await options()
+  await find('.kg-settings select').nth(1).selectOption('default')
+  await find('.kg-root[data-theme=default]').waitFor()
+  await page.keyboard.press('Escape')
+  const pin = find('[data-pin="pinned:zebras"]')
+  await pin.waitFor()
+  await click('.kg-pins-toggle')
+  await pin.waitFor({state:'detached'})
+  await click('.kg-pins-toggle')
+  await pin.waitFor()
+  for (const tool of await find('.kg-stock-tools button[aria-pressed]').all()) await tool.click()
+  const fontSizes = () => find('.kg-stock table').evaluateAll(tables=>tables.map(table=>parseFloat(getComputedStyle(table).fontSize)))
+  // The table inherits its containing left column's size.
+  const sizes = await fontSizes()
+  await find('.kg-stock .kg-font button').first().click()
+  assert.ok((await fontSizes()).every((size,i)=>size>sizes[i]))
+  await find('.kg-stock .kg-font button').last().click()
+  assert.deepEqual(await fontSizes(),sizes)
+  for (const tool of await find('.kg-stock-tools button[aria-pressed]').all()) await tool.click()
+  async function selectView(tab, trigger, sort) {
     const response = page.waitForResponse(r => {
       if (r.request().method() !== 'POST') return false
       const { payload } = r.request().postDataJSON()
-      return payload?.op === 'census' && payload.open === open && (!sort || payload.view.sort === sort)
+      return payload?.op === 'view' && payload.view.tab === tab && (!sort || payload.view.sort === sort)
     })
     await trigger()
     const reply = await response
     assert.ok((await reply.json()).result.ok)
-    return reply.request().postDataJSON().payload.censusPanel
   }
   const censusHeading = '[data-section=census] .kg-heading'
-  const censusPanel = await censusVisibility(true,() => click('[data-tab=Village]'))
-  assert.ok(censusPanel)
-  assert.equal(await censusVisibility(true,() => find('.kg-census [data-filter=sort]').selectOption('favorite'),'favorite'),censusPanel)
-  assert.equal(await censusVisibility(false,() => click(censusHeading)),censusPanel)
+  await selectView('Village',() => click('[data-tab=Village]'))
+  await selectView('Village',() => find('.kg-census [data-filter=sort]').selectOption('favorite'),'favorite')
+  const viewChanges = []
+  const recordView = req => {
+    if (req.method() === 'POST' && req.postDataJSON()?.payload?.op === 'view') viewChanges.push(req)
+  }
+  page.on('request',recordView)
+  await click(censusHeading)
   assert.equal(await find('.kg-census').count(),0)
-  assert.equal(await censusVisibility(true,() => click(censusHeading),'favorite'),censusPanel)
-  assert.equal(await censusVisibility(false,() => click('[data-tab=Bonfire]')),censusPanel)
+  await click(censusHeading)
+  await find('.kg-census').waitFor()
+  await page.waitForTimeout(250)
+  page.off('request',recordView)
+  assert.equal(viewChanges.length,0,'collapsing a census does not leave the Village tab')
+  await selectView('Bonfire',() => click('[data-tab=Bonfire]'))
   await find('[data-tab=Bonfire][aria-pressed=true]').waitFor()
   const stock = find('[data-resource=catnip] .kg-res-name button')
   const edit = find('.kg-stock-tools button[aria-pressed]').first()
@@ -176,14 +273,17 @@ try {
   async function switchLanguage(lang) {
     await options()
     await find('.kg-settings select').first().selectOption(lang)
+    await find('.kg-settings > label').first().locator('button').click()
     await find('.kg-root[lang='+lang+']').waitFor()
-    await page.keyboard.press('Escape')
+    await find('.kg-modal').waitFor({state:'hidden'})
   }
   await switchLanguage('en')
   assert.equal(await find('.kg-menu').getByRole('button',{name:/Chat/}).count(),0)
   await checkLayout(680,502,'en')
   await checkLayout(902,532,'en')
   await checkLayout(1201,720,'en')
+  await switchLanguage('ja')
+  assert.notEqual(await find('.kg-menu button').first().innerText(),'Save')
   await switchLanguage('zh')
   await gutters.evaluate(style => style.remove())
   await page.setViewportSize({width:1360,height:760})
@@ -213,13 +313,13 @@ try {
   for (const event of imeKeys) {
     await page.getByText('kittens',{exact:true}).click()
     await gather.waitFor()
-    assert.equal(await find('.kg-root').getAttribute('data-theme'),'classic')
+    assert.equal(await find('.kg-root').getAttribute('data-theme'),'default')
     await gather.focus()
     assert.equal(await keydown(gather,event),false)
     await find('.kg-root').waitFor({state:'detached'})
   }
   assert.deepEqual(errors,[])
-  console.log('React and Worker verified · build, undo, pause, queue, proposal, import/export, 11 tabs, compact Chinese/English layouts, tooltips, restore, reset cancellation and Chinese/English chat shortcuts')
+  console.log('React and Worker verified · build, undo, pause, queue, proposal, import/export filenames, themes, dark contrast, 19 language choices, pinned section, shared left zoom, 11 tabs, compact Chinese/English layouts, tooltips, restore and chat shortcuts')
 } finally {
   await browser?.close()
   await host.close()

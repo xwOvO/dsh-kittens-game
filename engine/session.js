@@ -1,10 +1,8 @@
 import { randomUUID } from 'node:crypto'
 import { boot } from './runtime.js'
 import { catalog } from './catalog.js'
-import { sortCensus } from './census.js'
 import { inventory, settings, snapshot } from './snapshot.js'
-
-const censusLease = 3000
+import { isLanguage } from './source.js'
 
 function requireState(ok, reason = '操作已过期或当前不可用') {
   if (!ok) throw new Error(reason)
@@ -16,8 +14,10 @@ function canPropose(id) {
 
 function input(command) {
   return {
-    shiftKey: command.shift === true, ctrlKey: command.batch === true,
-    metaKey: false, altKey: false, preventDefault() {}, stopPropagation() {}
+    shiftKey: command.shift === true,
+    ctrlKey: command.ctrl === true,
+    metaKey: command.meta === true, altKey: command.alt === true,
+    preventDefault() {}, stopPropagation() {}
   }
 }
 
@@ -43,7 +43,7 @@ function queueCommand(g, command) {
   }
   const { index, type, id, count } = command
   const item = q.queueItems[index]
-  requireState(Number.isSafeInteger(index) && item?.type === type && item?.name === id && item.value === count)
+  requireState(Number.isSafeInteger(index) && item && item.type === type && item.name === id && item.value === count)
   switch (command.change) {
     case 'up': return requireState(q.pushFront(index))
     case 'down': return requireState(q.pushBack(index))
@@ -56,11 +56,19 @@ function queueCommand(g, command) {
 function option(runtime, cmd) {
   const { g, adapter } = runtime
   if (cmd.id === 'batchSize') {
-    requireState(Number.isInteger(cmd.value) && cmd.value > 0 && cmd.value < 10000)
-    g.opts.batchSize = cmd.value
+    requireState(typeof cmd.value === 'number' && Number.isFinite(cmd.value))
+    g.opts.batchSize = Math.max(1, Math.min(9999, cmd.value))
   } else if (cmd.id === 'notation') {
     requireState(adapter.notations.includes(cmd.value))
     g.opts.notation = cmd.value
+  } else if (cmd.id === 'scheme') {
+    requireState(g.ui.allSchemes.includes(cmd.value) && g.unlockedSchemes.includes(cmd.value))
+    g.toggleScheme(cmd.value)
+    return
+  } else if (cmd.id === 'relockSchemes') {
+    requireState(cmd.value === true)
+    g.unlockedSchemes = [...g.ui.defaultSchemes]
+    if (!g.unlockedSchemes.includes(g.colorScheme)) g.colorScheme = 'default'
   } else {
     requireState(typeof cmd.value === 'boolean' && settings(runtime).some(s => s.id === cmd.id))
     g.settings.set(cmd.id, cmd.value)
@@ -72,7 +80,7 @@ export class Session {
   constructor(source, record, persist = () => {}) {
     this.source = source
     this.persist = persist
-    this.runtime = boot(source, record)
+    this.runtime = boot(source, {save: record?.save, language: record?.language})
     try {
       validatePanels(this.runtime)
     } catch (error) {
@@ -81,9 +89,10 @@ export class Session {
     }
     this.lastSaved = record?.timestamp
     this.generation = randomUUID()
+    this.pageGeneration = this.generation
     this.revision = 0
-    this.censusPanels = new Map()
     this.proposal = null
+    this.backlog = 0
     this.runtime.signals.saved = false
   }
 
@@ -94,21 +103,23 @@ export class Session {
     }
   }
 
-  save(data) {
+  save(data, kind = 'auto') {
     const record = this.record(this.runtime, data)
     this.persist(record)
     this.lastSaved = record.timestamp
+    this.saveKind = kind
     this.runtime.signals.saved = false
   }
 
   // Only switch to a replacement after it has loaded, validated and saved.
-  replace(save, language, previous) {
+  replace(save, language, { previous } = {}) {
     const next = boot(this.source, { save, language })
     try {
       validatePanels(next)
-      const record = this.record(next)
+      const record = this.record(next, next.readSave() ?? next.serialize())
       this.persist(record, previous)
       this.lastSaved = record.timestamp
+      this.saveKind = 'manual'
       next.signals.saved = false
     } catch (error) {
       next.dispose()
@@ -117,64 +128,83 @@ export class Session {
     this.runtime.dispose()
     this.runtime = next
     this.generation = randomUUID()
+    this.pageGeneration = this.generation
     this.proposal = null
   }
 
-  sortVisibleCensus(sort) {
-    const { g } = this.runtime
-    if (!g.villageTab.visible || !g.science.get('civil').researched) return false
-    sortCensus(g.village.sim, sort)
-    return true
-  }
-
-  changeCensus({ censusPanel, open, view }) {
-    // A panel ID is local, ephemeral and unrelated to any DSH conversation.
-    requireState(typeof censusPanel === 'string' && /^[\w-]{1,64}$/.test(censusPanel) &&
-      (open === false || open === true && view.tab === 'Village'))
-    this.censusPanels.delete(censusPanel)
-    if (!open) return
-    const sort = ['favorite','color','variety'].includes(view.sort) ? view.sort : 'exp'
-    this.censusPanels.set(censusPanel, { sort, until:Date.now() + censusLease })
-    if (this.censusPanels.size > 16) this.censusPanels.delete(this.censusPanels.keys().next().value)
-    if (!this.runtime.signals.prompt && this.sortVisibleCensus(sort)) {
-      this.revision++
-      this.proposal = null
+  importSave(save) {
+    const rt = this.runtime
+    const next = boot(this.source, { save, language:rt.language, startup:false })
+    let record
+    try {
+      validatePanels(next)
+      record = this.record(next, next.importBlob())
+      this.persist(record, this.record(rt, rt.checkpoint()))
+    } catch (error) {
+      next.dispose()
+      throw error
     }
-  }
-
-  renewCensus({ censusPanel, view, generation }) {
-    if (!censusPanel || view?.tab !== 'Village' || generation !== this.generation) return
-    const panel = this.censusPanels.get(censusPanel)
-    if (panel) panel.until = Date.now() + censusLease
-  }
-
-  refreshCensus() {
-    if (!this.runtime.consumeCensusRefresh()) return
-    // Reads can renew a lease, but only a real upstream rebuild may change
-    // simulation order. The last census explicitly opened or changed wins.
-    const now = Date.now()
-    let active
-    for (const panel of this.censusPanels.values()) if (panel.until > now) active = panel
-    if (active) this.sortVisibleCensus(active.sort)
+    // Keep the existing game and its timers when the original importer runs.
+    // The isolated load also gives us a recoverable instance if the live
+    // page encounters an error after the validated save has been committed.
+    const old = rt.g
+    const {g} = next
+    g.ticks = old.ticks
+    g.ticksBeforeSave = old.ticksBeforeSave
+    g.isPaused = old.isPaused
+    g.pauseTimestamp = old.isPaused ? Date.now() : 0
+    for (const [i, handler] of g.timer.handlers.entries()) handler.phase = old.timer.handlers[i].phase
+    const messages = structuredClone(old.console.messages)
+    const counter = old.console.messageIdCounter
+    try {
+      rt.loadImport(record.save)
+      validatePanels(rt)
+      next.dispose()
+    } catch {
+      for (const message of g.console.messages) {
+        message.id = 'consoleMessage_' + (counter + Number(message.id.split('_').at(-1)))
+      }
+      g.console.messageIdCounter += counter
+      g.console.messages.unshift(...messages)
+      g.console.messages.splice(0, Math.max(0,g.console.messages.length - g.console.maxMessages))
+      g.msg(next.t('save.import.msg'))
+      next.selectView(rt.activeView, true)
+      rt.dispose()
+      this.runtime = next
+    }
+    this.lastSaved = record.timestamp
+    this.saveKind = 'manual'
+    this.runtime.signals.saved = false
+    this.generation = randomUUID()
+    this.proposal = null
   }
 
   tick() {
+    // The Web Worker keeps posting ticks while window.confirm blocks the
+    // page. They run as a backlog once the prompt is answered.
+    if (this.runtime.signals.prompt) { this.backlog++; return }
+    this.advance()
+  }
+
+  advance() {
     const rt = this.runtime
-    // The Web UI's window.confirm blocks the event loop. A pending prompt
-    // therefore freezes production, calendar, scheduled events and undo TTL
-    // until it is answered instead of letting ticks run behind the dialog.
-    if (rt.signals.prompt) return
     rt.g.tick()
-    this.refreshCensus()
-    if (rt.signals.reload) this.replace(rt.readSave(), rt.language, this.beforeReset)
+    if (rt.signals.reload) this.replace(rt.readSave(), rt.language, { previous: this.beforeReset })
     else if (rt.signals.saved) this.save(rt.readSave())
     if (this.proposal && this.proposal.expires <= Date.now()) this.proposal = null
   }
 
+  drainBacklog() {
+    while (this.backlog > 0 && !this.runtime.signals.prompt) {
+      this.backlog--
+      this.advance()
+    }
+  }
+
   state(view = {}) {
     const { state } = snapshot(this.runtime, view)
-    return { ...state, generation: this.generation, revision: this.revision,
-      lastSaved: this.lastSaved, proposal: this.proposal }
+    return { ...state, generation: this.generation, pageGeneration:this.pageGeneration, revision: this.revision,
+      lastSaved: this.lastSaved, saveKind: this.saveKind, availableUpdate: this.availableUpdate, proposal: this.proposal }
   }
 
   // Host-only API. Automation can recommend one ordinary purchase for manual review.
@@ -208,8 +238,10 @@ export class Session {
     requireState(state.tab === view.tab || !view.tab)
     const run = actions.get(cmd.id)
     requireState(run)
+    if (view.tab) this.runtime.selectView(view)
     const result = run(input(cmd))
-    requireState(result?.itemBought !== false || this.runtime.signals.prompt, result?.reason)
+    // A blocked policy only logs a message upstream; it does not fail the click.
+    requireState(result?.itemBought !== false || this.runtime.signals.prompt || result?.reason === 'blocked', result?.reason)
   }
 
   // Mutations are independent of the panel cache. Only an explicit export
@@ -219,14 +251,29 @@ export class Session {
     const rt = this.runtime
     const { g, signals } = rt
     requireState(cmd.generation === this.generation)
+    let clicks = 0
     if (cmd.clicks !== undefined) {
       requireState(Number.isSafeInteger(cmd.clicks) && cmd.clicks > 0 && cmd.clicks <= 10000)
-      g.stats.getStat('totalClicks').val += cmd.clicks
+      clicks = cmd.clicks
     }
+    // The Web counter listens on the document, after the click handler has
+    // finished (including any save it made).
+    const countClicks = () => { if (clicks) this.runtime.g.stats.getStat('totalClicks').val += clicks }
     // UI-only clicks must not invalidate proposals or execute gameplay.
-    if (op === 'clicks') return
-    if (op === 'census') return this.changeCensus({ ...cmd, view })
+    if (op === 'clicks') { countClicks(); return }
+    if (op === 'view') {
+      if (!signals.prompt && rt.selectView(view, cmd.reopen === true)) {
+        if (rt.activeView.tab === 'Village') {
+          this.revision++
+          this.proposal = null
+        }
+      }
+      countClicks()
+      return
+    }
     requireState(!signals.prompt || op === 'answer', '请先处理确认窗口')
+    const resetAction = op === 'reset' || op === 'wipe' ||
+      op === 'act' && ['reset:0', 'challenge:apply', 'challenge:ironWill'].includes(cmd.id)
     let exported
     switch (op) {
       case 'act': this.act(cmd, view); break
@@ -244,15 +291,15 @@ export class Session {
       case 'pause': g.togglePause(); break
       case 'clear': g.clearLog(); break
       case 'undo': requireState(g.undoChange); g.undo(); break
-      case 'save': this.save(); break
+      case 'save': this.save(undefined, 'manual'); break
       case 'export': exported = rt.exportSave(); break
       case 'import':
         requireState(cmd.confirmed === true && typeof cmd.save === 'string')
-        this.replace(cmd.save, rt.language, this.record())
+        this.importSave(cmd.save)
         break
       case 'language':
-        requireState(['en', 'zh'].includes(cmd.language))
-        this.replace(rt.serialize(), cmd.language)
+        requireState(isLanguage(cmd.language))
+        if (cmd.language !== rt.language) this.replace(rt.readSave(), cmd.language, { previous:this.record(rt, rt.checkpoint()) })
         break
       case 'filter': {
         const filter = g.console.filters[cmd.id]
@@ -268,8 +315,12 @@ export class Session {
         const prompt = signals.prompt
         requireState(prompt && prompt.id === cmd.id)
         signals.prompt = null
-        if (cmd.accept === true) this.beforeReset = this.record()
+        if (cmd.accept === true && prompt.backupOnAccept) {
+          this.beforeReset = this.record(rt, rt.checkpoint())
+        }
         prompt.answer(cmd.accept === true, String(cmd.text || '').slice(0, 128))
+        if (signals.prompt && prompt.backupOnAccept) signals.prompt.backupOnAccept = true
+        if (!signals.prompt) rt.resumeRedshift()
         break
       }
       default: throw new Error('不支持此操作')
@@ -277,12 +328,16 @@ export class Session {
     this.revision++
     if (op !== 'review') this.proposal = null
     if (rt === this.runtime) {
-      g.timer.updateScheduledEvents()
-      if (!signals.prompt) this.refreshCensus()
-      if (signals.reload) this.replace(rt.readSave(), rt.language, this.beforeReset)
-      else if (signals.saved) this.save(rt.readSave())
-      this.beforeReset = undefined
+      if (signals.prompt && resetAction) signals.prompt.backupOnAccept = true
+      if (!signals.prompt) {
+        g.timer.updateScheduledEvents()
+      }
+      if (signals.reload) this.replace(rt.readSave(), rt.language, { previous: this.beforeReset })
+      else if (signals.saved) this.save(rt.readSave(), 'manual')
+    this.beforeReset = undefined
     }
+    countClicks()
+    this.drainBacklog()
     return exported
   }
 

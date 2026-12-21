@@ -45,7 +45,7 @@ export function Tooltip({ target, host }) {
   const item = !detail && state.sections.flatMap(s => s.items).find(x => x.id === target.id || x.sell?.id === target.id)
   const current = state.queue?.tip?.id === target.id ? state.queue.tip : item?.sell?.id === target.id ? item.sell : item
   if (!current && !detail) return null
-  const en = state.language === 'en'
+  const en = !['zh','zht'].includes(state.language)
   // Translate by the actual tooltip height, including prices received after
   // the initial hover, so even a bottom-row tooltip stays inside the panel.
   const style = {
@@ -128,7 +128,7 @@ function Loadouts({ section, act }) {
 }
 
 const Section = memo(function Section({ section, group, tab, labels, collapsed, toggle, loadouts }) {
-  const { act, changeView, bindCensus } = useContext(Commands)
+  const { act, changeView } = useContext(Commands)
   const { title, note, items, toggles, rows, census, terms, meters, tables } = section
   if (tab === 'Stats') return <Statistics section={section}/>
   const multi = tab === 'Bonfire' && ['all','iw'].includes(group)
@@ -145,9 +145,9 @@ const Section = memo(function Section({ section, group, tab, labels, collapsed, 
     switch (group) {
       case 'all': return true
       case 'iw': return item.groups.some(g => g !== 'population')
-      case 'available': return !item.limited
-      case 'allEnabled': return item.enabled
-      case 'togglable': return item.togglable
+      case 'available': return !!item.filters?.available
+      case 'allEnabled': return !!item.filters?.allEnabled
+      case 'togglable': return !!item.filters?.togglable
       default: return item.groups.includes(group)
     }
   }
@@ -160,7 +160,9 @@ const Section = memo(function Section({ section, group, tab, labels, collapsed, 
     {!collapsed && <>
       {!before && flags}
       {loadouts && <Loadouts section={loadouts} act={act}/>}
-      {note && !census && <div className="kg-note">{note}{section.stars && <span className="kg-stars"> {section.stars}</span>}</div>}
+      {note && !census && <div className="kg-note" title={section.noteTip || undefined}
+        tabIndex={section.noteTip ? 0 : undefined}>{note}{section.noteTip && <span className="kg-help" aria-hidden="true">?</span>}
+        {section.stars && <span className="kg-stars"> {section.stars}</span>}</div>}
       {meters && <div className="kg-note" title={section.hint}>{meters.map(m =>
         <div key={m.label}>{m.label} <span className={m.warning ? 'kg-negative' : ''}>{m.value}</span> ({m.time})</div>)}</div>}
       {!!tables?.length && <div className="kg-materials">{tables.map(table => <div key={table.title}>
@@ -176,7 +178,7 @@ const Section = memo(function Section({ section, group, tab, labels, collapsed, 
       {!!items.length && <div className={'kg-buttons' + (multi && !terms ? '' : ' kg-single')}>
         {ordered.filter(filter).map(item => <ActionButton key={item.id} item={item}/>)}
       </div>}
-      {census ? <Census section={section} act={act} changeView={changeView} bindCensus={bindCensus} labels={labels}/> :
+      {census ? <Census section={section} act={act} changeView={changeView} labels={labels}/> :
         tab === 'Achievements' ? <Awards rows={rows}/> :
         rows?.map((row,i) => <div key={row.id || i} className="kg-data"><span>{row.label}</span><span>{row.value}</span></div>)}
     </>}
@@ -191,6 +193,7 @@ export function Main() {
 
 const Panel = memo(function Panel(state) {
   const { selectTab, act } = useContext(Commands)
+  const { send } = useContext(Game)
   const [closed, setClosed] = usePreference('panels', {})
   const toggle = React.useCallback((sections, collapse) => {
     if (state.tab === 'Trade') {
@@ -229,7 +232,10 @@ const Panel = memo(function Panel(state) {
       {!!state.groups.length && <nav className="kg-groups">
         <span className="kg-help" tabIndex={0} title={state.labels['mid.buildings.tip']}>?</span>
         <Links wrap separator=" · ">{state.groups.map(g =>
-          <button key={g.id} aria-pressed={g.id === group} onClick={() => setFilter(g.id)}>{g.label}</button>)}</Links>
+          <button key={g.id} aria-pressed={g.id === group} onClick={() => {
+            setFilter(g.id)
+            send({ op:'view', reopen:true })
+          }}>{g.label}</button>)}</Links>
       </nav>}
       {state.sections.map(section => section.id !== 'loadouts' && <Section tab={state.tab} section={section} group={group} key={section.id}
         labels={state.labels} collapsed={state.tab === 'Trade' ? !!section.collapsed : closed[state.tab+'/'+section.id] ?? !!section.collapsed} toggle={toggle}
@@ -244,12 +250,15 @@ const StockRow = memo(function StockRow({row:r, craft, edit, required}) {
   // too: it shows engineer output, consumption and depletion predictions.
   const focus = hover('resource:' + r.id)
   const toggle = () => act((craft ? 'hideCraft:' : 'hide:') + r.id)
-  return <tr data-resource={r.id} data-hidden={r.invisible} className={required ? 'kg-required' : ''}>
-    <td className={'kg-res-name kg-' + r.rarity} style={{color:r.color || undefined}}>
+  return <tr data-resource={r.id} data-hidden={r.invisible} data-engineered={r.engineered || undefined}
+    className={required ? 'kg-required' : ''}>
+    <td className={'kg-res-name kg-' + r.rarity} style={r.color ? {'--kg-resource-color':r.color} : undefined}>
       {edit && <input type="checkbox" aria-label={r.label} checked={!r.hidden} onChange={toggle}/>}
-      <button onClick={e => { if (edit || e.ctrlKey || e.metaKey) toggle() }} {...focus}>{r.label}</button>
+      <button title={r.label + ' · ' + r.display + (r.cap ? ' / ' + r.cap : '')}
+        onClick={e => { if (edit || e.ctrlKey || !craft && e.metaKey) toggle() }} {...focus}>{r.label}</button>
     </td>
-    <td className={craft ? '' : r.full ? 'kg-full' : r.nearFull ? 'kg-near-full' : ''} {...focus}>{r.display}</td>
+    <td data-special={craft ? undefined : r.special}
+      className={craft ? '' : r.full ? 'kg-full' : r.nearFull ? 'kg-near-full' : ''} {...focus}>{r.display}</td>
     {craft ? <td className="kg-quick">{r.shortcuts.map(shortcut =>
       <button key={shortcut.id} aria-label={shortcut.title} {...hover(shortcut.id)} onClick={() => act(shortcut.id)}>
         {shortcut.label}
@@ -263,17 +272,16 @@ const StockRow = memo(function StockRow({row:r, craft, edit, required}) {
   </tr>
 })
 
-function Table({ craft = false }) {
+function Table({ craft = false, zoom, setZoom }) {
   const { state, act, view } = useContext(Game)
   const key = craft ? 'craft' : 'stock'
   const [collapsed, collapse] = usePreference(key+'.closed',false)
   const [edit, setEdit] = useState(false)
-  const [zoom, setZoom] = usePreference(key+'.zoom',1)
   const l = state.labels
   const title = l[craft ? 'left.craft' : 'left.resources']
   const current = state.queue?.tip || (view.focus ? state.sections.flatMap(s => s.items).find(i => i.id === view.focus) : null)
   const rows = (craft ? state.crafts : state.main).filter(r => (edit || !r.hidden) && (craft || !r.invisible || state.showHidden))
-  return <div className="kg-stock" style={{ fontSize: zoom + 'em' }}>
+  return <div className="kg-stock">
     <div className={'kg-stock-tools' + (edit || collapsed ? ' kg-edit' : '')}>
       <button onClick={() => collapse(!collapsed)} title={title} aria-expanded={!collapsed}>{collapsed ? '▸ ' + title : '▾'}</button>
       <span>
@@ -283,8 +291,8 @@ function Table({ craft = false }) {
     </div>
     {!collapsed && <>
       {edit && <div className="kg-font">
-        <button onClick={() => setZoom(Math.min(1.35, zoom + .1))}>{l['left.font.inc']}</button>
-        <button onClick={() => setZoom(Math.max(.7, zoom - .1))}>{l['left.font.dec']}</button>
+        <button disabled={zoom >= 1.8} onClick={() => setZoom(Math.min(1.8, zoom + .1))}>{l['left.font.inc']}</button>
+        <button disabled={zoom <= .7} onClick={() => setZoom(Math.max(.7, zoom - .1))}>{l['left.font.dec']}</button>
       </div>}
       <table aria-label={title}><tbody>
         {rows.map(r => <StockRow key={r.id} row={r} craft={craft} edit={edit}
@@ -324,32 +332,43 @@ function TradeIcons({ trade }) {
 
 export function Resources() {
   const { state, act } = useContext(Game)
-  return <aside className="kg-resources">
-    <Table/>
+  const [zoom, setZoom] = usePreference('left.zoom', 1)
+  const [pinsClosed, setPinsClosed] = usePreference('pins.closed', false)
+  const pinned = state.pins.filter(p => p.id.startsWith('pinned:'))
+  const quick = state.pins.filter(p => !p.id.startsWith('pinned:'))
+  const renderPin = p => <div className="kg-pin" key={p.id}>
+    <button data-pin={p.id} aria-pressed={p.selected} onClick={() => act(p.id)}>
+      {p.trade && <TradeIcons trade={p.trade}/>}{p.label}
+    </button>
+  </div>
+  return <aside className="kg-resources" style={{'--kg-left-zoom':zoom}}>
+    <Table zoom={zoom} setZoom={setZoom}/>
     {state.warning && <p className="kg-negative">{state.labels['general.food.advisor.text']}</p>}
-    {state.pins.map(p => <div className="kg-pin" key={p.id}>
-      <button data-pin={p.id} aria-pressed={p.selected} onClick={() => act(p.id)}>
-        {p.trade && <TradeIcons trade={p.trade}/>}{p.label}
+    {quick.map(renderPin)}
+    {!!pinned.length && <div className="kg-pins">
+      <button className="kg-pins-toggle" aria-expanded={!pinsClosed} onClick={() => setPinsClosed(!pinsClosed)}>
+        {pinsClosed ? '▸ ' : '▾ '}{state.labels['left.trade']}
       </button>
-    </div>)}
-    {state.workshop && <Table craft/>}
+      {!pinsClosed && pinned.map(renderPin)}
+    </div>}
+    {state.workshop && <Table craft zoom={zoom} setZoom={setZoom}/>}
   </aside>
 }
 
-function Queue() {
+function Queue({ selected, setSelected }) {
   const { state, changeView, send, hover } = useContext(Game)
-  const [selected, setSelected] = useState('')
   const q = state.queue
-  const option = q.options.find(item => item.id === selected) ?? q.options[0]
+  const index = selected < q.options.length ? selected : 0
+  const option = q.options[index]
   const enqueue = e => send({ op: 'queue', change: 'add', type: q.source, id: option?.id, ...modifiers(e) })
   return <div className="kg-queue">
     <div className="kg-enqueue">
-    <select value={q.source} onChange={e => { setSelected(''); changeView({ queueType: e.target.value }) }} aria-label="类型">
+    <select value={q.source} onChange={e => { setSelected(0); changeView({ queueType: e.target.value }) }} aria-label="类型">
       {q.sources.map(s => <option key={s.id} value={s.id}>{s.label}</option>)}
     </select>
-    <select value={option?.id || ''} onChange={e => setSelected(e.target.value)} aria-label="项目">
+    <select value={option ? index : ''} onChange={e => setSelected(Number(e.target.value))} aria-label="项目">
       {!option && <option value="">-</option>}
-      {q.options.map(o => <option key={o.id} value={o.id}>{o.label}</option>)}
+      {q.options.map((o,i) => <option key={o.id} value={i}>{o.label}</option>)}
     </select>
     <button disabled={!option || q.length >= q.cap} onClick={enqueue}>{state.labels['queue.add']}</button>
     </div>
@@ -358,13 +377,12 @@ function Queue() {
     <div className={q.length >= q.cap ? 'kg-negative' : ''}>{q.title}</div>
     {q.items.map((item, i) => <div key={item.focus} className="kg-slot" data-limited={item.limited}>
       <span tabIndex={0} {...hover(item.focus)}>{item.label}</span> {item.count || ''}
-      {Object.entries({ remove:'-', drop:'x', down:'↓', up:'↑' }).map(([change, glyph]) =>
+      {!item.invalid && Object.entries({ remove:'-', drop:'x', down:'↓', up:'↑' }).map(([change, glyph]) =>
         (change === 'up' && !i || change === 'down' && i === q.items.length-1 || change === 'drop' && !item.count)
           ? null : <button key={change} data-change={change}
-            aria-label={state.language === 'en' ? {remove:'Remove one',drop:'Remove group',down:'Move down',up:'Move up'}[change] :
+            aria-label={!['zh','zht'].includes(state.language) ? {remove:'Remove one',drop:'Remove group',down:'Move down',up:'Move up'}[change] :
               {remove:'移除一个',drop:'移除整组',down:'下移',up:'上移'}[change]}
             onClick={() => send({ op:'queue', change, index:i, id:item.id, type:item.type, count:item.count })}>[{glyph}]</button>)}
-      {!i && q.eta && <small> ({q.eta})</small>}
     </div>)}
   </div>
 }
@@ -383,9 +401,9 @@ function historyRows(messages, fallback) {
 }
 
 function LogHistory({ messages, limit, label }) {
-  const rows = useMemo(() => historyRows(messages,label), [messages,label])
+  const rows = useMemo(() => historyRows(messages,label).slice(0, limit), [messages,label,limit])
   // The original leaves the newest rows unchanged and dims the final 15.
-  // Count the rendered date bars too, but don't discard any game messages.
+  // Count the rendered date bars as part of the visible history limit.
   const tail = 16
   const fadeStart = limit - tail
   return <div className="kg-entries" role="log" tabIndex={0} aria-label={label}>
@@ -401,11 +419,12 @@ function LogHistory({ messages, limit, label }) {
 export function Log({ centered, center }) {
   const { state, send, act, changeView, view, hover } = useContext(Game)
   const [filters, setFilters] = useState(false)
+  const [selected, setSelected] = useState(0)
   const l = state.labels
   const cal = state.calendar
   return <aside className="kg-log">
     <div className="kg-date">
-      <button className="kg-center" aria-pressed={centered} title={state.language === 'en' ? 'Toggle centered view' : '切换居中视图'}
+      <button className="kg-center" aria-pressed={centered} title={!['zh','zht'].includes(state.language) ? 'Toggle centered view' : '切换居中视图'}
         onClick={() => center(!centered)}>{centered ? '◂' : '▸'}</button>
       {cal.glyph && <span {...hover('calendar:cycle')} tabIndex={0} aria-label={cal.cycle}
         style={cal.cycleColor ? {color:cal.cycleColor} : undefined}>{cal.glyph} </span>}
@@ -415,9 +434,10 @@ export function Log({ centered, center }) {
       <button aria-pressed={!view.queue} onClick={() => changeView({ queue:false })}>{l['ui.log.link']}</button>
       {state.queue && <button aria-pressed={!!view.queue} onClick={() => changeView({ queue:true })}>{l['ui.queue.link']}</button>}
     </nav>
-    <div className="kg-observe">{cal.observe && <button onClick={() => act('observe')}>{l['navbar.observe']}</button>}</div>
-    {view.queue && state.queue?.items ? <Queue/> : <div className="kg-log-panel">
-      <div className="kg-intro">{l['console.intro']}</div>
+    <div className="kg-observe">{cal.observe && <button data-iron-will={cal.ironWillEvent || undefined}
+      title={cal.ironWillEvent ? l['calendar.msg.event'] : undefined} onClick={() => act('observe')}>{l['navbar.observe']}</button>}</div>
+    {view.queue && state.queue?.items ? <Queue selected={selected} setSelected={setSelected}/> : <div className="kg-log-panel">
+      <div className="kg-intro" data-april-fools={!!state.aprilFools}>{state.aprilFools || l['console.intro']}</div>
       <div className="kg-log-links">
         <button onClick={() => send({ op:'clear' })}>{l['ui.clear.log']}</button>
         {!!state.filters.length && <button aria-expanded={filters}

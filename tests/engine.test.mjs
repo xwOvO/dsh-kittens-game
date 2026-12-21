@@ -218,3 +218,169 @@ test('both compressed local saves and exported saves restore advanced progress',
     assert.equal(copy.s.runtime.g.village.getKittens(),expected)
   }
 })
+
+test('import tolerates Base64 whitespace and preserves pause, old messages and gift balance', integration, t => {
+  const writes = []
+  const { s, send, tick } = game(t, undefined, (...args) => writes.push(args))
+  const target = game(t)
+  target.s.runtime.g.calendar.year = 111
+  target.s.runtime.g.resPool.get('elderBox').value = 0
+  const exported = target.s.runtime.exportSave()
+  const pasted = '\uFEFF' + exported.slice(0,33) + ' \n\t' + exported.slice(33)
+
+  tick(7)
+  const old = s.runtime.g
+  old.msg('Prior event')
+  send('pause')
+  s.runtime.g.ticksBeforeSave = 17
+  const initialGeneration = s.generation
+  assert.throws(() => send('import',{confirmed:true,save:'{}'}))
+  assert.equal(s.generation,initialGeneration)
+  assert.equal(s.runtime.g.ticksBeforeSave,17)
+  assert.equal(writes.length,0)
+  const state = send('import',{confirmed:true,save:pasted})
+  const { g } = s.runtime
+  assert.equal(g,old,'the validated save is loaded through the existing game')
+  assert.equal(g.ticksBeforeSave,17)
+  assert.equal(g.calendar.year,111)
+  assert.equal(g.resPool.get('elderBox').value,0)
+  assert.equal(state.paused,true)
+  assert.ok(g.pauseTimestamp > 0)
+  assert.equal(state.messages[0].text,s.runtime.t('save.import.msg'))
+  assert.ok(state.messages.some(message => message.text === 'Prior event'))
+  assert.equal(new Set(state.messages.map(message => message.id)).size,state.messages.length)
+  assert.ok(writes.at(-1)[1], 'the original save is still backed up')
+  tick(10)
+  assert.equal(g.ticks,7)
+  send('pause')
+  tick(1)
+  assert.equal(g.ticks,8)
+
+  const startup = game(t,{save:exported}).s.runtime.g
+  if (startup.isEldermass()) assert.equal(startup.resPool.get('elderBox').value,1)
+})
+
+test('import preserves the queue clock and accepts entries the upstream queue will skip', integration, t => {
+  const {s, tick, send} = game(t)
+  const target = game(t)
+  const {g} = target.s.runtime
+  g.resPool.get('catnip').value = 100
+  g.time.queue.addToQueue('field','buildings',g.bld.get('field').label,{})
+  g.time.queue.queueItems.unshift(null)
+  const save = target.s.runtime.exportSave()
+  tick(4)
+  const live = s.runtime.g
+  const phase = live.timer.handlers.at(-1).phase
+  assert.ok(phase > 1)
+  const existingTicks = live.ticks
+  const state = send('import',{confirmed:true,save,view:{queue:true}})
+  assert.equal(s.runtime.g,live)
+  assert.equal(live.ticks,existingTicks)
+  assert.equal(live.timer.handlers.at(-1).phase,phase)
+  assert.ok(state.queue.items[0].invalid)
+  tick(phase - 1)
+  assert.equal(live.time.queue.queueItems.length,2)
+  tick(1)
+  assert.equal(live.time.queue.queueItems.length,1)
+  assert.equal(live.bld.get('field').val,0)
+  tick(10)
+  assert.equal(live.bld.get('field').val,1)
+  assert.equal(live.time.queue.queueLength(),0)
+})
+
+test('a failed import write leaves the live game and its timers intact', integration, t => {
+  const {s,gather,send,tick} = game(t,undefined,()=>{ throw new Error('disk write failed') })
+  const target = game(t)
+  gather(4)
+  tick(7)
+  const old = s.runtime
+  const {g} = old
+  const clock = [g.ticks,g.ticksBeforeSave,g.timer.handlers.at(-1).phase]
+  assert.throws(()=>send('import',{confirmed:true,save:target.s.runtime.exportSave()}),/disk write failed/)
+  assert.equal(s.runtime,old)
+  assert.equal(g.resPool.get('catnip').value,4)
+  assert.deepEqual([g.ticks,g.ticksBeforeSave,g.timer.handlers.at(-1).phase],clock)
+})
+
+test('an error in the live importer recovers the already validated and stored target', integration, t => {
+  const {s,send,tick} = game(t)
+  const target = game(t)
+  target.gather(10)
+  tick(4)
+  const old = s.runtime
+  old.g.msg('Existing log entry')
+  send('pause')
+  const phase = old.g.timer.handlers.at(-1).phase
+  old.loadImport = () => { throw new Error('live load failed') }
+  send('import',{confirmed:true,save:target.s.runtime.exportSave()})
+  assert.notEqual(s.runtime,old)
+  assert.equal(s.runtime.g.resPool.get('catnip').value,10)
+  assert.equal(s.runtime.g.ticks,4)
+  assert.equal(s.runtime.g.timer.handlers.at(-1).phase,phase)
+  assert.equal(s.runtime.g.isPaused,true)
+  assert.ok(s.runtime.g.console.messages.some(m=>m.text === 'Existing log entry'))
+})
+
+test('language reload uses the last saved progress and backs up the current game', integration, t => {
+  const writes = []
+  const {s, send, gather} = game(t,undefined,(...args)=>writes.push(args))
+  gather(5)
+  send('save')
+  gather(3)
+  send('language',{language:'en'})
+  assert.equal(s.runtime.g.resPool.get('catnip').value,5)
+  const backup = game(t,writes.at(-1)[1])
+  assert.equal(backup.s.runtime.g.resPool.get('catnip').value,8)
+  assert.equal(s.runtime.language,'en')
+})
+
+test('batch size follows the upstream input clamping, including fractional inputs', integration, t => {
+  const {s, send} = game(t)
+  for (const [value,expected] of [[10000,9999],[0,1],[2.5,2.5]]) {
+    send('option',{id:'batchSize',value})
+    assert.equal(s.runtime.g.opts.batchSize,expected)
+  }
+  assert.throws(()=>send('option',{id:'batchSize',value:'invalid'}))
+})
+
+test('game theme choices respect unlocks, relock, saved scheme and background setting', integration, t => {
+  const { s, send } = game(t)
+  const view = { options:true }
+  const { g } = s.runtime
+  const options = () => s.state(view).options.schemes
+  assert.equal(options().length,28)
+  assert.ok(options().find(scheme => scheme.id === 'default').unlocked)
+  assert.equal(options().find(scheme => scheme.id === 'gold').unlocked,false)
+  assert.throws(() => send('option',{view,id:'scheme',value:'gold'}))
+  const before = g.console.messages.length
+  g.ui.unlockScheme('gold')
+  g.ui.unlockScheme('gold')
+  assert.equal(g.console.messages.length,before+1)
+  assert.equal(options().find(scheme=>scheme.id==='gold').unlocked,true)
+  assert.ok(!g.ui.defaultSchemes.includes('gold'))
+  send('option',{view,id:'scheme',value:'gold'})
+  assert.equal(s.state().scheme,'gold')
+  assert.equal(send('option',{view,id:'hideBGImage',value:true}).hideBackground,true)
+  const copy = game(t,s.record())
+  assert.equal(copy.s.state().scheme,'gold')
+  assert.ok(copy.s.state(view).options.schemes.find(scheme=>scheme.id==='gold').unlocked)
+  send('option',{view,id:'relockSchemes',value:true})
+  assert.equal(s.state().scheme,'default')
+  assert.equal(options().find(scheme=>scheme.id==='gold').unlocked,false)
+})
+
+test('all Web game languages load with the selected dictionaries and can round-trip a save', integration, t => {
+  const {s,send} = game(t,{save:advancedSave()})
+  const view = {options:true}
+  const languages = s.state(view).options.languages.map(locale=>locale.id)
+  assert.equal(languages.length,19)
+  for (const language of languages) {
+    const state = send('language',{view,language})
+    assert.equal(state.language,language)
+    assert.ok(state.labels['menu.save'])
+    assert.ok(!state.labels['menu.save'].startsWith('$'))
+    assert.equal(s.record().language,language)
+    for (const tab of state.tabs) assert.equal(s.state({tab:tab.id}).tab,tab.id)
+  }
+  assert.throws(() => send('language',{language:'../en'}))
+})

@@ -44,7 +44,7 @@ export function useGameKeys(host, tabs, current, blocked, select) {
       } else if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
         next = tabs[tabs.findIndex(t => t.id === current) + (e.key === 'ArrowLeft' ? -1 : 1)]
       }
-      if (next && next.id !== current) select(next.id)
+      if (next) select(next.id)
     }
     doc.addEventListener('keyup', navigate)
     return () => doc.removeEventListener('keyup', navigate)
