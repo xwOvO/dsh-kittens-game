@@ -62,7 +62,10 @@ export function censusModel(runtime, view, register) {
         else refresh()
       }))
     }
-    if (k.job) controls.push(register(identity(k) + '/unassign', t(government ? 'village.btn.unassign' : 'village.btn.unassign.job'), () => {
+    // The leader can appear in both places. The government link must not
+    // replace the ordinary row action, which only refreshes the census.
+    if (k.job) controls.push(register(identity(k) + (government ? '/unassignLeader' : '/unassign'),
+      t(government ? 'village.btn.unassign' : 'village.btn.unassign.job'), () => {
       village.unassignJob(k)
       village.updateResourceProduction()
       if (government) g.render()

@@ -197,6 +197,51 @@ test('queue validates target and count before removal', integration, t => {
   assert.equal(send('queue', remove).queue.length, 0)
 })
 
+test('a late queue edit cannot remove an identical group that moved into its index', integration, t => {
+  const {s,send}=game(t)
+  const q=s.runtime.g.time.queue, view={queue:true}
+  q.queueItems=['field','hut','field','library'].map(name=>({name,type:'buildings',label:name,value:1}))
+  const state=()=>s.state(view).queue.items
+  const [a,h,b,l]=state()
+  assert.notEqual(a.token,b.token)
+  const edit=(change,index,item)=>send('queue',{view,change,index,...item})
+  // The other window moved the two indistinguishable fields past one another.
+  edit('up',2,b)
+  edit('up',1,b)
+  edit('down',1,a)
+  assert.throws(()=>edit('drop',2,b),/过期/)
+  assert.deepEqual(state().map(item=>item.token),[b,h,a,l].map(item=>item.token))
+  assert.equal(state()[0].id,state()[2].id)
+  edit('drop',0,b)
+  assert.deepEqual(state().map(item=>item.token),[h,a,l].map(item=>item.token))
+})
+
+test('pinned loadouts and rename defaults retain literal user text', integration, t => {
+  const {s,send}=game(t,{save:advancedSave()})
+  const {g}=s.runtime, view={tab:'Village'}
+  g.prestige.getPerk('engeneering').researched=true
+  const titles=['Build <Wood>','Build <Food> & supplies']
+  const presets=state=>state.sections.find(s=>s.id==='loadouts').items.filter(i=>i.links.length)
+  const rename=item=>send('act',{view,id:item.links.find(l=>l.id.endsWith('/editLinks/rename')).id}).prompt
+  const accept=(prompt,text)=>send('answer',{view,id:prompt.id,accept:true,text})
+  for (const title of titles) {
+    const item=presets(send('act',{view,id:'loadout:new'})).at(-1)
+    const prompt=rename(item)
+    assert.equal(prompt.input,true)
+    accept(prompt,title)
+    send('act',{view,id:item.links.find(l=>l.id.endsWith('/pinLink0')).id})
+  }
+  const state=s.state(view)
+  assert.deepEqual(state.pins.filter(pin=>pin.id.startsWith('pinned:loadout:')).map(pin=>pin.label),
+    titles.map(title=>s.runtime.t('left.loadout.do',[title])))
+  for (const [i,item] of presets(state).entries()) {
+    const prompt=rename(item)
+    assert.equal(prompt.text,titles[i])
+    accept(prompt,prompt.text)
+    assert.equal(g.village.loadoutController.loadouts[i].title,titles[i])
+  }
+})
+
 test('imports are validated in isolation, backups keep the previous save and stale actions fail', integration, t => {
   const writes = []
   const {s, tick, gather, send} = game(t, undefined, (...args) => writes.push(args))
@@ -375,7 +420,7 @@ test('import preserves the queue clock and accepts entries the upstream queue wi
   const {g} = target.s.runtime
   g.resPool.get('catnip').value = 100
   g.time.queue.addToQueue('field','buildings',g.bld.get('field').label,{})
-  g.time.queue.queueItems.unshift(null)
+  g.time.queue.queueItems.unshift(null,1)
   const save = target.s.runtime.exportSave()
   tick(4)
   const live = s.runtime.g
@@ -386,10 +431,12 @@ test('import preserves the queue clock and accepts entries the upstream queue wi
   assert.equal(s.runtime.g,live)
   assert.equal(live.ticks,existingTicks)
   assert.equal(live.timer.handlers.at(-1).phase,phase)
-  assert.ok(state.queue.items[0].invalid)
+  assert.deepEqual(Array.from(state.queue.items.slice(0,2),entry=>entry.invalid),[true,true])
   tick(phase - 1)
-  assert.equal(live.time.queue.queueItems.length,2)
+  assert.equal(live.time.queue.queueItems.length,3)
   tick(1)
+  assert.equal(live.time.queue.queueItems.length,2)
+  tick(10)
   assert.equal(live.time.queue.queueItems.length,1)
   assert.equal(live.bld.get('field').val,0)
   tick(10)

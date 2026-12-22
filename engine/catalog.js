@@ -17,9 +17,9 @@ export function catalog(runtime, view = {}, quote) {
     return { id, label: plain(label), enabled, prices: [], links: [],
       ...(description && { description: plain(description) }) }
   }
-  const toggle = (manager, key, label) => {
+  const toggle = (manager, key, label, refresh) => {
     const id = 'toggle:' + manager + ':' + key
-    actions.set(id, () => { g[manager][key] = !g[manager][key] })
+    actions.set(id, () => { g[manager][key] = !g[manager][key]; refresh?.() })
     return { id, label: plain(t(label)), checked: !!g[manager][key] }
   }
   function section(id, title, controls = [], extra = {}) {
@@ -91,7 +91,7 @@ export function catalog(runtime, view = {}, quote) {
       const w = g.workshop
       section('upgrades', t('workshop.upgradePanel.label'), list('upgrades', w.upgrades),
         { before: t('workshop.craft.effectiveness', [g.getDisplayValueExt(100 * g.getCraftRatio(), false, false, 0)]),
-          toggles: [toggle('workshop', 'hideResearched', 'workshop.toggleResearched.label')] })
+          toggles: [toggle('workshop', 'hideResearched', 'workshop.toggleResearched.label', adapter.refreshWorkshopBatches)] })
       if (g.science.get('construction').researched) {
         const items = w.crafts.filter(c => c.unlocked).map(c => model('craft:' + c.name, 'craft',
           { craft: c.name, name: c.label, prices: w.getCraftPrice(c) }))

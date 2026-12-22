@@ -97,6 +97,27 @@ function Modal({ title, close, cancel = close, children }) {
   </dialog>
 }
 
+function BatchSize({ value, change }) {
+  const field = useRef(null), shared = useRef(value)
+  const pending = useRef(0), editing = useRef(false)
+  const sync = useCallback(() => {
+    if (field.current && !editing.current && !pending.current) field.current.value = String(shared.current)
+  }, [])
+  useEffect(() => { shared.current = value; sync() }, [value,sync])
+  return <input ref={field} type="number" min="1" max="9999" defaultValue={value}
+    onBlur={() => { editing.current = false; sync() }}
+    onInput={event => {
+      const input = event.currentTarget
+      editing.current = input === input.ownerDocument.activeElement
+      const next = Math.max(1, Math.min(9999, Number(input.value)))
+      if (input.value !== String(next)) input.value = String(next)
+      pending.current++
+      const done = () => { pending.current--; sync() }
+      // A reply for an older keystroke must not replace an in-progress edit.
+      change(next).then(done,done)
+    }}/>
+}
+
 function Options({ theme, setHostTheme, close, cancel }) {
   const { state, send } = useContext(Game)
   const [mode, setMode] = useState('')
@@ -207,12 +228,7 @@ function Options({ theme, setHostTheme, close, cancel }) {
           {en ? 'Sync the official bulletin for the Silent Hills badge (anonymous read from kittensgame.com)'
             : '同步官网公告，用于判定 Silent Hills 徽章（匿名读取 kittensgame.com）'}
         </label>}
-        <label>{l['ui.option.batch.size']} <input type="number" min="1" max="9999" defaultValue={opts.batchSize}
-          onInput={e => {
-            const n = Math.max(1, Math.min(9999, Number(e.target.value)))
-            e.target.value = String(n)
-            update('batchSize', n)
-          }}/></label>
+        <label>{l['ui.option.batch.size']} <BatchSize value={opts.batchSize} change={n => update('batchSize',n)}/></label>
         {flags(true)}
         <button className="kg-relock" onClick={() => update('relockSchemes',true)}>{l['ui.option.scheme.relock']}</button>
         <p className="kg-muted">{en ? 'The plugin runs in a background Worker. Game telemetry is disabled.' :

@@ -45,6 +45,51 @@ test('a large simulated view is cached and incremental sync sends a tiny delta',
   assert.equal(session.stateCalls, callsAfterCheck, 'receiving a delta stays cached for the next poll')
 })
 
+test('a third pane four revisions behind still receives an incremental reply', () => {
+  const session = simulatedSession({resources:600,pad:200})
+  const updates = createUpdates(session)
+  const next = (view,after) => wire(updates.request({op:'state',view,after}))
+  const view = {}
+  const first = receiveFrame(null,next(view,''))
+  for (const current of [view,{focus:'resource-2'},view]) {
+    session.tick()
+    updates.advance()
+    next(current,first.cursor)
+  }
+  session.tick()
+  updates.advance()
+  // Two other windows may still have the same cursor, even after the first
+  // catch-up writes a newer frame to the shared history.
+  for (let i=0; i<2; i++) {
+    const reply=next(view,first.cursor)
+    assert.ok(reply.delta && !reply.state)
+    assert.ok(JSON.stringify(reply).length<512)
+    assert.deepEqual(receiveFrame(first,reply).state,wire(session.state(view)))
+  }
+})
+
+test('opening and closing optional details does not resend the late-game stock and panels', () => {
+  const session = simulatedSession({resources:600,detailLines:5,pad:200})
+  const updates = createUpdates(session)
+  const next=(view,after)=>wire(updates.request({op:'state',view,after}))
+  let view={}
+  let frame=receiveFrame(null,next(view,''))
+  const rows=frame.state.main
+  view={options:true,focus:'resource-2'}
+  const reply=next(view,frame.cursor)
+  assert.ok(!Array.isArray(reply.delta))
+  assert.ok(JSON.stringify(reply).length<4096)
+  frame=receiveFrame(frame,reply)
+  assert.deepEqual(frame.state,wire(session.state(view)))
+  assert.equal(frame.state.main,rows)
+  const closed=next({},frame.cursor)
+  assert.ok(JSON.stringify(closed).length<512)
+  frame=receiveFrame(frame,closed)
+  assert.deepEqual(frame.state,wire(session.state()))
+  assert.equal(frame.state.main,rows)
+  assert.ok(!Object.hasOwn(frame.state,'options'))
+})
+
 test('the built client bundle stays inside a deterministic size budget', () => {
   const code = readFileSync(new URL('../dist/client.js', import.meta.url))
   const gzip = gzipSync(code)

@@ -3,6 +3,7 @@ import { boot } from './runtime.js'
 import { catalog } from './catalog.js'
 import { inventory, settings, snapshot } from './snapshot.js'
 import { isLanguage } from './source.js'
+import { identity } from './census.js'
 
 function requireState(ok, reason = '操作已过期或当前不可用') {
   if (!ok) throw new Error(reason)
@@ -41,9 +42,12 @@ function queueCommand(g, command) {
     q.addToQueue(option.name, command.type, option.label, input(command))
     return
   }
-  const { index, type, id, count } = command
+  const { index, type, id, count, token } = command
   const item = q.queueItems[index]
-  requireState(Number.isSafeInteger(index) && item && item.type === type && item.name === id && item.value === count)
+  // Distinct groups can have the same name, type and count. Reject a late
+  // click if another pane moved the group, rather than editing its neighbor.
+  requireState(Number.isSafeInteger(index) && item && typeof item === 'object' &&
+    item.type === type && item.name === id && item.value === count && token === identity(item,'queue'))
   switch (command.change) {
     case 'up': return requireState(q.pushFront(index))
     case 'down': return requireState(q.pushBack(index))

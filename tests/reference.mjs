@@ -20,7 +20,7 @@ export async function reference(browser, copy, errors) {
   })
   await page.addInitScript(save => {
     if (!localStorage.getItem('com.nuclearunicorn.kittengame.savedata')) {
-      localStorage.setItem('com.nuclearunicorn.kittengame.savedata', save)
+      if (save != null) localStorage.setItem('com.nuclearunicorn.kittengame.savedata', save)
       localStorage.setItem('com.nuclearunicorn.kittengame.language', 'zh')
     }
   }, copy)

@@ -5,21 +5,31 @@ function changes(prev, next) {
   if (prev === next) return
   if (!prev || !next || typeof prev !== 'object' || typeof next !== 'object' ||
       Array.isArray(prev) !== Array.isArray(next)) return [next ?? null]
-  if (Array.isArray(next)) {
-    if (prev.length !== next.length) return [next]
-  } else if (Object.keys(prev).length !== Object.keys(next).length) return [next]
+  const array = Array.isArray(next)
+  if (array && prev.length !== next.length) return [next]
   let patch
-  for (const key in next) {
-    if (!Object.hasOwn(prev, key)) return [next]
-    const diff = next[key] === undefined && prev[key] !== undefined && !Array.isArray(next)
-      ? [] : changes(prev[key], next[key])
-    if (diff) (patch ??= {})[key] = diff
+  if (!array) {
+    // Opening options or hovering a resource adds an optional key, not a
+    // reason to resend all of the late-game stock and buttons.
+    for (const key of Object.keys(prev)) {
+      if (prev[key] !== undefined && (!Object.hasOwn(next,key) || next[key] === undefined)) {
+        (patch ??= Object.create(null))[key] = []
+      }
+    }
+  }
+  const keys = array ? next.keys() : Object.keys(next)
+  for (const key of keys) {
+    const before = Object.hasOwn(prev,key) ? prev[key] : undefined
+    const after = Object.hasOwn(next,key) ? next[key] : undefined
+    if (!array && after === undefined) continue // JSON omits undefined object fields.
+    const diff = array ? changes(before ?? null,after ?? null) : changes(before,after)
+    if (diff) (patch ??= Object.create(null))[key] = diff
   }
   return patch
 }
 
-// Six reusable views plus a short, shared history for clients whose timers
-// straddle a tick. Only snapshots enter either cache, never actions or exports.
+// Six reusable views and six recent frames leave room for three panes whose
+// reads straddle ticks, even when hover changes one of the views.
 export function createUpdates(session) {
   const views = new Map()
   const recent = new Map()
@@ -57,7 +67,7 @@ export function createUpdates(session) {
         }
         if (frame.cursor !== last?.cursor && key.length <= 512) {
           recent.set(frame.cursor,frame.state)
-          if (recent.size > 4) recent.delete(recent.keys().next().value)
+          if (recent.size > 6) recent.delete(recent.keys().next().value)
         }
       }
       views.delete(key)

@@ -387,14 +387,16 @@ function Queue({ selected, setSelected }) {
     <div><label><input type="checkbox" checked={q.sorted} onChange={() => send({ op: 'queue', change: 'sort' })}/>
       {state.labels['queue.alphabeticalToggle']}</label></div>
     <div className={q.length >= q.cap ? 'kg-negative' : ''}>{q.title}</div>
-    {q.items.map((item, i) => <div key={item.focus} className="kg-slot" data-limited={item.limited}>
+    {q.items.map((item, i) => <div key={item.token ?? item.focus} className="kg-slot"
+      data-queue-slot={item.token} data-limited={item.limited}>
       <span tabIndex={0} {...hover(item.focus)}>{item.label}</span> {item.count || ''}
       {!item.invalid && Object.entries({ remove:'-', drop:'x', down:'↓', up:'↑' }).map(([change, glyph]) =>
         (change === 'up' && !i || change === 'down' && i === q.items.length-1 || change === 'drop' && !item.count)
           ? null : <button key={change} data-web-keys="link" data-change={change}
             aria-label={!['zh','zht'].includes(state.language) ? {remove:'Remove one',drop:'Remove group',down:'Move down',up:'Move up'}[change] :
               {remove:'移除一个',drop:'移除整组',down:'下移',up:'上移'}[change]}
-            onClick={() => send({ op:'queue', change, index:i, id:item.id, type:item.type, count:item.count })}>[{glyph}]</button>)}
+            onClick={() => send({ op:'queue', change, index:i, id:item.id, type:item.type,
+              count:item.count, token:item.token })}>[{glyph}]</button>)}
     </div>)}
   </div>
 }

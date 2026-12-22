@@ -14,7 +14,7 @@ const dir = mkdtempSync(join(tmpdir(),'dsh-kittens-game-race-'))
 const gather = '[data-action=gather]'
 const stock = '[data-resource=catnip] td:nth-child(2)'
 const errors = []
-let browser, host, loseAck = false, slowHover = false, sent = 0
+let browser, host, heldDrop, loseAck = false, slowHover = false, slowBatchReply = false, sent = 0
 async function open() {
   const page = await browser.newPage({locale:'zh-CN',viewport:{width:902,height:532}})
   page.setDefaultTimeout(10000)
@@ -35,6 +35,17 @@ async function open() {
         }
       }
       if (slowHover && payload.op === 'state' && payload.view.focus) await delay(75)
+      if (slowBatchReply && payload.op === 'option' && payload.id === 'batchSize' && payload.value === 12) {
+        const res = await route.fetch()
+        await delay(600) // The other window sees 12 while the editor already holds its next draft.
+        return route.fulfill({response:res})
+      }
+      if (heldDrop && payload.op === 'queue' && payload.change === 'drop') {
+        const gate = heldDrop
+        heldDrop = null
+        gate.arrive()
+        await gate.wait
+      }
     }
     return route.continue()
   })
@@ -114,6 +125,71 @@ try {
   await other.reload()
   await other.locator('.kg-tabs button').nth(10).waitFor()
   assert.equal((await host.agent.inspect('Bonfire')).revision,1)
+  for (const panel of [page,other]) {
+    await panel.locator('.kg-menu button').nth(1).click()
+    await panel.locator('.kg-modal summary').click()
+  }
+  const batch = panel => panel.getByRole('spinbutton')
+  const displays = (panel,value) => panel.waitForFunction(value =>
+    document.querySelector('.kg-modal input[type=number]')?.value === value,String(value))
+  await batch(page).fill('7')
+  await displays(other,7)
+  slowBatchReply = true
+  await batch(page).fill('12')
+  await batch(page).fill('123')
+  await displays(other,12)
+  assert.equal(await batch(page).inputValue(),'123')
+  await displays(other,123)
+  await batch(page).blur()
+  await displays(page,123)
+  await batch(other).focus()
+  await batch(page).fill('7')
+  await displays(other,7) // Merely focusing the shared input must not stale it.
+  console.log('Verified shared batch size · updates idle and focused clean panes; delayed replies leave the typing pane intact')
+  for (const panel of [page,other]) await panel.locator('.kg-modal-heading button').click()
+  const pause=page.locator('.kg-log-links small button').first()
+  if ((await pause.innerText()).includes('暂停')) await pause.click()
+  await pause.filter({hasText:'恢复'}).waitFor()
+  for (const panel of [page,other]) await panel.locator('.kg-log nav button').nth(1).click()
+  const slot = panel => panel.locator('[data-queue-slot]')
+  const order = panel => slot(panel).evaluateAll(rows=>rows.map(row=>row.dataset.queueSlot))
+  const waitOrder = (panel,expected) => panel.waitForFunction(expected =>
+    JSON.stringify(Array.from(document.querySelectorAll('[data-queue-slot]'),row=>row.dataset.queueSlot)) === JSON.stringify(expected),expected)
+  while (await slot(page).count()) {
+    const length=await slot(page).count()
+    await slot(page).first().locator('[data-change=drop]').click()
+    await page.waitForFunction(n=>document.querySelectorAll('[data-queue-slot]').length===n,length-1)
+  }
+  for (const index of [0,1,0,2]) {
+    const length=await slot(page).count()
+    await page.locator('.kg-enqueue select').nth(1).selectOption({index})
+    await page.locator('.kg-enqueue button').click()
+    await page.waitForFunction(n=>document.querySelectorAll('[data-queue-slot]').length===n,length+1)
+  }
+  assert.equal(await slot(page).nth(0).locator('span').first().innerText(),
+    await slot(page).nth(2).locator('span').first().innerText())
+  const [first,separator,second,tail]=await order(page)
+  await waitOrder(other,[first,separator,second,tail])
+  let arrive,release
+  const arrived=new Promise(resolve=>{arrive=resolve})
+  heldDrop={arrive,wait:new Promise(resolve=>{release=resolve})}
+  try {
+    await slot(page).nth(2).locator('[data-change=drop]').click()
+    await Promise.race([arrived,delay(2000).then(()=>{throw new Error('Did not intercept queue edit')})])
+    await slot(other).nth(2).locator('[data-change=up]').click()
+    await waitOrder(other,[first,second,separator,tail])
+    await slot(other).nth(1).locator('[data-change=up]').click()
+    await waitOrder(other,[second,first,separator,tail])
+    await slot(other).nth(1).locator('[data-change=down]').click()
+    await waitOrder(other,[second,separator,first,tail])
+  } finally { release() }
+  await page.locator('.kg-error').filter({hasText:'过期'}).waitFor()
+  await waitOrder(page,[second,separator,first,tail])
+  await waitOrder(other,[second,separator,first,tail])
+  await page.locator('.kg-error button').click()
+  await slot(page).first().locator('[data-change=drop]').click()
+  await waitOrder(other,[separator,first,tail])
+  console.log('Verified a delayed queue click cannot delete a different identical group after cross-window reordering')
   for (const p of [page,other]) assert.equal(await p.locator('.kg-error').count(),0)
   assert.deepEqual(errors,[])
   console.log('Verified late save · live import across panels, 55 rapid hovers with delayed responses, independent tabs and reload')

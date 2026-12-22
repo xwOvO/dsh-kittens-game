@@ -93,7 +93,7 @@ test('a slow panel catches up by delta across two missed frames without unbounde
   const update = slow()
   assert.ok(update.reply.delta && !update.reply.state)
   assert.ok(JSON.stringify(update.reply).length < JSON.stringify(update.state).length / 5)
-  for (let i=0; i<5; i++) fast({}, {op:'clear'})
+  for (let i=0; i<6; i++) fast({}, {op:'clear'})
   assert.ok(slow().reply.state)
 })
 

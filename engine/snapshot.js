@@ -138,9 +138,9 @@ function resources(runtime, actions, focus) {
       })
     }
   }
-  function pin(id, label, fn, extra) {
+  function pin(id, label, fn, {literal = false, ...extra} = {}) {
     actions.set(id, fn)
-    pins.push({ id, label: plain(label), ...extra })
+    pins.push({ id, label: literal ? String(label ?? '') : plain(label), ...extra })
   }
   const hunts = g.village.getMaxHuntAmt()
   const times = n => ' (' + g.getDisplayValueExt(n, false, false, 0) + ' ' + t(n === 1 ? 'left.hunt.time' : 'left.hunt.times') + ')'
@@ -163,8 +163,9 @@ function resources(runtime, actions, focus) {
     pin('pinned:' + race.name, t('left.trade') + ' ' + race.title, () => g.diplomacy.tradeAll(race), {trade})
   }
   for (const l of g.village.loadoutController.loadouts) {
+    // Player names are text, not upstream markup. Keep names distinguishable.
     if (l.pinned) pin('pinned:' + identity(l,'loadout'), t('left.loadout.do', [l.title]),
-      () => l.setLoadout(true), {selected:!!l.lastSelected})
+      () => l.setLoadout(true), {literal:true, selected:!!l.lastSelected})
   }
   const calendar = g.calendar
   const winter = calendar.daysPerSeason - (calendar.getCurSeason().name === 'winter' ? calendar.day : 0)
@@ -191,9 +192,10 @@ function queueState(runtime, view) {
   const options = entries.map(o => ({ id: o.name, label: plain(o.label) }))
   let tip
   const items = q.queueItems.map((entry, index) => {
-    if (!entry) return { invalid:true, label:'???', focus:'queue:' + index + ':invalid' }
+    if (!entry || typeof entry !== 'object') return { invalid:true, label:'???', focus:'queue:' + index + ':invalid' }
+    const token = identity(entry,'queue')
     const item = { id: entry.name, type: entry.type, count: entry.value, label: plain(entry.label),
-      focus: 'queue:' + index + ':' + entry.type + ':' + entry.name }
+      token, focus:token + ':' + index }
     tip = describeQueue(runtime, entry, item, view) || tip
     return item
   })
@@ -238,7 +240,8 @@ export function snapshot(runtime, view = {}) {
     ...(aprilFools && { aprilFools: plain(t('console.intro.zebra')) }),
     paused: g.isPaused, undo: !!g.undoChange,
     undoDescription: g.undoChange ? plain(g.undoChange.getEventDescription(g.undoChange.events[0])) : '',
-    prompt: prompt && { id: prompt.id, title: plain(prompt.title), text: plain(prompt.text), input: !!prompt.input },
+    prompt: prompt && { id: prompt.id, title: plain(prompt.title),
+      text: prompt.input ? String(prompt.text ?? '') : plain(prompt.text), input: !!prompt.input },
     labels: runtime.labels ??= Object.fromEntries(labels.map(key => [key, plain(runtime.messages[key] || key)])),
     calendar: { date: plain(date), observe, ironWillEvent: observe && g.ironWill,
       fullYear: plain(fullYear),

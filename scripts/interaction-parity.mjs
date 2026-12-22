@@ -37,10 +37,10 @@ async function tap(page, control) {
   } finally { await cdp.detach() }
 }
 
-async function pair(save, test) {
+async function pair(save, test, {fresh = false} = {}) {
   const s = new Session(source, save && {save})
   const referenceErrors = [], referenceStacks = []
-  const web = await reference(browser,save || s.record().save,referenceErrors)
+  const web = await reference(browser,fresh ? undefined : save || s.record().save,referenceErrors)
   web.on('pageerror',e=>referenceStacks.push(e.stack))
   const ui = await browser.newPage({locale:'zh-CN',viewport:{width:1360,height:760},serviceWorkers:'block'})
   const frames = createUpdates(s), commands = []
@@ -76,7 +76,93 @@ async function pair(save, test) {
   } finally { await ui.context().close(); await web.context().close(); s.runtime.dispose() }
 }
 
+async function firstVillage({s,g,web,ui,same,commands}) {
+  // Use the same random stream and real ticks, not injected stock, unlocks or cats.
+  await same(()=>{
+    let seed=117
+    Math.random=()=>((seed=Math.imul(seed,1664525)+1013904223|0)>>>0)/4294967296
+    return true
+  })
+  const progress = g => ({
+    resources:['catnip','wood','science'].map(id=>g.resPool.get(id).value),
+    buildings:g.bld.buildingsData.filter(b=>b.val).map(b=>[b.name,b.val]),
+    jobs:g.village.jobs.filter(j=>j.value).map(j=>[j.name,j.value]),
+    kittens:g.village.getKittens(), free:g.village.getFreeKittens(),
+    deaths:g.deadKittens, studied:g.science.techs.filter(t=>t.researched).map(t=>t.name),
+    tabs:g.tabs.filter(t=>t.visible).map(t=>t.tabId), clicks:g.stats.getStat('totalClicks').val
+  })
+  const tick = count => same((g,count)=>{for(let i=0;i<count;i++)g.tick();return g.ticks},count)
+  const grow = async (ready,max = 50) => {
+    for (let i=0;i<max && !ready();i++) await tick(200)
+    assert.ok(ready(),'the next step must be reachable through production and the game clock')
+    return same(progress)
+  }
+  const stock = (name,amount) => grow(()=>g.resPool.get(name).value>=amount)
+  const select = async id => {
+    await web.locator('a.tab.'+id).click()
+    await ui.locator('[data-tab='+id+']').click()
+    await ui.locator('[data-tab='+id+'][aria-pressed=true]').waitFor()
+  }
+  async function action(id,modifiers = []) {
+    const enabled = await web.evaluate(id=>{
+      const [type,arg]=id.split(':')
+      const button = type==='refine' ? game.bldTab.children[1] :
+        type==='buildings' ? game.bldTab.children.find(b=>b.opts.building===arg) :
+        type==='job' ? game.villageTab.buttons.find(b=>b.opts.job===arg) :
+        game.libraryTab.buttons.find(b=>b.opts.id===arg)
+      button.domNode.dataset.openingAction=id
+      return button.model.enabled
+    },id)
+    assert.ok(enabled,'Web must be able to perform '+id)
+    const count=()=>commands.filter(c=>c.op==='act' && c.id===id).length
+    const before=count()
+    await web.locator('[data-opening-action="'+id+'"]').click({modifiers})
+    await ui.locator('[data-action="'+id+'"]').click({modifiers})
+    await until(()=>count()===before+1)
+    await web.evaluate(()=>document.querySelectorAll('[data-opening-action]').forEach(el=>delete el.dataset.openingAction))
+    await tick(1)
+    return same(progress)
+  }
+  assert.deepEqual((await same(progress)).tabs,['Bonfire'])
+  await web.evaluate(()=>{for(let i=0;i<130;i++)game.bldTab.children[0].domNode.click()})
+  await ui.locator('[data-action=gather]').evaluate(el=>{for(let i=0;i<130;i++)el.click()})
+  await until(()=>commands.filter(c=>c.op==='act' && c.id==='gather').length===130)
+  await tick(1)
+  // The original tests Control/Command modifiers; Command also produces a
+  // normal primary click on macOS rather than opening its context menu.
+  await action('buildings:field',['Meta'])
+  await stock('catnip',760);await action('buildings:field',['Meta'])
+  await stock('catnip',1700);await action('buildings:field',['Meta'])
+  await stock('catnip',1910)
+  for (let i=0;i<18;i++) await action('refine')
+  await action('buildings:hut')
+  assert.ok((await action('buildings:hut')).tabs.includes('Village'))
+  await grow(()=>g.village.getFreeKittens()>=2)
+  await select('Village');await action('job:woodcutter');await action('job:woodcutter')
+  await stock('wood',54);await select('Bonfire')
+  assert.ok((await action('buildings:library')).tabs.includes('Science'))
+  await action('buildings:library')
+  await grow(()=>g.village.getFreeKittens()>=2)
+  await select('Village');await action('job:scholar');await action('job:scholar')
+  await stock('science',30);await select('Science')
+  assert.ok((await action('tech:calendar')).tabs.includes('Time'))
+  await stock('science',100)
+  assert.ok((await action('tech:agriculture')).studied.includes('agriculture'))
+  await grow(()=>g.village.getFreeKittens()>0)
+  await select('Village')
+  assert.ok((await action('job:farmer')).jobs.some(([id,n])=>id==='farmer' && n===1))
+  await web.locator('#save-link').click();await ui.locator('.kg-menu button').first().click()
+  await until(()=>commands.some(c=>c.op==='save'))
+  const saved = await web.evaluate(()=>LCstorage['com.nuclearunicorn.kittengame.savedata'])
+  assert.ok(saved && s.runtime.readSave())
+  const restored=[new Session(source,{save:saved}),new Session(source,{save:s.runtime.readSave()})]
+  try { assert.deepEqual(plain(progress(restored[0].runtime.g)),plain(progress(restored[1].runtime.g))) }
+  finally { for (const copy of restored) copy.runtime.dispose() }
+  console.log('Fresh Web and React agree through gathering, production, first births, jobs, Science, Calendar, Agriculture, and saved progress.')
+}
+
 try {
+  await pair(null,firstVillage,{fresh:true})
   await pair(null,async ({g,web,ui,same}) => {
     const library = ui.locator('[data-action="buildings:library"]')
     const unlocked = g => g.bld.get('library').unlocked
@@ -307,13 +393,58 @@ try {
     await webPlus.hover();await uiPlus.hover()
     await webMenu.getByText('[+5]',{exact:true}).waitFor()
     await uiMenu.getByText('[+5]',{exact:true}).waitFor()
-    await tab('Workshop')
+    await web.locator('.tabInner.Workshop #toggleResearched').click()
+    await ui.locator('.kg-frame .kg-before .kg-toggles input[type=checkbox]').click()
     await until(()=>uiMenu.count().then(n=>n===0))
     assert.equal(await web.evaluate(()=>Object.hasOwn(
       game.workshopTab.craftBtns.find(b=>b.craftName==='beam').assignCraftLinks,'assign5'
     )),false)
-    console.log('Web and React agree: engineer +/- hover and click behavior; the batch list rebuilds with the Workshop, not on worker-count polling.')
+    console.log('Web and React agree: engineer +/- hover and click behavior; the batch list rebuilds on Hide researched, not on worker-count polling.')
   })
+  for (const government of [false,true]) {
+    await pair(null,async ({g,web,ui,same,tab})=>{
+      await same(g=>{
+        g.isPaused=true;g.ironWill=false;g.villageTab.visible=true
+        g.science.get('civil').researched=true
+        const job=g.village.getJob('woodcutter')
+        job.unlocked=true
+        const sim=g.village.sim
+        while (sim.kittens.length<9) sim.addKitten()
+        g.village.assignJob(job,1)
+        const leader=sim.kittens.find(k=>k.job==='woodcutter')
+        leader.exp=1800
+        g.village.makeLeader(leader)
+        return g.village.getKittens()
+      })
+      await tab('Village')
+      const current=()=>web.evaluate(()=>Object.keys(
+        game.villageTab.buttons.find(b=>b.opts.job==='woodcutter').assignLinks
+      ))
+      const menu=ui.locator('[data-link="job:woodcutter/assignLinks/assign"]').locator('xpath=following-sibling::div')
+      assert.deepEqual(await current(),['assign','assignall'])
+      assert.equal(await menu.locator('button').count(),1)
+      await same(g=>{g.village.sim.addKitten();g.village.sim.addKitten();g.ui.update();return g.village.getKittens()})
+      await until(()=>ui.locator('[data-tab=Village]').innerText().then(t=>t.includes('(10)')))
+      assert.deepEqual(await current(),['assign','assignall'])
+      assert.equal(await menu.locator('button').count(),1)
+      if (government) {
+        await web.evaluate(()=>{
+          game.villageTab.censusPanel.census.unassignLeaderJobHref.dataset.testUnassign='leader'
+        })
+        await web.locator('[data-test-unassign=leader]').click()
+        await ui.locator('.kg-government [data-control$="/unassignLeader"]').click()
+      } else {
+        await web.locator('.census-block.simLeader .unassignHref').click()
+        await ui.locator('.kg-kitten [data-control$="/unassign"]').click()
+      }
+      await until(()=>g.village.getJob('woodcutter').value===0)
+      assert.deepEqual(await same(g=>[g.village.leader.job,g.village.getFreeKittens()]),[null,11])
+      const expected=government?['assign','assign5','assignall']:['assign','assignall']
+      assert.deepEqual(await current(),expected)
+      await until(()=>menu.locator('button').count().then(n=>n===expected.length-1))
+      console.log('Web and React agree: leader unassign from '+(government?'Government rebuilds the whole village.':'the census row only refreshes the census.'))
+    })
+  }
   await pair(null,async ({g,web,ui,same,commands}) => {
     const original = web.locator('#game .btn').first()
     const gather = ui.locator('[data-action=gather]')

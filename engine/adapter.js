@@ -208,6 +208,7 @@ export function createAdapter(ctx, g, config, viewRandom = fn => fn()) {
     },
     maxReserved, fractured,
     buildingRows, buildingFilters: id => buildingFilters.get(id)?.flags ?? outsideFilter,
+    refreshWorkshopBatches: captureEngineerBatches,
     batchLinks(id) {
       if (id.startsWith('job:')) return jobsBatches?.get(id.slice(4))
       if (id.startsWith('craft:')) return engineerBatches?.get(id.slice(6))
