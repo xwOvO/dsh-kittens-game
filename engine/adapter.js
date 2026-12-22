@@ -1,6 +1,9 @@
 import { collectLines, createDeclarations, setChecked } from './definitions.js'
 import { censusPage } from './census.js'
 
+// The pane identity is advisory, bounded and never persisted in a save.
+export const paneKey = pane => typeof pane === 'string' && /^[\w-]{1,48}$/.test(pane) ? pane : ''
+
 function required(value, name) {
   if (!value) throw new Error('上游接口不兼容 · ' + name)
   return value
@@ -174,6 +177,41 @@ export function createAdapter(ctx, g, config, viewRandom = fn => fn()) {
       return [craft.name,{assignCraftLinks,unassignCraftLinks}]
     }))
   }
+  // An ordinary Web update changes visibility but doesn't replace a link
+  // closure, except for a changed dynamic title. DSH panes enter their tabs
+  // independently, even though their stock and clock are shared.
+  const panes = new Map()
+  const timeBatchButtons = panelButtons(g.timeTab.cfPanel,'chronoforge').filter(([key]) => typeof key === 'number')
+  function updateBatchAnchors(rebuild,onlyPane) {
+    let timeModels, tears
+    for (const [key,pane] of panes) {
+      if (onlyPane !== undefined && onlyPane !== key) continue
+      if (pane.tab === 'Time' && g.timeTab.visible) {
+        timeModels ??= timeBatchButtons.map(([key,b]) => ['chronoforge:'+key,b.controller.fetchModel(b.opts)])
+        for (const [id,m] of timeModels) {
+          const prior = !rebuild && pane.anchors[id]
+          pane.anchors[id] = captureAnchors(g,id,m,prior)
+        }
+      }
+      if (pane.tab === 'Religion' && g.religionTab.visible && rebuild) {
+        if (tears === undefined) {
+          const button = declarations(g.religionTab).refineBtn
+          tears = button ? button.controller.fetchModel(button.opts) : null
+        }
+        pane.anchors['religion:refineBtn'] = tears && captureAnchors(g,'religion:refineBtn',tears)
+      }
+    }
+  }
+  function observePane(id,tab,reopen) {
+    id = paneKey(id)
+    const prior = panes.get(id)
+    if (tab !== 'Time' && tab !== 'Religion') { panes.delete(id); return }
+    if (prior?.tab === tab && !reopen) return
+    panes.delete(id)
+    panes.set(id,{tab,anchors:{}})
+    if (panes.size > 8) panes.delete(panes.keys().next().value)
+    updateBatchAnchors(true,id)
+  }
   return {
     notations: [...config.notations],
     census: {
@@ -207,6 +245,13 @@ export function createAdapter(ctx, g, config, viewRandom = fn => fn()) {
       }
     },
     maxReserved, fractured,
+    observePane, updateBatchAnchors,
+    clearBatchAnchors() { for (const pane of panes.values()) pane.anchors = {} },
+    batchIntent(id,key,entry,model,pane,quantity) {
+      const anchor = panes.get(paneKey(pane))?.anchors[id]?.[key]
+      return anchor?.title === entry.title ? {quantity:anchor.quantity,selection:anchor.enabled}
+        : {quantity,selection:!!model.enabled}
+    },
     buildingRows, buildingFilters: id => buildingFilters.get(id)?.flags ?? outsideFilter,
     refreshWorkshopBatches: captureEngineerBatches,
     batchLinks(id) {
@@ -225,8 +270,8 @@ export function createAdapter(ctx, g, config, viewRandom = fn => fn()) {
         if (refreshed || !renderedCensus) {
           const selected = {
             sort:view.sort,
-            job:view.job === 'unemployed' || g.village.jobs.some(j => j.unlocked && j.name === view.job) ? view.job : '',
-            trait:g.village.traits.some(t => t.name === view.trait) ? view.trait : ''
+            job:view.job,
+            trait:view.trait
           }
           renderedCensus = { selected, requested:view.census || 0,
             page:censusPage(g.village.sim.kittens,{matches},selected,view.census) }
@@ -470,15 +515,28 @@ export function buildingStage(g, name) {
   return raw?.stages ? raw.stage : undefined
 }
 
-function shatterYears(g, types, controller, key) {
-  // Unlike a fraction of stock, these Web links capture the exact quantity
-  // shown when built. Rendering a new model must not reinterpret an old click.
-  if (key === 'useAllLink' && controller instanceof types.UseHeatBtnController) {
-    return Math.max(2, Math.floor(g.time.getCFU('blastFurnace').heat / 100))
+function batchAmounts(g,id) {
+  if (id === 'religion:refineBtn') return {fiveLink:5,twentyFiveLink:25,hundredLink:100}
+  if (id === 'chronoforge:1') return {
+    useAllLink:Math.max(2,Math.floor(g.time.getCFU('blastFurnace').heat/100)),
+    customLink:g.getEffect('shatterYearBoost')
   }
-  if (key === 'customLink' && (controller instanceof types.UseHeatBtnController || controller instanceof types.ShatterTCBtnController)) {
-    return g.getEffect('shatterYearBoost')
+  if (id === 'chronoforge:0') {
+    const {yearsPerCycle,cyclesPerEra} = g.calendar
+    return {nextCycleLink:yearsPerCycle,previousCycleLink:yearsPerCycle*(cyclesPerEra-1),
+      tenErasLink:yearsPerCycle*cyclesPerEra*10,customLink:g.getEffect('shatterYearBoost')}
   }
+}
+
+function captureAnchors(g,id,model,prior) {
+  const anchors = {}
+  for (const [key,quantity] of Object.entries(batchAmounts(g,id))) {
+    if (!model[key]) continue
+    const title = model[key].title
+    // Different integral amounts can share an abbreviated x9.00K title.
+    anchors[key] = prior?.[key]?.title === title ? prior[key] : {title,quantity,enabled:!!model.enabled}
+  }
+  return anchors
 }
 
 export function describe(runtime, actions, id, button, view, quote) {
@@ -578,9 +636,25 @@ export function describe(runtime, actions, id, button, view, quote) {
       link(dir+'All', sign+ctx.$I('btn.all.minor'), all, '', disabled, dir)
     }
   }
+  const anchored = batchAmounts(g,id)
+  if (anchored) for (const [key,quantity] of Object.entries(anchored)) {
+    const entry = m[key]
+    const perform = ({ quantity:requested, selection }) => {
+      // Match the shown anchor and use today's price/stock, even if its label
+      // has since changed or Temporal Press removed the custom anchor.
+      if (!selection) return
+      const model = { ...m, enabled:true }
+      if (id === 'religion:refineBtn') c.buyItem(model,null,requested)
+      else c.doShatterAmt(model,requested)
+    }
+    if (entry && entry.visible !== false) {
+      const intent = runtime.adapter.batchIntent(id,key,entry,m,view.pane,quantity)
+      link(key+'0',entry.title,perform,entry.tooltip,false,key,entry.cssClass,intent)
+    } else actions.set(id+'/'+key+'0',perform)
+  }
   const batches = runtime.adapter.batchLinks(id)
   for (const [key, values] of Object.entries(m)) {
-    if ((key !== 'toggle' && !/Links?$/.test(key)) || !values) continue
+    if ((key !== 'toggle' && !/Links?$/.test(key)) || !values || anchored && Object.hasOwn(anchored,key)) continue
     const options = batches?.[key] ?? (Array.isArray(values) ? values : [values])
     for (const [index, entry] of options.entries()) {
       if (!entry || typeof entry.handler !== 'function' || !entry.title) continue
@@ -589,17 +663,7 @@ export function describe(runtime, actions, id, button, view, quote) {
       // a downgrade, while the client is waiting for the next snapshot.
       const action = stage ? key + '/' + (entry.title === '^' ? 'upgrade' : 'downgrade') + '/' + m.metadata.stage :
         Array.isArray(values) && entry.id ? key + '/' + entry.id : key + index
-      const quantity = shatterYears(g,ctx.classes.ui.time,c,key)
-      if (quantity !== undefined) {
-        const use = ({quantity:requested}) => {
-          if (!Number.isSafeInteger(requested) || requested < 1) throw new Error('时间跳跃数量已变化，请重试')
-          return c.doShatterAmt(m,requested) // Upstream rechecks the current price and stocks.
-        }
-        if (entry.visible !== false) link(action,entry.title,use,entry.tooltip,false,key,entry.cssClass,{quantity})
-        // A larger replacement can be unaffordable while the old amount is
-        // still possible. Keep only the exact bounded request actionable.
-        else actions.set(id + '/' + action,use)
-      } else if (entry.visible !== false) {
+      if (entry.visible !== false) {
         const checked = key === 'toggle' && id === 'time:0' ? !!g.time.isAccelerated :
           key === 'toggleAutomationLink' ? !!(m.metaAccessor?.meta ?? m.metadata).isAutomationEnabled :
           key === 'togglableOnOffLink' ? !!m.metadata.on :

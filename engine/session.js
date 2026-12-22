@@ -4,12 +4,16 @@ import { catalog } from './catalog.js'
 import { inventory, settings, snapshot } from './snapshot.js'
 import { isLanguage } from './source.js'
 import { identity } from './census.js'
-import { buildingStage } from './adapter.js'
+import { buildingStage, paneKey } from './adapter.js'
 import { setChecked } from './definitions.js'
 
 function requireState(ok, reason = '操作已过期或当前不可用') {
   if (!ok) throw new Error(reason)
 }
+
+// The Web's rendered side link can show a currently affordable amount yet
+// still be bound to its original disabled model. Validate both parts.
+const batchIntent = ({quantity,selection}) => JSON.stringify([quantity,selection])
 
 function canPropose(id) {
   return /^(gather|refine|(?:buildings|tech|upgrades|craft|job):[\w-]+)$/.test(id) && id !== 'job:clear'
@@ -220,17 +224,21 @@ export class Session {
   state(view = {}) {
     const { state } = snapshot(this.runtime, view)
     if (state.options && this.bulletins) state.options.onlineBulletin = this.bulletins.online
-    if (state.tab === 'Time' || state.tab === 'Trade') {
+    if (['Time','Trade','Religion'].includes(state.tab)) {
       // Only a quantity issued to a panel may be used, never an arbitrary batch from
       // a command. Keep a few frames across panes; importing resets them.
       for (const section of state.sections) for (const item of section.items) for (const link of item.links) {
         if (!Object.hasOwn(link,'quantity')) continue
-        const history = this.quantities.get(link.id) ?? []
-        const prior = history.indexOf(link.quantity)
+        const key = paneKey(view.pane) + '/' + link.id
+        const history = this.quantities.get(key) ?? []
+        const token = batchIntent(link)
+        const prior = history.indexOf(token)
         if (prior >= 0) history.splice(prior,1)
-        history.push(link.quantity)
+        history.push(token)
         if (history.length > 12) history.shift()
-        this.quantities.set(link.id,history)
+        this.quantities.delete(key)
+        this.quantities.set(key,history)
+        if (this.quantities.size > 256) this.quantities.delete(this.quantities.keys().next().value)
       }
     }
     return { ...state, generation: this.generation, pageGeneration:this.pageGeneration, revision: this.revision,
@@ -268,8 +276,11 @@ export class Session {
     requireState(state.tab === view.tab || !view.tab)
     const run = actions.get(cmd.id)
     requireState(run)
-    if (cmd.quantity !== undefined || this.quantities.has(cmd.id)) {
-      requireState(this.quantities.get(cmd.id)?.includes(cmd.quantity),'批量操作数量已过期，请重试')
+    const knownBatches = this.quantities.get(paneKey(view.pane) + '/' + cmd.id)
+    if (cmd.quantity !== undefined || typeof cmd.selection === 'boolean' || knownBatches) {
+      const quantity = cmd.quantity
+      requireState((quantity === null || Number.isSafeInteger(quantity) && quantity >= 0) &&
+        knownBatches?.includes(batchIntent(cmd)),'批量操作数量已过期，请重试')
     }
     const [building, link] = cmd.id.split('/')
     if (building.startsWith('buildings:') && link !== 'stageLinks') {
@@ -280,7 +291,8 @@ export class Session {
     if (view.tab) this.runtime.selectView(view)
     const result = run(input(cmd))
     // A blocked policy only logs a message upstream; it does not fail the click.
-    requireState(result?.itemBought !== false || this.runtime.signals.prompt || result?.reason === 'blocked', result?.reason)
+    const cappedTears = cmd.id === 'religion:refineBtn' && result?.reason === 'already-bought'
+    requireState(result?.itemBought !== false || this.runtime.signals.prompt || result?.reason === 'blocked' || cappedTears, result?.reason)
   }
 
   // Mutations are independent of the panel cache. Only an explicit export
@@ -307,7 +319,7 @@ export class Session {
     // UI-only clicks must not invalidate proposals or execute gameplay.
     if (op === 'clicks') { countClicks(); return }
     if (op === 'view') {
-      if (!signals.prompt && rt.selectView(view, cmd.reopen === true)) {
+      if (!signals.prompt && rt.selectView(view, cmd.reopen === true, cmd.reopen === 'options')) {
         if (rt.activeView.tab === 'Village') {
           this.revision++
           this.proposal = null

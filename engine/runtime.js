@@ -1,6 +1,6 @@
 import { createContext, runInContext } from 'node:vm'
 import { isLanguage, managers, readLanguage, readLocalBulletin } from './source.js'
-import { createAdapter } from './adapter.js'
+import { createAdapter, paneKey } from './adapter.js'
 import { sortCensus } from './census.js'
 
 const saveKey = 'com.nuclearunicorn.kittengame.savedata'
@@ -148,10 +148,11 @@ export function boot(source, { save, language = 'zh', startup = true, bulletins 
   // without rendering a real panel or replacing an upstream method.
   const censusPanel = g.villageTab.censusPanel = { needsRefresh:false }
   let activeView = { tab:'Bonfire' }
-  let adapter
+  let adapter, renderingPane
   function refreshView(rebuild = false, censusOnly = false) {
     const refreshed = activeView.tab === 'Village' && (rebuild || censusPanel.needsRefresh)
     if (refreshed) {
+      if (activeView.trait && !g.village.traits.some(trait => trait.name === activeView.trait)) activeView.trait = ''
       sortCensus(g.village.sim, activeView.sort)
       censusPanel.needsRefresh = false
     }
@@ -181,10 +182,11 @@ export function boot(source, { save, language = 'zh', startup = true, bulletins 
       return '\n' // A nonempty result tells the engine that this stack was shown.
     },
     isEffectMultiplierEnabled: () => !!signals.totals,
-    render() { refreshView(true) },
-    update() { refreshView() },
+    render() { refreshView(true); adapter?.updateBatchAnchors(true,renderingPane) },
+    update() { refreshView(); adapter?.updateBatchAnchors(false) },
     // ui.load swaps back to Bonfire when the loaded save hides the current tab.
     load() {
+      adapter?.clearBatchAnchors()
       if (!g.tabs.some(tab => tab.tabId === activeView.tab && tab.visible)) {
         activeView = { tab: g.tabs[0]?.tabId ?? 'Bonfire' }
       }
@@ -238,37 +240,35 @@ export function boot(source, { save, language = 'zh', startup = true, bulletins 
     g._publish('game/start')
     g.checkEldermass?.()
   }
-  // The Web dialog blocks inside the redshift queue loop. Stop the loop at a
-  // pending confirmation and spend the same days after it is answered.
-  let redshift = null
-  function runRedshiftQueue(state) {
-    while (state.left > 0) {
-      const result = g.time.queue.getFirstItemEtaDay()
-      if (!result[1]) {
-        g.time.applyRedshift(state.left, true)
-        state.left = 0
-        break
+  // A redshift interval may shatter stored heat, which itself updates the
+  // queue and asks for confirmation. Finish that purchase before the *next*
+  // explicit queue update, and wait again if that update also opens a prompt.
+  let pendingRedshift
+  function* redshiftPhases(daysOffset) {
+    let events
+    if (g.getFeatureFlag('QUEUE_REDSHIFT')) {
+      const year = g.calendar.daysPerSeason * g.calendar.seasonsPerYear
+      let left = daysOffset
+      while (left > 0) {
+        const [eta,valid] = g.time.queue.getFirstItemEtaDay()
+        const days = valid ? Math.min(left,Math.ceil(Math.max(1,eta)/year)*year) : left
+        g.time.applyRedshift(days,true)
+        left -= days
+        yield
+        if (valid) { g.time.queue.update(); yield }
       }
-      let daysNeeded = result[0]
-      if (daysNeeded < 1) daysNeeded = 1
-      daysNeeded /= (g.calendar.daysPerSeason * g.calendar.seasonsPerYear)
-      daysNeeded = Math.ceil(daysNeeded)
-      daysNeeded *= (g.calendar.daysPerSeason * g.calendar.seasonsPerYear)
-      if (daysNeeded > state.left) {
-        g.time.applyRedshift(state.left, true)
-        state.left = 0
-        g.time.queue.update()
-        if (signals.prompt) { redshift = state; return }
-        break
-      }
-      g.time.applyRedshift(daysNeeded, true)
-      state.left -= daysNeeded
-      g.time.queue.update()
-      if (signals.prompt) { redshift = state; return }
+      events = g.calendar.fastForward(daysOffset)
+    } else {
+      events = g.time.applyRedshift(daysOffset)
+      yield
     }
-    const numberEvents = g.calendar.fastForward(state.daysOffset)
-    g.msg(ctx.$I('time.redshift', [state.daysOffset]) +
-      (numberEvents ? ' ' + ctx.$I('time.redshift.ext', [g.getDisplayValueExt(numberEvents)]) : ''))
+    g.msg(ctx.$I('time.redshift', [daysOffset]) +
+      (events ? ' ' + ctx.$I('time.redshift.ext', [g.getDisplayValueExt(events)]) : ''))
+  }
+  function resumeRedshift() {
+    while (pendingRedshift && !signals.prompt) {
+      if (pendingRedshift.next().done) pendingRedshift = undefined
+    }
   }
   g.time.calculateRedshift = function () {
     const isRedshiftEnabled = this.game.isMobile() ? true : this.game.opts.enableRedshift
@@ -281,13 +281,8 @@ export function boot(source, { save, language = 'zh', startup = true, bulletins 
     const maxYears = this.game.calendar.year >= 1000 || this.game.resPool.get('paragon').value > 0 ? 40 : 10
     const offset = this.game.calendar.daysPerSeason * this.game.calendar.seasonsPerYear * maxYears
     if (daysOffset > offset) daysOffset = offset
-    if (this.game.getFeatureFlag('QUEUE_REDSHIFT')) {
-      runRedshiftQueue({ daysOffset, left: daysOffset })
-    } else {
-      const numberEvents = this.applyRedshift(daysOffset)
-      this.game.msg(ctx.$I('time.redshift', [daysOffset]) +
-        (numberEvents ? ' ' + ctx.$I('time.redshift.ext', [this.game.getDisplayValueExt(numberEvents)]) : ''))
-    }
+    pendingRedshift = redshiftPhases(daysOffset)
+    resumeRedshift()
   }
   // Web confirm blocks its current tick, not just later Worker ticks. The
   // queue can open one either in updateModel's final timer or while Time is
@@ -336,11 +331,7 @@ export function boot(source, { save, language = 'zh', startup = true, bulletins 
   }
   function resumeAfterPrompt() {
     if (signals.prompt) return
-    if (redshift) {
-      const state = redshift
-      redshift = null
-      runRedshiftQueue(state)
-    }
+    resumeRedshift()
     resumeTick()
   }
   g.tick = () => {
@@ -353,19 +344,25 @@ export function boot(source, { save, language = 'zh', startup = true, bulletins 
 
     g, ctx, signals, language, source, adapter, t: ctx.$I, messages: lang.messages,
     get activeView() { return activeView },
-    selectView(view, reopen = false) {
+    selectView(view, reopen = false, fullRender = false) {
       const tab = g.tabs.find(t => t.tabId === view.tab && t.visible)?.tabId ?? 'Bonfire'
+      adapter.observePane(view.pane,tab,reopen)
       const next = { tab }
       if (tab === 'Village') {
         next.sort = ['favorite','color','variety'].includes(view.sort) ? view.sort : 'exp'
         next.job = view.job || ''
-        next.trait = view.trait || ''
+        next.trait = g.village.traits.some(trait => trait.name === view.trait) ? view.trait : ''
         next.census = view.census || 0
       }
-      if (reopen || Object.keys(next).some(key => next[key] !== activeView[key])) {
-        const censusOnly = !reopen && tab === 'Village' && activeView.tab === tab
+      if (fullRender || reopen || Object.keys(next).some(key => next[key] !== activeView[key])) {
+        const censusOnly = !fullRender && !reopen && tab === 'Village' && activeView.tab === tab
         activeView = next
-        if (!signals.prompt) refreshView(true, censusOnly)
+        if (!signals.prompt) {
+          if (fullRender) {
+            renderingPane = paneKey(view.pane)
+            try { g.render() } finally { renderingPane = undefined }
+          } else refreshView(true,censusOnly)
+        }
         else if (tab === 'Village') censusPanel.needsRefresh = true
         return true
       }

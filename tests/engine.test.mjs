@@ -236,7 +236,8 @@ test('a pending time batch is an issued quantity, not an arbitrary action size',
   assert.throws(()=>send('act',{view,id:link.id,quantity:3}),/数量已过期/)
   assert.throws(()=>send('act',{view,id:link.id}),/数量已过期/)
   assert.equal(g.calendar.year,year)
-  send('act',{view,id:link.id,quantity:link.quantity})
+  assert.throws(()=>send('act',{view,id:link.id,quantity:2,selection:false}),/数量已过期/)
+  send('act',{view,id:link.id,quantity:link.quantity,selection:link.selection})
   assert.equal(g.calendar.year,year+2)
   assert.equal(furnace.heat,350)
 })
@@ -633,4 +634,28 @@ test('all Web game languages load with the selected dictionaries and can round-t
     for (const tab of state.tabs) assert.equal(s.state({tab:tab.id}).tab,tab.id)
   }
   assert.throws(() => send('language',{language:'../en'}))
+})
+
+test('a furnace anchor keeps its exact year count while the formatted title does not change', integration, t => {
+  const {s,send}=game(t,{save:advancedSave()})
+  const {g}=s.runtime, view={tab:'Time'}
+  g.workshop.get('chronoforge').researched=true
+  g.workshop.get('tachyonModerator').researched=true
+  g.opts.notation='si'
+  const furnace=g.time.getCFU('blastFurnace')
+  const stateLink=()=>s.state(view).sections.flatMap(x=>x.items)
+    .find(i=>i.id==='chronoforge:1').links.find(l=>l.id.endsWith('/useAllLink0'))
+  furnace.heat=900100
+  send('view',{view,reopen:true})
+  const initial=stateLink()
+  assert.equal(initial.quantity,9001)
+  furnace.heat=900200
+  g.ui.update()
+  const retained=stateLink()
+  assert.deepEqual(retained,initial)
+  let shatters
+  g.time.shatter=years=>{shatters=years}
+  send('act',{view,id:retained.id,quantity:retained.quantity,selection:retained.selection})
+  assert.equal(shatters,9001)
+  assert.equal(furnace.heat,100)
 })

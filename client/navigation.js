@@ -22,17 +22,18 @@ const letters = {
 }
 
 // Numeric shortcuts use absolute engine positions. Arrows skip locked tabs.
-export function useGameKeys(host, tabs, current, blocked, select) {
+export function useGameKeys(host, tabs, current, modal, select) {
   useEffect(() => {
-    if (!tabs || blocked) return
+    const options = modal === 'options'
+    if (!tabs || modal && !options) return
     const node = host.current
     const doc = node.ownerDocument
     function navigate(e) {
       const el = e.target
-      if (e.defaultPrevented || e.isComposing || e.keyCode === 229 || el.isContentEditable ||
-          el.closest?.('textarea,[role=textbox],dialog,[role=dialog]') ||
-          el.matches?.('input:not([type=checkbox]):not([type=radio]):not([type=button])')) return
       const inside = node.contains(el)
+      if (e.defaultPrevented || e.isComposing || e.keyCode === 229 || el.isContentEditable ||
+          el.closest?.(options && inside ? 'textarea,[role=textbox]' : 'textarea,[role=textbox],dialog,[role=dialog]') ||
+          el.matches?.('input:not([type=checkbox]):not([type=radio]):not([type=button])')) return
       // Don't take modified browser/chat shortcuts from outside the game.
       // On an actual game control the Web UI allows numeric/arrow keyups
       // even with modifiers, including when a census dropdown has focus.
@@ -57,7 +58,7 @@ export function useGameKeys(host, tabs, current, blocked, select) {
     }
     doc.addEventListener('keyup', navigate)
     return () => doc.removeEventListener('keyup', navigate)
-  }, [host, tabs, current, blocked, select])
+  }, [host, tabs, current, modal, select])
 }
 
 // The compact UI uses buttons for focusability. Where the original control

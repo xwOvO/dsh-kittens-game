@@ -1202,3 +1202,39 @@ test('Time preserves raw Web reset reward and flux-cap values without changing t
   assert.match(panel('Time','reset').note, /: 12473 \(/)
   assert.equal(g.getResetPrestige().paragonPoints, 12473)
 })
+
+test('importing with Village rendered clears an obsolete trait, but not a locked job filter', integration, t => {
+  const {s,send,panel} = fixture(t)
+  const early = new Session(source)
+  t.after(()=>early.runtime.dispose())
+  const g = early.runtime.g
+  Object.assign(g.bld.get('hut'),{val:3,on:3,unlocked:true})
+  g.ironWill = false
+  g.village.sim.addKitten()
+  const kitten=g.village.sim.kittens[0]
+  kitten.trait=kitten.traits.find(trait=>trait.name==='none')
+  g.village.updateTraits()
+  const earlySave = early.runtime.exportSave()
+  const view={tab:'Village',trait:'scientist',job:'engineer'}
+  send('view',{view})
+  assert.equal(s.runtime.activeView.trait,'scientist')
+  assert.equal(panel('Village','census',view).census.selected.job,'engineer')
+  const imported=send('import',{confirmed:true,save:earlySave,view})
+  assert.equal(imported.tab,'Village')
+  assert.equal(imported.sections.some(section=>section.census),false)
+  assert.deepEqual(imported.viewPatch,{trait:''})
+  assert.equal(s.runtime.activeView.trait,'')
+  assert.equal(s.runtime.activeView.job,'engineer')
+  const retained={...view,...imported.viewPatch}
+  s.runtime.g.science.get('civil').researched=true
+  const small=panel('Village','census',retained)
+  assert.equal(small.census.selected.job,'')
+  assert.equal(small.census.total,0)
+  assert.ok(small.census.emptyMessage)
+  assert.equal(s.runtime.g.village.sim.kittens.length,1)
+  send('import',{confirmed:true,save:advancedSave(),view:retained})
+  const restored=panel('Village','census',retained)
+  assert.equal(restored.census.selected.trait,'')
+  assert.equal(restored.census.selected.job,'engineer')
+  assert.ok(restored.census.total>10)
+})

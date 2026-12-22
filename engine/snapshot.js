@@ -276,6 +276,11 @@ export function snapshot(runtime, view = {}) {
     state.detail = { id:'undo', title:state.undoDescription, summary:'', lines:[] }
   }
   if (g.undoChange) state.labels = {...state.labels,'ui.undo':t('ui.undo', [Math.floor(g.undoChange.ttl / g.ticksPerSecond)])}
+  if (page.tab === 'Village') {
+    const census = state.sections.find(section => section.census)?.census
+    if (census && (view.census || 0) !== census.page) (state.viewPatch ??= {}).census = census.page
+    if (view.trait && !g.village.traits.some(trait => trait.name === view.trait)) (state.viewPatch ??= {}).trait = ''
+  }
   if (view.options) state.options = {
     flags: settings(runtime), batchSize: g.opts.batchSize, notation: g.opts.notation,
     notations: runtime.adapter.notations,

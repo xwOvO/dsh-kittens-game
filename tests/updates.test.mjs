@@ -185,3 +185,38 @@ test('a page reload resets the shared game view while an import preserves it', i
   assert.equal(other.tab,'Bonfire')
   assert.equal(other.pageGeneration,changed.pageGeneration)
 })
+
+test('rendered Time anchors and their original eligibility are independent in separate panes', integration, t => {
+  const {s,frames,window} = setup(t,advancedSave())
+  const a=window(), b=window()
+  const left={tab:'Time',pane:'left'}, right={tab:'Time',pane:'right'}
+  const {g}=s.runtime
+  const crystals=g.resPool.get('timeCrystal')
+  g.workshop.get('chronoforge').researched=true
+  crystals.unlocked=true
+  crystals.value=0
+  g.time.heat=0
+  const id='chronoforge:0/nextCycleLink0'
+  const find = ({state}) => state.sections.flatMap(s=>s.items).flatMap(i=>i.links).find(l=>l.id===id)
+  a(left)
+  a(left,{op:'view',reopen:true})
+  crystals.value=1000
+  g.ui.update()
+  frames.advance()
+  const stale=find(a(left))
+  assert.equal(stale.selection,false)
+  const year=g.calendar.year
+  b(right)
+  const fresh=find(b(right,{op:'view',reopen:true}))
+  assert.equal(fresh.selection,true)
+  assert.equal(find(a(left)).selection,false)
+  assert.throws(()=>a(left,{op:'act',id,quantity:fresh.quantity,selection:true}),/数量已过期/)
+  a(left,{op:'act',id,quantity:stale.quantity,selection:stale.selection})
+  assert.equal(g.calendar.year,year)
+  b(right,{op:'act',id,quantity:fresh.quantity,selection:fresh.selection})
+  assert.equal(g.calendar.year,year+5)
+  const reopened=find(a(left,{op:'view',reopen:true}))
+  assert.equal(reopened.selection,true)
+  a(left,{op:'act',id,quantity:reopened.quantity,selection:reopened.selection})
+  assert.equal(g.calendar.year,year+10)
+})
