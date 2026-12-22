@@ -59,9 +59,21 @@ export function apply(ctx) {
   // All sessions and workspaces reach the same host endpoint. Neither their
   // ids nor any transcript data ever enter a game request.
   async function request(command) {
-    const result = await ctx.connection.rpc.call('/api', 'kittens/run', command)
-    if (!result.ok) throw Object.assign(new Error(result.error.message), { setup: result.error.details.setup })
-    return result.value
+    // The Connection's unary call accepts a signal but does not have a
+    // deadline of its own. A lost reply must not hold the panel's queue forever.
+    const abort = new AbortController()
+    const long = ['language','import','export'].includes(command.op)
+    const timer = setTimeout(() => abort.abort(), !command.generation ? 120_000 : long ? 45_000 : 8_000)
+    try {
+      const result = await ctx.connection.rpc.call('/api', 'kittens/run', command, abort.signal)
+      if (!result.ok) throw Object.assign(new Error(result.error.message), { setup: result.error.details.setup })
+      return result.value
+    } catch (error) {
+      if (!abort.signal.aborted) throw error
+      const reading = command.op === 'state'
+      throw Object.assign(new Error(reading ? '连接超时，正在重新同步游戏' :
+        '没有收到操作结果，请在游戏同步后核对；这次操作不会自动重发'), { retrying:reading })
+    } finally { clearTimeout(timer) }
   }
   function Panel({ sessionId, actions }) {
     const back = useCallback(() => {

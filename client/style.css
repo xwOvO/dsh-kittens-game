@@ -340,6 +340,12 @@
 .kg-root .kg-action .kg-buy:hover { color: inherit; text-decoration: none; }
 .kg-root .kg-disabled .kg-buy:hover { color: var(--kg-faint); }
 .kg-root .kg-action.kg-limited .kg-buy { color: var(--kg-danger); }
+.kg-root .kg-action-detail, .kg-root .kg-tip-touch { display:none; }
+@media (any-pointer: coarse) {
+  .kg-root .kg-action-detail { display:block; min-width:24px; border-left:1px solid var(--kg-rule); color:var(--kg-muted); }
+  .kg-root .kg-tip-touch { display:inline; }
+  .kg-root .kg-tip-desktop { display:none; }
+}
 .kg-root .kg-side { display:flex; flex-direction:row-reverse; }
 .kg-root .kg-side-links { display: flex; position: relative; flex-direction: column; min-width: 33px; }
 .kg-root .kg-side-links button {
@@ -351,7 +357,9 @@
   font-size: 13px;
   padding: 2px 7px;
 }
-.kg-root .kg-side-links .kg-more { display: none; position: absolute; top: 100%; right: 0; min-width: 100%; background: var(--kg-bg); }
+.kg-root .kg-side-links .kg-more-toggle { flex: 0 0 auto; min-height: 13px; padding-block: 0; line-height: 1; border-top: 1px solid var(--kg-rule); }
+.kg-root .kg-side-links .kg-more-toggle[aria-expanded=true] { color: var(--kg-ink); background: var(--kg-hover); }
+.kg-root .kg-side-links .kg-more { display: none; position: absolute; top: 100%; right: 0; min-width: 100%; background: var(--kg-bg); overflow: auto; overscroll-behavior: contain; }
 .kg-root .kg-side-links[data-above=true] .kg-more { top: auto; bottom: 100%; }
 .kg-root .kg-side-links button[data-style$="-on"] { color: var(--kg-running); font-weight: bold; }
 .kg-root .kg-side-links button[data-style$="-off"] { color: var(--kg-danger); }
@@ -360,8 +368,12 @@
 .kg-root .kg-side-links button:disabled { color: var(--kg-faint); }
 .kg-root[data-theme=default] .kg-side-links button:disabled { color: #555; }
 .kg-root .kg-side-links .kg-more button { display: block; min-height: 24px; white-space: nowrap; width: 100%; }
-.kg-root .kg-side-links[data-pointer-menu]:hover { z-index: 4; }
-.kg-root .kg-side-links[data-pointer-menu]:hover .kg-more { display: block; }
+.kg-root .kg-side-links:is([data-pointer-menu]:hover,[data-disclosure-open]) { z-index: 4; }
+.kg-root .kg-side-links:is([data-pointer-menu]:hover,[data-disclosure-open]) .kg-more { display: block; }
+@media (pointer: coarse) {
+  .kg-root .kg-side-links > button { min-height: 24px; }
+  .kg-root .kg-side-links .kg-more-toggle { min-height: 24px; }
+}
 .kg-root .kg-section {
   display: flow-root; margin: 8px 0; padding: 4px 10px 10px; border:1px solid var(--kg-ink);
 }
@@ -384,7 +396,11 @@
   display:flow-root; font-size:inherit; margin-top:5px; border:1px solid var(--kg-rule); background:none; overflow-wrap:anywhere;
 }
 .kg-root .kg-kitten-name { color:var(--coat,inherit); }
-.kg-root .kg-kitten-name[style] { text-shadow:0 0 1px var(--kg-muted); }
+.kg-root .kg-kitten-name[style] { color:color-mix(in srgb,var(--coat) 18%,var(--kg-ink)); }
+.kg-root .kg-kitten-name[style]::before {
+  content:""; display:inline-block; width:.55em; height:.55em; margin-inline:2px .25em;
+  border:1px solid var(--kg-muted); border-radius:50%; background:var(--coat);
+}
 .kg-root .kg-kitten-name[data-pattern] { border:1px solid var(--kg-rule); }
 .kg-root .kg-kitten-name[data-pattern=tabby] { border-style:dashed; }
 .kg-root .kg-kitten-name[data-pattern=torbie] { border-style:dashed dotted; }
@@ -555,7 +571,13 @@
 .kg-root .kg-net { text-align: right; }
 .kg-root .kg-tip-title[data-totals] { margin-top: 5px; }
 .kg-root .kg-tip-title[data-totals=true] { color: var(--kg-active); }
-.kg-root .kg-tooltip .kg-pair > :last-child { text-align: right; }
+.kg-root :is(.kg-tooltip,.kg-tip-reader) .kg-pair > :last-child { text-align: right; }
+.kg-root .kg-tip-reader { white-space: pre-line; }
+.kg-root .kg-tip-hint {
+  position: absolute; bottom: 0; inset-inline: 0; padding: 4px 6px;
+  color: var(--kg-ink); background: var(--kg-surface); border-top: 1px solid var(--kg-rule);
+  font: 12px/1.4 var(--kg-btn-font);
+}
 .kg-root .kg-rule { border-top: 1px solid var(--kg-rule); margin-top: 6px; padding-top: 4px; }
 .kg-root .kg-pair { display: flex; justify-content: space-between; gap: 10px; }
 .kg-root .kg-missing { color: var(--kg-danger); }

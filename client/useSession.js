@@ -19,7 +19,7 @@ export function useSession(request) {
   const clickEvent = useRef(null)
   const countClick = useCallback(event => {
     // The original button links stop propagation before the document counter.
-    if (!event.target.closest('[data-link]')) {
+    if (!event.target.closest('[data-link],[data-game-ui-only]')) {
       clicks.current++
       clickEvent.current = event.nativeEvent
     }
@@ -72,12 +72,13 @@ export function useSession(request) {
           pageGeneration.current = next.pageGeneration
           setState(next)
           if (!read || !command.generation) setFailure(null)
+          else setFailure(previous => previous?.retrying ? null : previous)
         }
         return cmd.op === 'export' ? {...reply, exportName:next.options?.exportName} : reply
       } catch (err) {
         // Recover with a full read. Never resend the failed operation.
         frame.current = null
-        if (mounted.current) setFailure({ message: err.message || String(err), setup: err.setup })
+        if (mounted.current) setFailure({ message: err.message || String(err), setup: err.setup, retrying:err.retrying })
       } finally { pending.current-- }
     }
     return queue.current = queue.current.then(execute)

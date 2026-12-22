@@ -33,11 +33,11 @@ window.__ModuleLoader__ = {
       },
       uiConversation: { binding() { return {activate() {}} } },
       connection: { rpc: {
-        async call(channel, method, payload) {
+        async call(channel, method, payload, signal) {
           const rpcId = crypto.randomUUID()
           const response = await fetch(channel+'/'+method, {
             method: 'POST', headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({ type:'client-request', rpcId, method, payload })
+            body: JSON.stringify({ type:'client-request', rpcId, method, payload }), signal
           })
           if (!response.ok) throw new Error('HTTP ' + response.status)
           return (await response.json()).result

@@ -67,7 +67,7 @@ export function useGameKeys(host, tabs, current, blocked, select) {
 export function webControlKeys(event) {
   if (event.isComposing || event.nativeEvent.isComposing) return
   const mode = event.target.closest?.('button')?.closest('[data-web-keys]')?.dataset.webKeys
-  if (mode && (event.key === ' ' || mode === 'pointer' && event.key === 'Enter')) event.preventDefault()
+  if ((mode === 'link' || mode === 'pointer') && (event.key === ' ' || mode === 'pointer' && event.key === 'Enter')) event.preventDefault()
 }
 
 // Upstream handles Enter on a div/span itself, before any DOM click event.

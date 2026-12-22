@@ -1,4 +1,4 @@
-import React, { memo, useContext, useMemo, useState } from 'react'
+import React, { memo, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { modifiers } from './useSession.js'
 import { usePreference, webEnter } from './navigation.js'
 import { Awards, Census, Statistics } from './Records.jsx'
@@ -29,28 +29,54 @@ export function Prices({ prices }) {
   </div>)
 }
 
+function tipData(state, id) {
+  if (state.detail?.id === id) return { detail:state.detail }
+  if (state.queue?.tip?.id === id) return { current:state.queue.tip }
+  const item = state.sections.flatMap(s => s.items).find(x => x.id === id || x.sell?.id === id)
+  if (item) return { current:item.sell?.id === id ? item.sell : item }
+}
+
+export function TooltipReader({ id }) {
+  const { state } = useContext(Game)
+  const data = tipData(state,id)
+  const en = !['zh','zht'].includes(state.language)
+  return data ? <div className="kg-tip-reader"><TipContent {...data} en={en}/></div> :
+    <p role="status">{en ? 'Loading details…' : '正在加载说明……'}</p>
+}
+
 export function Tooltip({ target, host }) {
   const { state } = useContext(Game)
-  if (!target || !host.current || state.prompt) return null
+  const owner = target?.owner
+  const reader = !!target?.reader
+  const [, measure] = useState(0)
+  useLayoutEffect(() => {
+    if (!owner || reader || !host.current) return
+    const observer = new ResizeObserver(() => measure(v=>v+1))
+    observer.observe(host.current)
+    observer.observe(owner.closest('.kg-action') || owner)
+    return () => observer.disconnect()
+  }, [owner, reader, host])
+  if (!owner || reader || !host.current?.contains(owner) || state.prompt) return null
+  const data = tipData(state,target.id)
+  if (!data) return null
   const box = host.current.getBoundingClientRect()
-  const rightSpace = box.right - target.rect.right - 12
-  const leftSpace = target.rect.left - box.left - 12
+  const anchor = (owner.closest('.kg-action') || owner).getBoundingClientRect()
+  const rightSpace = box.right - anchor.right - 12
+  const leftSpace = anchor.left - box.left - 12
   const onRight = rightSpace >= 292 || rightSpace >= leftSpace
-  let width = Math.min(292, Math.max(rightSpace, leftSpace), box.width - 12)
-  let left = onRight ? target.rect.right - box.left + 6 : target.rect.left - box.left - width - 6
-  let top = target.rect.top - box.top
+  let width = Math.max(1, Math.min(292, Math.max(rightSpace, leftSpace), box.width - 12))
+  let left = onRight ? anchor.right - box.left + 6 : anchor.left - box.left - width - 6
+  let top = anchor.top - box.top
   if (state.rightTip) {
     const log = host.current.querySelector('.kg-log')?.getBoundingClientRect()
     if (log) {
-      width = Math.min(292, log.width - 6)
-      left = log.left - box.left
+      // The log becomes too narrow to fit long explanations in small DSH
+      // panes. Anchor the edge here, not the width of the text.
+      width = Math.min(292, box.width - 12)
+      left = log.right - box.left - width - 6
       top = log.top - box.top + 68
     }
   }
-  const detail = state.detail?.id === target.id ? state.detail : null
-  const item = !detail && state.sections.flatMap(s => s.items).find(x => x.id === target.id || x.sell?.id === target.id)
-  const current = state.queue?.tip?.id === target.id ? state.queue.tip : item?.sell?.id === target.id ? item.sell : item
-  if (!current && !detail) return null
   const en = !['zh','zht'].includes(state.language)
   // Translate by the actual tooltip height, including prices received after
   // the initial hover, so even a bottom-row tooltip stays inside the panel.
@@ -58,8 +84,36 @@ export function Tooltip({ target, host }) {
     width, left: Math.max(6, Math.min(left, box.width - width - 6)),
     top: 6, transform: `translateY(clamp(0px, ${top - 6}px, calc(${box.height - 12}px - 100%)))`
   }
-  return <div className="kg-tooltip" role="tooltip" style={style}>
-    {detail ? <>
+  return <FloatingTip id={target.id} style={style} canRead={target.canRead} en={en} data={data}/>
+}
+
+function FloatingTip({id, style, canRead, en, data}) {
+  const tip = useRef(null)
+  const content = useRef(null)
+  const [clipped, setClipped] = useState(false)
+  useLayoutEffect(() => {
+    if (!canRead) return
+    const box = tip.current
+    const body = content.current
+    const check = () => setClipped(body.offsetHeight > box.clientHeight - 11)
+    check()
+    const observer = new ResizeObserver(check)
+    observer.observe(body)
+    observer.observe(box)
+    return () => observer.disconnect()
+  }, [canRead])
+  return <div ref={tip} className="kg-tooltip" role="tooltip" style={style} data-tip-for={id}>
+    <div ref={content}><TipContent en={en} {...data}/></div>
+    {canRead && clipped && <div className="kg-tip-hint">
+      <span className="kg-tip-desktop">{en ? 'Space or right-click for full details' : '按空格或右键查看完整说明'}</span>
+      <span className="kg-tip-touch">{id.startsWith('resource:') ? (en ? 'Tap the resource name for full details' : '点资源名查看完整说明') :
+        (en ? 'Tap ⓘ for full details' : '点 ⓘ 查看完整说明')}</span>
+    </div>}
+  </div>
+}
+
+function TipContent({ detail, current, en }) {
+  return detail ? <>
       {(detail.title || detail.summary) && <div className="kg-pair"><b>{detail.title}</b><span>{detail.summary}{detail.fill && ' (' + detail.fill + ')'}</span></div>}
       {detail.rate && <div className="kg-net">{detail.rate}</div>}
       {!!detail.lines.length && <div className="kg-rule">{detail.lines.map((line,i) =>
@@ -80,52 +134,137 @@ export function Tooltip({ target, host }) {
       </small></div>}
       {current.hints && <div className="kg-rule">{current.hints.map((line,i) => <div key={i}>{line}</div>)}</div>}
       {current.flavor && <div className="kg-flavor">{current.flavor}</div>}
+    </>
+}
+
+function SideGroup({ group, target, stage, en }) {
+  const { act, hover } = useContext(Commands)
+  const root = useRef(null)
+  const toggle = useRef(null)
+  const focusOption = useRef(false)
+  const menuId = useId()
+  const [open, setOpen] = useState(false)
+  const [pointer, setPointer] = useState(false)
+  const multi = group.length > 1
+  useLayoutEffect(() => {
+    if (!multi || !(open || pointer)) return
+    const el = root.current
+    const frame = el.closest('.kg-frame')
+    const menu = el.querySelector('.kg-more')
+    const box = el.getBoundingClientRect()
+    const area = frame.getBoundingClientRect()
+    const below = area.bottom - box.bottom - 1
+    const above = box.top - area.top - 1
+    const flip = below < menu.scrollHeight + 2 && above > below
+    el.dataset.above = flip
+    menu.style.maxHeight = Math.max(30,flip ? above : below) + 'px'
+    if (open && focusOption.current) {
+      focusOption.current = false
+      menu.querySelector('button:enabled')?.focus({preventScroll:true})
+    }
+    // A moved/hidden anchor must not leave a logically opened but
+    // unreachable menu behind, including a DSH pane resize without a
+    // browser-window resize and a scroll while the game is paused.
+    const dismiss = () => {
+      if (menu.contains(el.ownerDocument.activeElement)) toggle.current?.focus({preventScroll:true})
+      setOpen(false)
+      setPointer(false)
+    }
+    const observer = new ResizeObserver(() => {
+      const now = frame.getBoundingClientRect()
+      if (now.width !== area.width || now.height !== area.height) dismiss()
+    })
+    observer.observe(frame)
+    frame.addEventListener('scroll',dismiss)
+    return () => {
+      observer.disconnect()
+      frame.removeEventListener('scroll',dismiss)
+    }
+  }, [multi,open,pointer])
+  useEffect(() => {
+    if (!open) return
+    const el = root.current
+    const closeOutside = event => {
+      if (!el.contains(event.target)) setOpen(false)
+    }
+    el.ownerDocument.addEventListener('pointerdown',closeOutside)
+    return () => el.ownerDocument.removeEventListener('pointerdown',closeOutside)
+  }, [open])
+  function choose(link, event) {
+    if (open) {
+      setOpen(false)
+      if (event.detail === 0 && link !== group[0]) toggle.current?.focus()
+    }
+    act(link.id, event, intent({...link,stage}))
+  }
+  const option = link => <button key={link.id} data-link={link.id} data-style={link.style} disabled={link.disabled} title={link.tip}
+    aria-pressed={link.checked} onClick={e => choose(link,e)}>{link.label}</button>
+  const tip = hover(target)
+  return <div ref={root} className="kg-side-links" {...tip}
+    data-disclosure-open={open && multi || undefined} data-pointer-menu={pointer && multi || undefined}
+    onPointerEnter={event => {
+      if (multi && event.pointerType !== 'touch') setPointer(true)
+    }} onPointerLeave={() => setPointer(false)} onPointerCancel={() => setPointer(false)}
+    onBlur={event => {
+      tip.onBlur(event)
+      if (!event.currentTarget.contains(event.relatedTarget)) setOpen(false)
+    }}
+    onKeyDown={event => {
+      if (!multi || event.isComposing || event.nativeEvent.isComposing) return
+      if (open && event.key === 'Escape') {
+        event.preventDefault()
+        event.stopPropagation()
+        setOpen(false)
+        setPointer(false)
+        toggle.current?.focus()
+      } else if (event.key === 'ArrowDown' && !event.target.closest('.kg-more') &&
+          !event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey) {
+        event.preventDefault()
+        if (open) root.current.querySelector('.kg-more button:enabled')?.focus({preventScroll:true})
+        else {
+          focusOption.current = true
+          setOpen(true)
+        }
+      }
+    }}>
+    {option(group[0])}
+    {multi && <>
+      <button type="button" ref={toggle} className="kg-more-toggle" data-web-keys="native" data-game-ui-only=""
+        aria-controls={menuId} aria-expanded={open} aria-label={(en ? 'More actions: ' : '更多操作：') + group[0].label}
+        onClick={() => setOpen(value => !value)}><span aria-hidden="true">⌄</span></button>
+      <div id={menuId} className="kg-more">{group.slice(1).map(option)}</div>
     </>}
   </div>
 }
 
 function SideLinks({ links, parent, stage }) {
-  const { act, hover } = useContext(Commands)
+  const { en } = useContext(Commands)
   const sets = new Map()
   for (const link of links) {
     const type = link.group || link.id
     if (!sets.has(type)) sets.set(type, [])
     sets.get(type).push(link)
   }
-  const option = link => <button key={link.id} data-link={link.id} data-style={link.style} disabled={link.disabled} title={link.tip}
-    aria-pressed={link.checked} onClick={e => act(link.id, e, intent({...link,stage}))}>{link.label}</button>
-  const close = ({currentTarget}) => { delete currentTarget.dataset.pointerMenu }
-  const place = event => {
-    const el = event.currentTarget
-    const menu = el.querySelector('.kg-more')
-    if (!menu || event.pointerType === 'touch') return close(event)
-    // The Web links open their list on hover, not on click or focus. A
-    // pointer click keeps focus on the button even after the mouse leaves.
-    el.dataset.pointerMenu = 'true'
-    const frame = el.closest('.kg-frame').getBoundingClientRect()
-    const box = el.getBoundingClientRect()
-    el.dataset.above = frame.bottom - box.bottom < menu.offsetHeight && box.top - frame.top > frame.bottom - box.bottom
-  }
-  return Array.from(sets, ([id, group]) => <div key={id} className="kg-side-links"
-    {...hover(id === parent + '/sell' ? id : parent)}
-    onPointerEnter={place} onPointerLeave={close} onPointerCancel={close}>
-    {option(group[0])}
-    {group.length > 1 && <div className="kg-more">{group.slice(1).map(option)}</div>}
-  </div>)
+  return Array.from(sets, ([id, group]) => <SideGroup key={id} group={group} stage={stage} en={en}
+    target={id === parent + '/sell' ? id : parent}/>)
 }
 
 const ActionButton = memo(function ActionButton({ item }) {
-  const { act, hover, changeView } = useContext(Commands)
+  const { act, hover, readDetails, changeView, en } = useContext(Commands)
   function activate(event) {
     if (item.enabled) act(item.id, event, intent(item))
     // Clicking even a disabled stackable building re-renders the Bonfire.
     else if (item.id.startsWith('buildings:')) changeView({tab:'Bonfire'})
   }
   return <div data-activity={item.activity} data-small={item.small} className={'kg-action' + (item.enabled ? '' : ' kg-disabled') + (item.limited ? ' kg-limited' : '')}>
-    <button className="kg-buy" aria-disabled={!item.enabled} aria-pressed={item.checked ?? item.selected} data-action={item.id} {...hover(item.id)}
+    <button className="kg-buy" aria-disabled={!item.enabled} aria-pressed={item.checked ?? item.selected} data-action={item.id} {...hover(item.id,true)}
       onClick={activate} onKeyPress={webEnter(activate)}>
       {item.upgrade ? <><b className="kg-positive">{item.upgrade}</b> {item.label.slice(item.upgrade.length).trim()}</> :
         item.warning && item.label.endsWith(item.warning) ? <>{item.label.slice(0,-item.warning.length)} <span className="kg-negative">{item.warning}</span></> : item.label}
+    </button>
+    <button type="button" className="kg-action-detail" data-game-ui-only="" aria-haspopup="dialog"
+      aria-label={(en ? 'Full details: ' : '完整说明：') + item.label} onClick={e => readDetails(item.id,e)}>
+      <span aria-hidden="true">ⓘ</span>
     </button>
     {!!item.links.length && <div className="kg-side" data-web-keys="link"><SideLinks parent={item.id} links={item.links} stage={item.stage}/></div>}
   </div>
@@ -264,17 +403,26 @@ const Panel = memo(function Panel(state) {
 })
 
 const StockRow = memo(function StockRow({row:r, craft, edit, required}) {
-  const {act,hover} = useContext(Commands)
+  const {act,hover,readDetails} = useContext(Commands)
   // Upstream attaches the resource tooltip to the value cell of craft rows
   // too: it shows engineer output, consumption and depletion predictions.
-  const focus = hover('resource:' + r.id)
+  const tipId = 'resource:' + r.id
+  const focus = hover(tipId,true)
   const setHidden = (e,checked) => act((craft ? 'hideCraft:' : 'hide:') + r.id,e,{checked})
   return <tr data-resource={r.id} data-hidden={r.invisible} data-engineered={r.engineered || undefined}
     className={required ? 'kg-required' : ''}>
     <td className={'kg-res-name kg-' + r.rarity} style={r.color ? {'--kg-resource-color':r.color} : undefined}>
       {edit && <input type="checkbox" aria-label={r.label} checked={!r.hidden} onChange={e => setHidden(e,!e.target.checked)}/>}
       <button data-web-keys="pointer" title={r.label + ' · ' + r.display + (r.cap ? ' / ' + r.cap : '')}
-        onClick={e => { if (edit || e.ctrlKey || !craft && e.metaKey) setHidden(e,!r.hidden) }} {...focus}>{r.label}</button>
+        onClick={e => {
+          if (edit || e.ctrlKey || !craft && e.metaKey) setHidden(e,!r.hidden)
+          else {
+            const src = e.nativeEvent
+            const touch = src.pointerType === 'touch' || src.sourceCapabilities?.firesTouchEvents ||
+              !src.pointerType && e.detail > 0 && e.currentTarget.ownerDocument.defaultView.matchMedia('(pointer: coarse) and (hover: none)').matches
+            if (touch) readDetails(tipId,e)
+          }
+        }} {...focus}>{r.label}</button>
     </td>
     <td data-special={craft ? undefined : r.special}
       className={craft ? '' : r.full ? 'kg-full' : r.nearFull ? 'kg-near-full' : ''} {...focus}>{r.display}</td>

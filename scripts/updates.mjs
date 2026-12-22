@@ -15,10 +15,10 @@ const gather = '[data-action=gather]'
 const stock = '[data-resource=catnip] td:nth-child(2)'
 const errors = []
 let browser, host, held, loseAck = false, slowHover = false, slowBatchReply = false, sent = 0
-function holdNext(match) {
+function holdNext(match, {served = false} = {}) {
   let arrive, release
   const ready = new Promise(resolve=>{arrive=resolve})
-  held = {match,arrive,wait:new Promise(resolve=>{release=resolve})}
+  held = {match,served,arrive,wait:new Promise(resolve=>{release=resolve})}
   return {arrived:()=>Promise.race([ready,delay(2000).then(()=>{throw new Error('Did not intercept action')})]),release}
 }
 async function open() {
@@ -46,11 +46,17 @@ async function open() {
         await delay(600) // The other window sees 12 while the editor already holds its next draft.
         return route.fulfill({response:res})
       }
-      if (held?.match(payload)) {
+      if (held?.match(payload,page)) {
         const gate = held
         held = null
-        gate.arrive()
+        const response = gate.served ? await route.fetch() : null
+        gate.arrive(response)
         await gate.wait
+        if (response) {
+          try { await route.fulfill({response}) }
+          catch { /* A timed-out browser may already have canceled its route. */ }
+          return
+        }
       }
     }
     return route.continue()
@@ -89,15 +95,46 @@ try {
   await a.locator('.kg-error').waitFor()
   await a.reload()
   await verify(pages,101,101)
+  const display = (page,expected) => page.waitForFunction(({stock,expected}) =>
+    Number(document.querySelector(stock)?.innerText) === expected,{stock,expected})
+  const resume = async () => {
+    await a.clock.fastForward(8500)
+    await a.clock.runFor(500)
+  }
+  await a.clock.install()
+  // Let the Worker serve a state read, but keep that obsolete frame in
+  // transit while another pane updates the game.
+  const stalledRead = holdNext((cmd,p) => p === a && cmd.op === 'state',{served:true})
+  assert.ok((await (await stalledRead.arrived()).json()).result.ok)
+  await b.locator(gather).click()
+  await display(b,102)
+  assert.equal(Number(await a.locator(stock).innerText()),101)
+  await resume()
+  await display(a,102)
+  stalledRead.release()
+  // Same for a successful write: the first pane must recover without a
+  // reload and without ever submitting the uncertain action a second time.
+  const stalledWrite = holdNext((cmd,p) => p === a && cmd.op === 'act' && cmd.id === 'gather',{served:true})
+  await a.locator(gather).click()
+  assert.ok((await (await stalledWrite.arrived()).json()).result.ok)
+  await display(b,103)
+  assert.equal(Number(await a.locator(stock).innerText()),102)
+  await resume()
+  await display(a,103)
+  const uncertain = a.locator('.kg-error').filter({hasText:'不会自动重发'})
+  await uncertain.waitFor({state:'visible'})
+  stalledWrite.release()
+  await a.locator(gather).click()
+  await verify(pages,104,104)
   await Promise.all(pages.map(page => page.close()))
   await host.close()
   const saved = new Session(source, JSON.parse(readFileSync(join(dir,'current.json'),'utf8')))
-  try { assert.equal(saved.runtime.g.stats.getStat('totalClicks').val,101) }
+  try { assert.equal(saved.runtime.g.stats.getStat('totalClicks').val,104) }
   finally { saved.runtime.dispose() }
   host = await preview({dir, source: source.root})
   const page = await open()
-  await verify([page],101,0)
-  console.log('Verified 101 gathers and exactly 101 recorded clicks · three concurrent panels, reload during writes, lost reply and restart')
+  await verify([page],104,0)
+  console.log('Verified 104 gathers and exactly 104 recorded clicks · three concurrent panels, stalled state and post-commit ACK recover without reload/replay, restart')
 
   const other = await open()
   const late = new Session(source,{save:advancedSave()})

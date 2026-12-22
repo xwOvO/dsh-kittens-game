@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState, useContext, useCallback, useMemo } from 'react'
-import { Game, Commands, External, Links, Log, Main, Prices, Resources, Tooltip } from './Controls.jsx'
+import { Game, Commands, External, Links, Log, Main, Prices, Resources, Tooltip, TooltipReader } from './Controls.jsx'
 import { modifiers, useSession } from './useSession.js'
 import { useGameKeys, usePreference, webControlKeys } from './navigation.js'
 import css from './style.css'
@@ -82,7 +82,7 @@ function Header({ open }) {
   </header>
 }
 
-function Modal({ title, close, cancel = close, children }) {
+function Modal({ title, close, cancel = close, visualOnly, children }) {
   const { state, error, clearError } = useContext(Game)
   const ref = useRef(null)
   useEffect(() => {
@@ -90,8 +90,13 @@ function Modal({ title, close, cancel = close, children }) {
     dialog.showModal()
     return () => dialog.close()
   }, [])
-  return <dialog ref={ref} className="kg-modal" onCancel={e => { e.preventDefault(); cancel() }} aria-label={title}>
-    <div className="kg-modal-heading"><strong>{title}</strong><button onClick={close}>{state.labels['ui.close']}</button></div>
+  const dismiss = fn => {
+    if (visualOnly) ref.current?.close()
+    fn()
+  }
+  return <dialog ref={ref} className="kg-modal" data-game-ui-only={visualOnly ? '' : undefined}
+    onCancel={e => { e.preventDefault(); dismiss(cancel) }} aria-label={title}>
+    <div className="kg-modal-heading"><strong>{title}</strong><button onClick={() => dismiss(close)}>{state.labels['ui.close']}</button></div>
     {children}
     {error && <div role="alert" className="kg-negative">{error} <button onClick={clearError}>×</button></div>}
   </dialog>
@@ -285,11 +290,11 @@ export function GamePanel({ request }) {
   const [centered, center] = usePreference('centered', false)
   const [target, setTarget] = useState()
   const tooltip = useRef(null)
+  const pointer = useRef(null)
   const setTooltip = useCallback(next => {
     tooltip.current = next
     setTarget(next)
   }, [])
-  const targetId = target?.id
   useEffect(() => {
     open('')
     setTooltip(null)
@@ -298,7 +303,7 @@ export function GamePanel({ request }) {
     setTooltip(null)
     changeView({ tab, focus:'', totals:false })
   }, [changeView,setTooltip])
-  useGameKeys(host, state?.tabs, session.view.tab || state?.tab, !!modal || !!state?.prompt, selectTab)
+  useGameKeys(host, state?.tabs, session.view.tab || state?.tab, !!modal || !!state?.prompt || target?.reader, selectTab)
   useEffect(() => {
     const root = host.current
     if (!target || !root) return
@@ -318,7 +323,7 @@ export function GamePanel({ request }) {
     ownerRemoved()
     window.addEventListener('keydown',onKey)
     window.addEventListener('keyup',onKey)
-    window.addEventListener('blur',clear)
+    if (!target.reader) window.addEventListener('blur',clear)
     return () => {
       observer.disconnect()
       window.removeEventListener('keydown',onKey)
@@ -333,42 +338,92 @@ export function GamePanel({ request }) {
     open(name)
     if (closeOptions) send({ op:'view', reopen:true })
   }
-  const hover = useCallback(id => {
-    function show(event) {
-      const owner = event.currentTarget
-      const rect = (owner.closest('.kg-action') || owner).getBoundingClientRect()
-      setTooltip({ id, rect, owner })
-      changeView({ focus: id, totals:!!event.shiftKey })
-    }
+  const endTooltip = useCallback(() => {
+    setTooltip(null)
+    changeView({focus:'',totals:false})
+  },[changeView,setTooltip])
+  const endReader = useCallback(() => {
+    const anchor = tooltip.current?.owner
+    endTooltip()
+    // Focus is no longer trapped in the native dialog. A keyboard reader
+    // must resume at the exact resource/action, not the top of the panel.
+    if (anchor?.isConnected && anchor.tabIndex >= 0) anchor.focus({preventScroll:true})
+  },[endTooltip])
+  const showTooltip = useCallback((event, id, canRead, reader = false) => {
+    if (tooltip.current?.reader && !reader) return
+    const hovered = event.type === 'mouseenter'
+    if (hovered) pointer.current = [event.clientX,event.clientY]
+    setTooltip({ id, owner:event.currentTarget, reader, canRead, hovered })
+    changeView({ focus: id, totals:!!event.shiftKey })
+  },[changeView,setTooltip])
+  const readDetails = useCallback((id,event) => {
+    event.preventDefault()
+    event.stopPropagation()
+    showTooltip(event,id,true,true)
+  },[showTooltip])
+  const hover = useCallback((id, canRead = false) => {
+    const show = event => showTooltip(event,id,canRead)
     function hide(event) {
-      if (tooltip.current?.owner !== event.currentTarget ||
+      if (tooltip.current?.reader || tooltip.current?.owner !== event.currentTarget ||
           event.relatedTarget?.nodeType && event.currentTarget.contains(event.relatedTarget)) return
-      setTooltip(null)
-      changeView({ focus: '', totals:false })
+      endTooltip()
     }
-    return { onMouseEnter: show, onMouseLeave: hide, onFocus: show, onBlur: hide,
-      onKeyDown: e => {
-        if (e.code !== 'Space' || !e.target.matches('.kg-buy')) return
+    return { onMouseEnter: show, onMouseLeave: hide, onFocus: show, onBlur: hide, ...(canRead && {
+      // macOS Ctrl+left-click also emits contextmenu. Don't interrupt the
+      // player's modified action or replace the native browser menu.
+      onContextMenu:e => {
+        if (e.button === 2 && !e.ctrlKey && !e.metaKey && !e.altKey) readDetails(id,e)
+      },
+      onKeyDown:e => {
+        if (e.key !== ' ' && e.code !== 'Space' || e.isComposing || e.nativeEvent.isComposing) return
         e.preventDefault()
-        e.stopPropagation()
-        show(e)
-      } }
-  }, [changeView,setTooltip])
+        if (e.ctrlKey || e.metaKey || e.altKey || e.repeat) return
+        const preview = host.current?.querySelector('.kg-tooltip')
+        // Preserve the normal Space preview → Enter action sequence.
+        // Only take keyboard focus when the passive preview is clipped.
+        if (preview?.dataset.tipFor === id && preview.querySelector('.kg-tip-hint')) readDetails(id,e)
+        else show(e)
+      }
+    }) }
+  }, [showTooltip,readDetails,endTooltip])
+  const en = !chinese(state?.language)
   const commands = useMemo(() => ({
-    act: (id, event, intent) => send({op:'act', id, ...intent, ...modifiers(event)}), hover, changeView, selectTab
-  }), [send, hover, changeView, selectTab])
+    act: (id, event, intent) => send({op:'act', id, ...intent, ...modifiers(event)}), hover, readDetails, changeView, selectTab, en
+  }), [send, hover, readDetails, changeView, selectTab, en])
+  function scrollBoard(event) {
+    const current = tooltip.current
+    if (!current || current.reader || !event.target.contains?.(current.owner)) return
+    const owner = current.owner
+    const doc = owner.ownerDocument
+    if (current.hovered && pointer.current) {
+      // A scroll notification can arrive after the first mouseenter, even
+      // though the pointer really is still on the revealed control.
+      if (owner.contains(doc.elementFromPoint(...pointer.current))) {
+        setTooltip({...current})
+        return
+      }
+    } else if (owner.contains(doc.activeElement)) {
+      const anchor = owner.getBoundingClientRect()
+      const scroll = event.target.getBoundingClientRect()
+      if (anchor.bottom > scroll.top && anchor.top < scroll.bottom &&
+          anchor.right > scroll.left && anchor.left < scroll.right) {
+        setTooltip({...current})
+        return
+      }
+    }
+    endTooltip()
+  }
   return <Commands.Provider value={commands}><Game.Provider value={{...session, ...commands}}>
     <style>{css}</style>
     <div className="kg-root" data-theme={activeTheme} data-hide-background={state?.hideBackground}
       lang={state?.language === 'zht' ? 'zh-Hant' : state?.language === 'br' ? 'pt-BR' : state?.language === 'cz' ? 'cs' : state?.language}
       ref={host}
       onKeyDownCapture={webControlKeys}
+      onMouseMoveCapture={e => { pointer.current = [e.clientX,e.clientY] }}
       onClickCapture={state && !state.prompt ? session.countClick : undefined}>
       {!state ? <Connecting/> : <>
         <Header open={dialog}/>
-        <div className="kg-board" data-centered={centered} onScrollCapture={() => {
-          if (targetId) { setTooltip(null); changeView({focus:'',totals:false}) }
-        }}>
+        <div className="kg-board" data-centered={centered} onScrollCapture={scrollBoard}>
           <Resources/><React.Fragment key={state.pageGeneration}><Main/><Log centered={centered} center={center}/></React.Fragment>
         </div>
         <footer><Links>
@@ -378,6 +433,8 @@ export function GamePanel({ request }) {
         </Links></footer>
         {state.proposal && !state.prompt && <Proposal/>}
         {!modal && <Tooltip target={target} host={host}/>}
+        {!modal && !state.prompt && target?.reader && <Modal title={chinese(state.language) ? '完整说明' : 'Full details'}
+          visualOnly close={endReader}><TooltipReader id={target.id}/></Modal>}
         {state.prompt ? <Prompt key={state.prompt.id}/> :
           modal === 'options' ? <Options theme={activeTheme} setHostTheme={setHostTheme} close={() => dialog('')} cancel={() => dialog('', false)}/> :
           modal && <Modal title={modal === 'app' ? state.labels['menu.getTheApp'] : 'Kittens Game'} close={() => dialog('')}>

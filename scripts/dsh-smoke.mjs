@@ -38,13 +38,14 @@ async function checkBackground(page) {
   // Stop client timers altogether. No polling or rendering can drive the engine.
   try {
     await session.send('Page.setWebLifecycleState',{state:'frozen'})
-    await delay(2300)
+    await delay(10000)
   } finally {
     await session.send('Page.setWebLifecycleState',{state:'active'})
     await session.detach()
   }
   await page.waitForFunction(({catnip,stock}) => Number(document.querySelector(catnip)?.innerText) > stock + 1,
-    {catnip,stock}, {timeout:1000})
+    {catnip,stock}, {timeout:2500})
+  console.log('DSH Web renderer frozen 10 s · background catnip',stock+' → '+await page.locator(catnip).first().innerText())
 }
 
 async function concurrentGather(page) {
@@ -63,8 +64,9 @@ async function concurrentGather(page) {
   const collect = async (panel,n) => {
     for (let i=0; i<n; i++) await panel.locator(gather).click()
   }
-  const check = async panel => {
-    await panel.waitForFunction(() => document.querySelector('[data-resource=catnip] td:nth-child(2)')?.innerText === '14')
+  const stock = '[data-resource=catnip] td:nth-child(2)'
+  const check = async (panel,expected = 14) => {
+    await panel.waitForFunction(({stock,expected}) => Number(document.querySelector(stock)?.innerText) === expected,{stock,expected})
     assert.equal(await panel.locator('.kg-error').count(),0)
   }
   try {
@@ -75,8 +77,59 @@ async function concurrentGather(page) {
     await other.reload({waitUntil:'domcontentloaded'})
     await resume()
     await check(other)
-    assert.deepEqual(errors,[])
     console.log('Verified two DSH clients · 8 + 6 clicks = 14 before and after reload')
+    let held, submitted = 0
+    const pending = new Set()
+    await other.route('**/api/kittens/run', async route => {
+      const cmd = route.request().postDataJSON()?.payload
+      if (cmd?.op === 'act' && cmd.id === 'gather') submitted++
+      if (!held || cmd?.op !== held.op || (held.op === 'act' && cmd.id !== 'gather')) return route.fallback()
+      const gate = held
+      held = null
+      const reply = await route.fetch()
+      gate.arrive(reply)
+      await gate.wait
+      try { await route.fulfill({response:reply}) }
+      catch { /* The browser has already aborted this reply. */ }
+    })
+    function stall(op) {
+      let arrive, release
+      const intercepted = new Promise(resolve=>{arrive=resolve})
+      held={op,arrive,wait:new Promise(resolve=>{release=resolve})}
+      pending.add(release)
+      return {
+        arrives:()=>Promise.race([intercepted,delay(3500).then(()=>{throw new Error('DSH game RPC not intercepted: '+op)})]),
+        release:()=>{pending.delete(release);release()}
+      }
+    }
+    await other.clock.install()
+    const moveClock = async () => {
+      await other.clock.fastForward(8500)
+      await other.clock.runFor(500)
+    }
+    try {
+      const staleRead=stall('state')
+      assert.ok((await (await staleRead.arrives()).json()).result.ok)
+      await collect(page,1)
+      await check(page,15)
+      assert.equal(Number(await other.locator(stock).innerText()),14)
+      await moveClock()
+      await check(other,15)
+      staleRead.release()
+      const noAck=stall('act')
+      await collect(other,1)
+      assert.ok((await (await noAck.arrives()).json()).result.ok)
+      await check(page,16)
+      await moveClock()
+      await other.waitForFunction(({stock})=>Number(document.querySelector(stock)?.innerText)===16,{stock})
+      await other.locator('.kg-error').filter({hasText:'不会自动重发'}).waitFor()
+      noAck.release()
+      await other.clock.runFor(500)
+      assert.equal(Number(await other.locator(stock).innerText()),16)
+      assert.equal(submitted,1)
+      assert.deepEqual(errors,[])
+      console.log('Verified installed DSH client · timed-out RPC read rejoins, lost gather ACK commits once')
+    } finally { for (const release of pending) release() }
   } finally { await other.close() }
 }
 
@@ -315,6 +368,55 @@ export async function smoke(dsh,env) {
       await find('[data-link="buildings:mine/on"]').hover()
       await find('[data-link="buildings:mine/onAll"]').click()
       await mine.filter({hasText:original}).waitFor()
+      await find('[data-link="buildings:mine/off"]').press('ArrowDown')
+      assert.equal(await find('[data-link="buildings:mine/off25"]').evaluate(el=>el===document.activeElement),true)
+      await page.keyboard.press('Enter')
+      await mine.filter({hasText:'/'}).waitFor()
+      await find('[data-link="buildings:mine/on"]').hover()
+      await find('[data-link="buildings:mine/onAll"]').click()
+      await mine.filter({hasText:original}).waitFor()
+      const reader = page.getByRole('dialog',{name:'完整说明'})
+      if (process.platform === 'darwin') {
+        const nativeMenu = await mine.evaluate(el => {
+          window.kgTestMenu = null
+          el.addEventListener('contextmenu',e => { window.kgTestMenu=[e.button,e.ctrlKey] },{once:true})
+          return true
+        })
+        assert.equal(nativeMenu,true)
+        await mine.click({modifiers:['Control']})
+        assert.deepEqual(await page.evaluate(()=>window.kgTestMenu),[0,true])
+        assert.equal(await reader.count(),0)
+        assert.equal(await mine.innerText(),original)
+      }
+      await mine.click({button:'right'})
+      await reader.locator('.kg-effects').waitFor()
+      await page.keyboard.press('Escape')
+      await reader.waitFor({state:'detached'})
+      assert.equal(await mine.innerText(),original)
+      const touch = await page.context().newCDPSession(page)
+      try {
+        await touch.send('Emulation.setTouchEmulationEnabled',{enabled:true,maxTouchPoints:1})
+        const tap = async target => {
+          await target.scrollIntoViewIfNeeded()
+          const {x,y,width,height}=await target.boundingBox()
+          await touch.send('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[{x:x+width/2,y:y+height/2}]})
+          await touch.send('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]})
+        }
+        const info = mine.locator('..').locator('.kg-action-detail')
+        await tap(info)
+        await reader.locator('.kg-effects').waitFor()
+        await tap(reader.locator('.kg-modal-heading button'))
+        await reader.waitFor({state:'detached'})
+        await tap(find('[data-resource=uranium] .kg-res-name button'))
+        await reader.locator('.kg-pair').first().waitFor()
+        await tap(reader.locator('.kg-modal-heading button'))
+        await reader.waitFor({state:'detached'})
+        assert.equal(await mine.innerText(),original)
+        console.log('Verified installed DSH details · keyboard batch, unmodified right click, two touch readers, no purchases')
+      } finally {
+        await touch.send('Emulation.setTouchEmulationEnabled',{enabled:false})
+        await touch.detach()
+      }
       await find('[data-link="buildings:mine/sell"]').click({modifiers:['Shift']})
       const sell = page.getByRole('dialog',{name:'全部出售'})
       await sell.getByRole('button',{name:'取消'}).click()
@@ -397,7 +499,7 @@ export async function smoke(dsh,env) {
       assert.ok(await find('.kg-data').count())
       const favorite = find('.kg-kitten [data-control$="/favorite"]').first()
       const was = await favorite.innerText()
-      await favorite.click()
+      await favorite.press('Space')
       await favorite.filter({hasText:was === '★' ? '☆' : '★'}).waitFor()
       await find('[data-section=census]').evaluate(n => n.scrollIntoView({block:'start'}))
       await checkColumns(page)

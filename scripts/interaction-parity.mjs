@@ -732,14 +732,21 @@ try {
     const after = await both(g=>[!!g.diplomacy.get('zebras').collapsed,g.stats.getStat('totalClicks').val])
     assert.deepEqual(after,before.map(([collapsed,clicks])=>[!collapsed,clicks]))
     await tab('Village')
-    // Row glyphs in the original are click-only spans; unlike the separate
-    // government/unassign anchors, Enter must not silently appoint a leader.
+    // Row glyphs in the original are click-only spans. The plugin's explicit
+    // buttons also work by keyboard, but run exactly the original action.
     const leader = await same(g=>g.village.leader?.name ?? null)
     await web.evaluate(()=>{const el=game.villageTab.censusPanel.census.records[1].leaderHref
-      el.tabIndex=-1;el.focus()})
+      el.dataset.testLeader='true';el.tabIndex=-1;el.focus()})
     await web.keyboard.press('Enter')
+    assert.equal(await web.evaluate(()=>game.village.leader?.name ?? null),leader)
+    const clicksBefore = await both(g=>g.stats.getStat('totalClicks').val)
+    await web.locator('[data-test-leader]').click()
     await ui.locator('.kg-kitten').nth(1).locator('[data-control$="/leader"]').press('Enter')
-    assert.equal(await same(g=>g.village.leader?.name ?? null),leader)
+    await until(()=>g.village.leader?.name !== leader)
+    const appointed = await same(g=>[g.village.leader.name,g.village.leader.surname,g.village.leader.rank,g.village.leader.trait.name])
+    assert.notEqual(appointed[0],leader)
+    const clicksAfter = await both(g=>g.stats.getStat('totalClicks').val)
+    assert.deepEqual(clicksAfter,clicksBefore.map(n=>n+1))
     await tab('Bonfire')
     const on=await same(g=>g.bld.get('mine').on)
     const mine=ui.locator('[data-link="buildings:mine/off"]')
