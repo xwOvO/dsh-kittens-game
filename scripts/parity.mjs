@@ -17,7 +17,7 @@ const errors = []
 const normalize = str => str.replace(/\s/g, '')
 const session = new Session(source, { save: copy })
 const send = (op, args) => session.execute({ op, generation: session.generation, ...args })
-const act = (tab, id, ctrl = false) => send('act', { view: { tab }, id, ctrl })
+const act = (tab, id, ctrl = false, intent = {}) => send('act', { view: { tab }, id, ctrl, ...intent })
 const section = (tab, id) => session.state({ tab }).sections.find(s => s.id === id)
 
 function prepareBirth(game) {
@@ -418,10 +418,11 @@ try {
     return tab.challengesPanel.resetMessage.innerText
   }, challenges)
   session.runtime.g.challenges.getChallenge('postApocalypse').unlocked = true
-  for (const id of challenges) act('Challenges', 'challenge:' + id)
+  for (const id of challenges) act('Challenges', 'challenge:' + id,false,{checked:true})
   assert.equal(normalize(section('Challenges','challenges').note), normalize(pending))
   for (const accept of [false, true]) {
-    act('Challenges','challenge:apply')
+    const selection = section('Challenges','challenge-actions').items[0].selection
+    act('Challenges','challenge:apply',false,{selection})
     const prompt = session.state().prompt
     let message
     page.once('dialog', async dialog => {
@@ -494,7 +495,7 @@ try {
     const automationItem = ops.state({tab:'Time'}).sections.flatMap(s => s.items).find(i=>i.id==='chronoforge:temporalPress')
     const automationLink = automationItem.links.find(l => l.id.includes('toggleAutomationLink'))
     assert.equal(automationLink.disabled, false)
-    ops.execute({op:'act', generation:ops.generation, view:{tab:'Time'}, id:automationLink.id})
+    ops.execute({op:'act', generation:ops.generation, view:{tab:'Time'}, id:automationLink.id, checked:!automationLink.checked})
     assert.equal(cfu.isAutomationEnabled, automation.after)
     assert.equal(automation.after, true)
     console.log('Web and plugin agree · a zero-count automation link stays clickable')
@@ -573,7 +574,7 @@ try {
       frozen.execute({op:'answer', generation:frozen.generation, id:prompt.id, accept:true})
       assert.equal(frozen.runtime.g.bld.get('mine').val, confirmed.mineAfter)
       assert.deepEqual(JSON.parse(JSON.stringify(frozen.runtime.g.undoChange.events)), confirmed.undo)
-      frozen.execute({op:'undo', generation:frozen.generation})
+      frozen.execute({op:'undo', generation:frozen.generation, token:frozen.state().undo})
       assert.equal(frozen.runtime.g.bld.get('mine').val, confirmed.mineBefore)
       await ticking.evaluate(() => game.undo())
       assert.equal(await ticking.evaluate(() => game.bld.get('mine').val), confirmed.mineBefore)
@@ -648,7 +649,7 @@ try {
     })
     const trade = phase2.state({ tab:'Trade' }).sections.find(section => section.id === 'zebras')
     assert.equal(trade.collapsed, false)
-    phase2.execute({ op:'act', generation:phase2.generation, view:{ tab:'Trade' }, id:trade.collapseAction })
+    phase2.execute({ op:'act', generation:phase2.generation, view:{ tab:'Trade' }, id:trade.collapseAction, checked:!trade.collapsed })
     assert.deepEqual(Array.from(phase2.state({ tab:'Trade' }).sections.filter(section => section.collapseAction),
       section => [section.id, !!section.collapsed]), folded)
     assert.equal(JSON.parse(phase2.runtime.serialize()).diplomacy.races.find(race => race.name === 'zebras').collapsed, true)
@@ -745,7 +746,7 @@ try {
         game.console.messages.some(m=>m.text==='Prior event'),game.console.messages.some(m=>m.text===$I('save.import.msg'))]
     },pasted)
     g.msg('Prior event')
-    command('pause')
+    command('pause',{checked:true})
     command('import',{confirmed:true,save:pasted})
     const next=regression.runtime.g
     assert.deepEqual([next.calendar.year,next.isPaused,next.resPool.get('elderBox').value,

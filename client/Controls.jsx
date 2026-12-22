@@ -6,6 +6,11 @@ import { Awards, Census, Statistics } from './Records.jsx'
 export const Game = React.createContext(null)
 export const Commands = React.createContext(null)
 
+const intent = ({checked, quantity, selection}) => ({
+  ...(checked !== undefined && {checked:!checked}),
+  ...(quantity !== undefined && {quantity}), ...(selection !== undefined && {selection})
+})
+
 export function Links({ children, separator = ' | ', wrap = false }) {
   const Item = wrap ? 'span' : React.Fragment
   return React.Children.toArray(children).map((child, i) =>
@@ -87,7 +92,7 @@ function SideLinks({ links, parent }) {
     sets.get(type).push(link)
   }
   const option = link => <button key={link.id} data-link={link.id} data-style={link.style} disabled={link.disabled} title={link.tip}
-    onClick={e => act(link.id, e)}>{link.label}</button>
+    aria-pressed={link.checked} onClick={e => act(link.id, e, intent(link))}>{link.label}</button>
   const close = ({currentTarget}) => { delete currentTarget.dataset.pointerMenu }
   const place = event => {
     const el = event.currentTarget
@@ -111,12 +116,12 @@ function SideLinks({ links, parent }) {
 const ActionButton = memo(function ActionButton({ item }) {
   const { act, hover, changeView } = useContext(Commands)
   function activate(event) {
-    if (item.enabled) act(item.id, event)
+    if (item.enabled) act(item.id, event, intent(item))
     // Clicking even a disabled stackable building re-renders the Bonfire.
     else if (item.id.startsWith('buildings:')) changeView({tab:'Bonfire'})
   }
   return <div data-activity={item.activity} data-small={item.small} className={'kg-action' + (item.enabled ? '' : ' kg-disabled') + (item.limited ? ' kg-limited' : '')}>
-    <button className="kg-buy" aria-disabled={!item.enabled} aria-pressed={item.selected} data-action={item.id} {...hover(item.id)}
+    <button className="kg-buy" aria-disabled={!item.enabled} aria-pressed={item.checked ?? item.selected} data-action={item.id} {...hover(item.id)}
       onClick={activate} onKeyPress={webEnter(activate)}>
       {item.upgrade ? <><b className="kg-positive">{item.upgrade}</b> {item.label.slice(item.upgrade.length).trim()}</> :
         item.warning && item.label.endsWith(item.warning) ? <>{item.label.slice(0,-item.warning.length)} <span className="kg-negative">{item.warning}</span></> : item.label}
@@ -144,7 +149,8 @@ const Section = memo(function Section({ section, group, tab, labels, collapsed, 
   const multi = tab === 'Bonfire' && ['all','iw'].includes(group)
   const before = ['upgrades','missions'].includes(section.id)
   const flags = !!toggles?.length && <div className="kg-toggles">{toggles.map(toggle =>
-    <label key={toggle.id}><input type="checkbox" checked={toggle.checked} onChange={() => act(toggle.id)}/>{toggle.label}</label>)}</div>
+    <label key={toggle.id}><input type="checkbox" checked={toggle.checked}
+      onChange={e => act(toggle.id,e,{checked:e.target.checked})}/>{toggle.label}</label>)}</div>
   const status = section.race && title.startsWith(section.race) && title.slice(section.race.length).trim()
   const ordered = terms ? items.slice().sort((a,b) => {
     const priority = item => ['feedBtn','tradeBtn','embassyButton','autoPinnedButton','buyBcoin','sellBcoin','crashBcoin'].indexOf(item.id.split(':')[0])
@@ -209,7 +215,7 @@ const Panel = memo(function Panel(state) {
   const toggle = React.useCallback((sections, collapse) => {
     if (state.tab === 'Trade') {
       for (const section of sections) {
-        if (section.collapseAction && collapse !== !!section.collapsed) act(section.collapseAction)
+        if (section.collapseAction && collapse !== !!section.collapsed) act(section.collapseAction,undefined,{checked:collapse})
       }
       return
     }
@@ -384,7 +390,7 @@ function Queue({ selected, setSelected }) {
     </select>
     <button disabled={!option || q.length >= q.cap} onClick={enqueue}>{state.labels['queue.add']}</button>
     </div>
-    <div><label><input type="checkbox" checked={q.sorted} onChange={() => send({ op: 'queue', change: 'sort' })}/>
+    <div><label><input type="checkbox" checked={q.sorted} onChange={e => send({ op:'queue', change:'sort', checked:e.target.checked })}/>
       {state.labels['queue.alphabeticalToggle']}</label></div>
     <div className={q.length >= q.cap ? 'kg-negative' : ''}>{q.title}</div>
     {q.items.map((item, i) => <div key={item.token ?? item.focus} className="kg-slot"
@@ -456,8 +462,8 @@ export function Log({ centered, center }) {
         <button onClick={() => send({ op:'clear' })}>{l['ui.clear.log']}</button>
         {!!state.filters.length && <button aria-expanded={filters}
           onClick={() => setFilters(!filters)}>[{filters ? '−' : '+'}] {l['ui.log.filters.block']}</button>}
-        <small><button onClick={() => send({ op:'pause' })}>{l[state.paused ? 'ui.unpause' : 'ui.pause']}</button>
-          {state.undo && <button {...hover('undo')} onClick={() => send({ op:'undo' })}>{l['ui.undo']}</button>}</small>
+        <small><button onClick={() => send({ op:'pause', checked:!state.paused })}>{l[state.paused ? 'ui.unpause' : 'ui.pause']}</button>
+          {state.undo && <button {...hover('undo')} onClick={() => send({ op:'undo', token:state.undo })}>{l['ui.undo']}</button>}</small>
       </div>
       {filters && !!state.filters.length && <div className="kg-filter-list">{state.filters.map(f =>
         <label key={f.id}><input type="checkbox" checked={f.checked}

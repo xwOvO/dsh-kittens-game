@@ -355,7 +355,7 @@ export function GamePanel({ request }) {
       } }
   }, [changeView,setTooltip])
   const commands = useMemo(() => ({
-    act: (id, event) => send({op:'act', id, ...modifiers(event)}), hover, changeView, selectTab
+    act: (id, event, intent) => send({op:'act', id, ...intent, ...modifiers(event)}), hover, changeView, selectTab
   }), [send, hover, changeView, selectTab])
   return <Commands.Provider value={commands}><Game.Provider value={{...session, ...commands}}>
     <style>{css}</style>

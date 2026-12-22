@@ -14,7 +14,13 @@ const dir = mkdtempSync(join(tmpdir(),'dsh-kittens-game-race-'))
 const gather = '[data-action=gather]'
 const stock = '[data-resource=catnip] td:nth-child(2)'
 const errors = []
-let browser, host, heldDrop, loseAck = false, slowHover = false, slowBatchReply = false, sent = 0
+let browser, host, held, loseAck = false, slowHover = false, slowBatchReply = false, sent = 0
+function holdNext(match) {
+  let arrive, release
+  const ready = new Promise(resolve=>{arrive=resolve})
+  held = {match,arrive,wait:new Promise(resolve=>{release=resolve})}
+  return {arrived:()=>Promise.race([ready,delay(2000).then(()=>{throw new Error('Did not intercept action')})]),release}
+}
 async function open() {
   const page = await browser.newPage({locale:'zh-CN',viewport:{width:902,height:532}})
   page.setDefaultTimeout(10000)
@@ -40,9 +46,9 @@ async function open() {
         await delay(600) // The other window sees 12 while the editor already holds its next draft.
         return route.fulfill({response:res})
       }
-      if (heldDrop && payload.op === 'queue' && payload.change === 'drop') {
-        const gate = heldDrop
-        heldDrop = null
+      if (held?.match(payload)) {
+        const gate = held
+        held = null
         gate.arrive()
         await gate.wait
       }
@@ -94,9 +100,17 @@ try {
   console.log('Verified 101 gathers and exactly 101 recorded clicks · three concurrent panels, reload during writes, lost reply and restart')
 
   const other = await open()
+  const late = new Session(source,{save:advancedSave()})
+  let lateSave
+  try {
+    // Keep the late-game rows, with a modest field count so two different
+    // windows can still make identical purchases for the Undo test below.
+    Object.assign(late.runtime.g.bld.get('field'),{val:7,on:7})
+    lateSave = late.record().save
+  } finally { late.runtime.dispose() }
   await page.locator('.kg-menu button').nth(1).click()
   await page.locator('.kg-modal .kg-standard').nth(1).click()
-  await page.locator('textarea[aria-label=import]').fill(advancedSave())
+  await page.locator('textarea[aria-label=import]').fill(lateSave)
   await page.locator('.kg-modal input[type=checkbox]').check()
   await page.locator('.kg-modal .kg-standard').click()
   await Promise.all([page,other].map(p => p.locator('.kg-tabs button').nth(10).waitFor()))
@@ -170,19 +184,17 @@ try {
     await slot(page).nth(2).locator('span').first().innerText())
   const [first,separator,second,tail]=await order(page)
   await waitOrder(other,[first,separator,second,tail])
-  let arrive,release
-  const arrived=new Promise(resolve=>{arrive=resolve})
-  heldDrop={arrive,wait:new Promise(resolve=>{release=resolve})}
+  const drop = holdNext(c=>c.op==='queue' && c.change==='drop')
   try {
     await slot(page).nth(2).locator('[data-change=drop]').click()
-    await Promise.race([arrived,delay(2000).then(()=>{throw new Error('Did not intercept queue edit')})])
+    await drop.arrived()
     await slot(other).nth(2).locator('[data-change=up]').click()
     await waitOrder(other,[first,second,separator,tail])
     await slot(other).nth(1).locator('[data-change=up]').click()
     await waitOrder(other,[second,first,separator,tail])
     await slot(other).nth(1).locator('[data-change=down]').click()
     await waitOrder(other,[second,separator,first,tail])
-  } finally { release() }
+  } finally { drop.release() }
   await page.locator('.kg-error').filter({hasText:'过期'}).waitFor()
   await waitOrder(page,[second,separator,first,tail])
   await waitOrder(other,[second,separator,first,tail])
@@ -190,6 +202,68 @@ try {
   await slot(page).first().locator('[data-change=drop]').click()
   await waitOrder(other,[separator,first,tail])
   console.log('Verified a delayed queue click cannot delete a different identical group after cross-window reordering')
+
+  const sort = p=>p.locator('.kg-queue input[type=checkbox]')
+  const sorted = await sort(page).isChecked()
+  assert.equal(await sort(other).isChecked(),sorted)
+  const sorting = holdNext(c=>c.op==='queue' && c.change==='sort')
+  try {
+    await sort(page).click();await sorting.arrived()
+    await sort(other).click()
+    await other.waitForFunction(checked=>document.querySelector('.kg-queue input[type=checkbox]').checked===checked,!sorted)
+  } finally { sorting.release() }
+  await page.waitForFunction(checked=>document.querySelector('.kg-queue input[type=checkbox]').checked===checked,!sorted)
+  console.log('Verified two delayed same-intent checkbox clicks do not undo each other')
+
+  const panels=[page,other]
+  for (const p of panels) {
+    await p.locator('.kg-log nav button').first().click()
+    await p.locator('[data-tab=Bonfire]').click()
+  }
+  const button=(p,id)=>p.locator('[data-action="'+id+'"]')
+  const textIs=(p,id,text,negate=false)=>p.waitForFunction(({id,text,negate})=>{
+    const label=document.querySelector('[data-action="'+id+'"]')?.innerText
+    return label && (label===text)!==negate
+  },{id,text,negate})
+  const undoButton=p=>p.locator('.kg-log-links small button').nth(1)
+  const fieldBefore=await button(other,'buildings:field').innerText()
+  await button(other,'buildings:field').click()
+  await textIs(page,'buildings:field',fieldBefore,true)
+  const fieldAfter=await button(page,'buildings:field').innerText()
+  const undo = holdNext(c=>c.op==='undo')
+  try {
+    await undoButton(page).click();await undo.arrived()
+    // A second identical purchase issues a new undo with the same text.
+    await button(other,'buildings:field').click()
+    await textIs(other,'buildings:field',fieldAfter,true)
+  } finally { undo.release() }
+  await page.locator('.kg-error').filter({hasText:'可撤销操作已变化'}).waitFor()
+  await textIs(page,'buildings:field',fieldAfter,true)
+  await undoButton(other).click()
+  await textIs(page,'buildings:field',fieldAfter)
+  console.log('Verified an old Undo cannot revert another pane’s newer purchase; the fresh Undo works')
+  await page.locator('.kg-error button').click()
+
+  for (const p of panels) await p.locator('[data-tab=Challenges]').click()
+  const pick=(p,id,checked)=>p.locator('[data-action="challenge:'+id+'"][aria-pressed='+checked+']')
+  const apply=p=>button(p,'challenge:apply')
+  await pick(other,'anarchy',false).click()
+  await pick(page,'anarchy',true).waitFor()
+  const challenge = holdNext(c=>c.op==='act' && c.id==='challenge:apply')
+  try {
+    await apply(page).click();await challenge.arrived()
+    await pick(other,'anarchy',true).click()
+    await pick(other,'winterIsComing',false).click()
+    await pick(other,'winterIsComing',true).waitFor()
+  } finally { challenge.release() }
+  await page.locator('.kg-error').filter({hasText:'待开启的挑战已变化'}).waitFor()
+  assert.equal(await page.locator('.kg-modal').count(),0)
+  await pick(page,'winterIsComing',true).waitFor()
+  await apply(page).click()
+  await page.locator('.kg-modal .kg-standard').first().click()
+  await page.locator('.kg-modal').waitFor({state:'detached'})
+  console.log('Verified that changing Anarchy to Winter at the same pending count invalidates a delayed Apply; a fresh request can confirm or cancel')
+
   for (const p of [page,other]) assert.equal(await p.locator('.kg-error').count(),0)
   assert.deepEqual(errors,[])
   console.log('Verified late save · live import across panels, 55 rapid hovers with delayed responses, independent tabs and reload')

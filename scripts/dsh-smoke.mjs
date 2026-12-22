@@ -6,9 +6,10 @@ import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from
 import { join } from 'node:path'
 import { once } from 'node:events'
 import { launchBrowser, startWeb, stopWeb } from './platform.mjs'
-import { advancedSave } from '../tests/source.mjs'
+import { advancedSave, source } from '../tests/source.mjs'
 import { visualRecord } from '../tests/reference.mjs'
 import { sourceDirectory } from '../host/upstream.js'
+import { Session } from '../engine/session.js'
 
 async function compact(page, suffix = '') {
   await page.mouse.move(20,300)
@@ -439,6 +440,33 @@ export async function smoke(dsh,env) {
       await find('.kg-summary [role=status]').filter({hasText:/./}).waitFor({state:'hidden'})
       await find('.kg-summary [data-alert]').waitFor()
       await page.screenshot({path:'.local/dsh-960-weather.png'})
+
+      const time = new Session(source,{save:advancedSave()})
+      let timeSave
+      try {
+        const {g}=time.runtime
+        Object.assign(g.calendar,{year:110,season:0,day:0})
+        g.opts.enableRedshift=false;g.time.heat=0
+        g.workshop.get('tachyonModerator').researched=true
+        Object.assign(g.time.getCFU('blastFurnace'),{heat:250,isAutomationEnabled:false})
+        timeSave=time.record().save
+      } finally { time.runtime.dispose() }
+      const pause=find('.kg-log-links small button').first()
+      if ((await pause.innerText()).includes('暂停')) await pause.click()
+      await pause.filter({hasText:'恢复'}).waitFor()
+      await find('.kg-menu button').nth(1).click()
+      await find('.kg-modal .kg-standard').nth(1).click()
+      await find('textarea[aria-label=import]').fill(timeSave)
+      await find('.kg-modal input[type=checkbox]').check()
+      await find('.kg-modal .kg-standard').click()
+      await find('.kg-modal').waitFor({state:'detached'})
+      await find('[data-tab=Time]').click()
+      const date=find('.kg-date')
+      await date.filter({hasText:/\b110\b/}).waitFor()
+      await find('[data-link="chronoforge:1/useAllLink0"]').filter({hasText:'x2'}).click()
+      await date.filter({hasText:/\b112\b/}).waitFor()
+      assert.equal(await find('.kg-error').count(),0)
+      console.log('DSH stored heat batch verified · click x2 and advance exactly two calendar years')
     })
     assert.equal(bulletinReads(),'GET\n','the opt-out prevents later reads across the restart and imports')
     console.log('Verified bulletin sync defaults on · one mocked request · opt-out persists after DSH restart and imports')

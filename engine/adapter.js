@@ -465,6 +465,24 @@ const batchLinkOrder = [
   ['tenErasLink', 'previousCycleLink', 'nextCycleLink']
 ]
 
+// The rendered control describes a target, not an instruction to undo an
+// identical change that another pane might have just made.
+export function setChecked(current, requested, change) {
+  if (typeof requested !== 'boolean') throw new Error('操作已过期或当前不可用')
+  if (requested !== !!current) return change(requested)
+}
+
+function shatterYears(g, types, controller, key) {
+  // Unlike a fraction of stock, these Web links capture the exact quantity
+  // shown when built. Rendering a new model must not reinterpret an old click.
+  if (key === 'useAllLink' && controller instanceof types.UseHeatBtnController) {
+    return Math.max(2, Math.floor(g.time.getCFU('blastFurnace').heat / 100))
+  }
+  if (key === 'customLink' && (controller instanceof types.UseHeatBtnController || controller instanceof types.ShatterTCBtnController)) {
+    return g.getEffect('shatterYearBoost')
+  }
+}
+
 export function describe(runtime, actions, id, button, view, quote) {
   const { g, ctx } = runtime
   const focus = view.focus
@@ -481,6 +499,8 @@ export function describe(runtime, actions, id, button, view, quote) {
     id, label: opts.loadout ? opts.name : plain(m.name), enabled: !!m.enabled, limited: !!m.resourceIsLimited,
     togglable: !!m.togglable, links: [], prices: []
   }
+  if (id === 'time:0') item.checked = !!g.time.isAccelerated
+  if (id.startsWith('challenge:') && id !== 'challenge:ironWill') item.checked = !!m.metadata.pending
   if (opts.loadout) item.selected = !!opts.loadout.lastSelected
   if (quote) {
     item.prices = (m.prices ?? []).map(p => ({
@@ -509,7 +529,8 @@ export function describe(runtime, actions, id, button, view, quote) {
     // continued. Repair that value after the deferred callback has run.
     const adore = id === 'religion:adoreBtn' ? { prompt: runtime.signals.prompt, ratio: g.religion.faithRatio } : null
     try {
-      const result = c.buyItem(m, event)
+      const buy = () => c.buyItem(m, event)
+      const result = item.checked === undefined ? buy() : setChecked(item.checked,event.checked,buy)
       const prompt = runtime.signals.prompt
       // The original stackable *button* (not the purchase controller) forces
       // a full render after a click. For buy-all it runs after the blocking
@@ -535,9 +556,9 @@ export function describe(runtime, actions, id, button, view, quote) {
       return result
     } finally { delete ctx.event }
   })
-  function link(key, label, handler, tip, disabled = false, group, style) {
+  function link(key, label, handler, tip, disabled = false, group, style, intent) {
     const linkId = id + '/' + key
-    item.links.push({ id: linkId, label: plain(label), tip: plain(tip), disabled, group, style })
+    item.links.push({ id: linkId, label: plain(label), tip: plain(tip), disabled, group, style, ...intent })
     if (!disabled) actions.set(linkId, handler)
   }
   if (m.showSellLink) {
@@ -563,14 +584,33 @@ export function describe(runtime, actions, id, button, view, quote) {
     if ((key !== 'toggle' && !/Links?$/.test(key)) || !values) continue
     const options = batches?.[key] ?? (Array.isArray(values) ? values : [values])
     for (const [index, entry] of options.entries()) {
-      if (!entry || entry.visible === false || typeof entry.handler !== 'function' || !entry.title) continue
+      if (!entry || typeof entry.handler !== 'function' || !entry.title) continue
       const stage = key === 'stageLinks'
       // An old click must never change from All to +5, or from an upgrade to
       // a downgrade, while the client is waiting for the next snapshot.
       const action = stage ? key + '/' + (entry.title === '^' ? 'upgrade' : 'downgrade') + '/' + m.metadata.stage :
         Array.isArray(values) && entry.id ? key + '/' + entry.id : key + index
-      link(action, entry.title, event => entry.handler.call(receiver, event, () => {}), entry.tooltip,
-        false, stage ? undefined : key, entry.cssClass)
+      const quantity = shatterYears(g,ctx.classes.ui.time,c,key)
+      if (quantity !== undefined) {
+        const use = ({quantity:requested}) => {
+          if (!Number.isSafeInteger(requested) || requested < 1) throw new Error('时间跳跃数量已变化，请重试')
+          return c.doShatterAmt(m,requested) // Upstream rechecks the current price and stocks.
+        }
+        if (entry.visible !== false) link(action,entry.title,use,entry.tooltip,false,key,entry.cssClass,{quantity})
+        // A larger replacement can be unaffordable while the old amount is
+        // still possible. Keep only the exact bounded request actionable.
+        else actions.set(id + '/' + action,use)
+      } else if (entry.visible !== false) {
+        const checked = key === 'toggle' && id === 'time:0' ? !!g.time.isAccelerated :
+          key === 'toggleAutomationLink' ? !!(m.metaAccessor?.meta ?? m.metadata).isAutomationEnabled :
+          key === 'togglableOnOffLink' ? !!m.metadata.on : undefined
+        const perform = event => {
+          const run = () => entry.handler.call(receiver,event,() => {})
+          return checked === undefined ? run() : setChecked(checked,event.checked,run)
+        }
+        link(action, entry.title, perform, entry.tooltip, false, stage ? undefined : key, entry.cssClass,
+          checked === undefined ? undefined : {checked})
+      }
     }
   }
   for (const order of batchLinkOrder) {

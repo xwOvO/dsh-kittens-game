@@ -17,7 +17,11 @@ function fixture(t, record = { save: advancedSave() }) {
     s.execute({ op, generation:s.generation, ...args })
     return s.state(args?.view)
   }
-  const act = id => send('act', { view: { tab: 'Challenges' }, id })
+  const act = id => {
+    const view = { tab:'Challenges' }
+    const item = s.state(view).sections.flatMap(section => section.items).find(item => item.id === id)
+    return send('act',{view,id,checked:item?.checked === undefined ? undefined : !item.checked, selection:item?.selection})
+  }
   return { s, panel, send, act, writes, ...s.runtime }
 }
 
@@ -294,7 +298,7 @@ test('queue detail uses the current upstream model, honors highlighting, and nev
   assert.equal(JSON.stringify(q.queueItems),before)
   assert.equal(g.resPool.get('wood').value,stock)
   const sorted = q.alphabeticalSort
-  assert.equal(send('queue',{view,change:'sort'}).queue.sorted,!sorted)
+  assert.equal(send('queue',{view,change:'sort',checked:!sorted}).queue.sorted,!sorted)
   const moved = send('queue',{view:{...view,focus},change:'up',index:1,...items[1]}).queue
   assert.equal(moved.tip,undefined)
   assert.equal(moved.items[0].id,'hut')
@@ -509,7 +513,7 @@ test('shift sell confirmations create the original restorable undo for every sel
     assert.equal(event.managerId, c.manager)
     assert.deepEqual(event.data, { action:c.action, metaId:c.id.split(':')[1], val:sold })
     assert.equal(event.description, ctx.$I('ui.undo.bld.sell', [sold, c.label(g)]))
-    send('undo')
+    send('undo',{token:s.state().undo})
     assert.equal(c.value(g), before)
     assert.equal(g.undoChange, null)
   }
@@ -630,7 +634,7 @@ test('building automation links work before the first copy is built', integratio
   const link = item.links.find(l => l.id.includes('toggleAutomationLink'))
   assert.ok(link)
   assert.equal(link.disabled, false)
-  send('act', { view:{tab:'Time'}, id:link.id })
+  send('act', { view:{tab:'Time'}, id:link.id, checked:!link.checked })
   assert.equal(cfu.isAutomationEnabled, true)
 })
 
@@ -789,7 +793,7 @@ test('adore confirmation repairs the undo entry with the epiphany gained after t
   assert.ok(gain > 0)
   const event = g.undoChange.events.find(e => e.managerId === g.religion.id && e.data.action === 'adore')
   assert.equal(event.data.epiphanyGained, gain)
-  send('undo')
+  send('undo',{token:s.state().undo})
   assert.ok(Math.abs(g.religion.faithRatio - ratio) <= Math.abs(ratio) * 1e-12)
 })
 
@@ -949,7 +953,7 @@ test('undo hover shows the description of the event it will reverse', integratio
   assert.equal(view.detail.id, 'undo')
   assert.equal(view.detail.title, view.undoDescription)
   assert.ok(view.undoDescription.includes('3'))
-  send('undo')
+  send('undo',{token:view.undo})
   assert.equal(s.state().undoDescription, '')
 })
 
@@ -974,7 +978,7 @@ test('trade panel collapse writes the upstream race.collapsed field and survives
   const trade = () => s.state({ tab:'Trade' }).sections.filter(section => section.collapseAction)
   const zebras = trade().find(section => section.id === 'zebras')
   assert.equal(zebras.collapsed, false)
-  s.execute({ op:'act', generation:s.generation, view:{ tab:'Trade' }, id:zebras.collapseAction })
+  s.execute({ op:'act', generation:s.generation, view:{ tab:'Trade' }, id:zebras.collapseAction, checked:true })
   assert.equal(g.diplomacy.get('zebras').collapsed, true)
   assert.equal(trade().find(section => section.id === 'zebras').collapsed, true)
   const saved = JSON.parse(s.runtime.serialize())
@@ -986,7 +990,7 @@ test('trade panel collapse writes the upstream race.collapsed field and survives
   assert.ok(trade().every(section => !section.collapsed))
   s.execute({ op:'act', generation:s.generation, view:{ tab:'Trade' }, id:'trade:collapseAll' })
   assert.ok(trade().every(section => section.collapsed))
-  s.execute({ op:'act', generation:s.generation, view:{ tab:'Trade' }, id:trade()[0].collapseAction })
+  s.execute({ op:'act', generation:s.generation, view:{ tab:'Trade' }, id:trade()[0].collapseAction, checked:false })
   assert.equal(g.diplomacy.get(trade()[0].id).collapsed, false)
 })
 

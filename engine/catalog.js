@@ -1,5 +1,5 @@
 import { censusModel, identity, reserveModel } from './census.js'
-import { describe, plain } from './adapter.js'
+import { describe, plain, setChecked } from './adapter.js'
 
 export function catalog(runtime, view = {}, quote) {
   const { g, t, adapter } = runtime
@@ -19,7 +19,10 @@ export function catalog(runtime, view = {}, quote) {
   }
   const toggle = (manager, key, label, refresh) => {
     const id = 'toggle:' + manager + ':' + key
-    actions.set(id, () => { g[manager][key] = !g[manager][key]; refresh?.() })
+    actions.set(id, ({checked}) => setChecked(g[manager][key],checked,value => {
+      g[manager][key] = value
+      refresh?.()
+    }))
     return { id, label: plain(t(label)), checked: !!g[manager][key] }
   }
   function section(id, title, controls = [], extra = {}) {
@@ -126,16 +129,26 @@ export function catalog(runtime, view = {}, quote) {
         if (trade) {
           for (const ratio of [20,50,100]) {
             const amount = ratio === 100 ? count : Math.floor(count / (100 / ratio))
-            if (ratio < 100 && !g.opts.showNonApplicableButtons && !g.diplomacy.hasMultipleResources(race, ratio === 20 ? 25 : 50)) continue
+            const id = trade.id + '/' + ratio
+            const perform = ({quantity}) => {
+              if (ratio === 100) return g.diplomacy.tradeAll(race)
+              // Fraction links bind the shown number; tradeMultiple checks
+              // if that same number is still affordable. All stays live.
+              if (quantity !== null) return g.diplomacy.tradeMultiple(race,quantity)
+            }
+            if (ratio < 100 && !g.opts.showNonApplicableButtons && !g.diplomacy.hasMultipleResources(race, ratio === 20 ? 25 : 50)) {
+              actions.set(id,perform) // An older, issued quantity may still be affordable.
+              continue
+            }
             const qty = 'x' + g.getDisplayValueExt(amount, false, false, 0)
             const label = ratio === 100 ? t('btn.all.minor') : g.opts.usePercentageConsumptionValues ? ratio + '%' : qty
-            const perform = () => ratio === 100 ? g.diplomacy.tradeAll(race) : g.diplomacy.tradeMultiple(race, amount)
             // A shown Web link is clickable even when one affordable caravan
             // rounds down to zero. tradeImpl may still unlock a resource/policy.
             // Undefined max (cannot trade at all) must not become a zero trade.
-            const link = register(trade.id + '/' + ratio, label, perform)
+            const link = register(id, label, perform)
             const tip = ratio === 100 || g.opts.usePercentageConsumptionValues ? qty : ratio + '%'
-            trade.links.push({ ...link, disabled: !link.enabled, tip })
+            trade.links.push({ ...link, disabled: !link.enabled, tip,
+              ...(ratio !== 100 && {quantity:Number.isInteger(amount) && amount >= 0 ? amount : null}) })
           }
         }
         const embassy = controls.find(c => c && /^(embassyButton|autoPinnedButton):/.test(c.id))
@@ -145,7 +158,7 @@ export function catalog(runtime, view = {}, quote) {
           embassy.links.push({ ...pin, disabled: !enabled, tip: t(race.pinned ? 'trade.embassy.pinned' : 'trade.embassy.unpinned') })
         }
         const collapseAction = 'trade:collapse:' + race.name
-        actions.set(collapseAction, () => { race.collapsed = !race.collapsed })
+        actions.set(collapseAction, ({checked}) => setChecked(race.collapsed,checked,value => { race.collapsed = value }))
         section(race.name, title, controls, { terms, quote: panel.quote, offers:panel.offers,
           race: plain(race.title), collapsed: !!race.collapsed, collapseAction })
       }
@@ -212,13 +225,20 @@ export function catalog(runtime, view = {}, quote) {
     case 'Challenges': {
       const ch = g.challenges
       const items = list('challenge', ch.challenges)
-      const count = ch.getCountPending()
+      const selected = ch.challenges.filter(challenge => challenge.pending)
+      const count = selected.length
       const pending = count ? t('challendge.panel.pending', [count]) +
         (g.bld.get('chronosphere').val ? t('challendge.btn.chronosphere.desc') : '') : ''
       section('challenges', t('challendge.panel.label'), items, { note: plain(pending) })
       // The original keeps the apply button outside the collapsible challenge panel.
-      if (count) section('challenge-actions', '', [register('challenge:apply',
-        t('challendge.applyPending.label', [count]), () => ch.applyPending(), true, t('challendge.applyPending.desc'))])
+      if (count) {
+        const selection = selected.map(challenge => challenge.name).join(',')
+        section('challenge-actions', '', [{ ...register('challenge:apply',t('challendge.applyPending.label', [count]),
+          event => {
+            if (event.selection !== selection) throw new Error('待开启的挑战已变化，请重试')
+            return ch.applyPending()
+          }, true, t('challendge.applyPending.desc')), selection }])
+      }
       const reserves = ch.reserves
       if (reserves.reservesExist() || g.science.get('chronophysics').researched) {
         const { locked, rows, note } = reserveModel(runtime, plain)

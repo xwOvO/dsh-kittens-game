@@ -238,7 +238,7 @@ export function snapshot(runtime, view = {}) {
     version: source.version.version, fingerprint: source.digest.slice(0, 12), language,
     scheme: g.colorScheme, hideBackground: !!g.opts.hideBGImage,
     ...(aprilFools && { aprilFools: plain(t('console.intro.zebra')) }),
-    paused: g.isPaused, undo: !!g.undoChange,
+    paused: g.isPaused, undo: g.undoChange ? identity(g.undoChange,'undo') : null,
     undoDescription: g.undoChange ? plain(g.undoChange.getEventDescription(g.undoChange.events[0])) : '',
     prompt: prompt && { id: prompt.id, title: plain(prompt.title),
       text: prompt.input ? String(prompt.text ?? '') : plain(prompt.text), input: !!prompt.input },

@@ -169,18 +169,76 @@ test('native snapshots, prices, construction, production, undo and pause', integ
   assert.doesNotMatch(built.labels['ui.undo'], /\{\d+\}/)
   assert.equal(g.bld.get('field').val, 1)
   assert.equal(g.resPool.get('catnip').value, before - field.prices[0].amount)
-  send('undo')
+  send('undo',{token:built.undo})
   assert.equal(g.bld.get('field').val, 0)
   send('act', {id:field.id})
   tick(30)
   const stock = g.resPool.get('catnip').value
   assert.ok(stock > before - field.prices[0].amount)
-  assert.ok(send('pause').paused)
+  assert.ok(send('pause',{checked:true}).paused)
   tick(10)
   assert.equal(g.resPool.get('catnip').value, stock)
-  assert.equal(send('pause').paused, false)
+  assert.equal(send('pause',{checked:false}).paused, false)
   tick(1000)
   assert.ok(g.resPool.get('catnip').value > stock)
+})
+
+test('undo is bound to the shown transaction even when both descriptions match', integration, t => {
+  const {s,send} = game(t)
+  const {g} = s.runtime
+  g.resPool.get('catnip').value = 100
+  g.bld.get('field').unlocked = true
+  const purchase = () => send('act',{id:'buildings:field'})
+  const first = purchase(), second = purchase()
+  assert.equal(first.undoDescription,second.undoDescription)
+  assert.notEqual(first.undo,second.undo)
+  assert.throws(() => send('undo',{token:first.undo}), /已变化/)
+  assert.equal(g.bld.get('field').val,2)
+  assert.equal(s.state().undo,second.undo)
+  assert.equal(send('undo',{token:second.undo}).undo,null)
+  assert.equal(g.bld.get('field').val,1)
+})
+
+test('shutting down with a queued confirmation saves a whole tick without approving it', integration, t => {
+  let saved
+  const {s,tick}=game(t,undefined,record=>{saved=record})
+  const {g}=s.runtime
+  g.science.get('archery').researched=true
+  g.ironWill=true;g.opts.enableRedshift=false
+  g.resPool.get('wood').value=100
+  g.bld.get('hut').unlocked=true
+  g.calendar.day=0.9
+  g.timer.handlers.at(-1).phase=1
+  g.time.queue.addToQueue('hut','buildings','Hut')
+  tick(1)
+  assert.ok(s.runtime.signals.prompt)
+  assert.equal(g.calendar.day,0.9)
+  tick(3)
+  s.close()
+  const {g:restored}=game(t,saved).s.runtime
+  assert.equal(restored.calendar.day,1)
+  assert.equal(restored.bld.get('hut').val,0)
+  assert.equal(restored.time.queue.queueLength(),1)
+  assert.equal(restored.ironWill,true)
+})
+
+test('a pending time batch is an issued quantity, not an arbitrary action size', integration, t => {
+  const {s,send}=game(t,{save:advancedSave()})
+  const {g}=s.runtime,view={tab:'Time'}
+  g.workshop.get('tachyonModerator').researched=true
+  const furnace=g.time.getCFU('blastFurnace')
+  furnace.heat=250
+  const state=s.state(view)
+  const link=state.sections.flatMap(x=>x.items).find(i=>i.id==='chronoforge:1').links.find(l=>l.id.endsWith('/useAllLink0'))
+  assert.equal(link.quantity,2)
+  const year=g.calendar.year
+  furnace.heat=550
+  assert.throws(()=>send('act',{view,id:link.id,quantity:3}),/数量已过期/)
+  assert.throws(()=>send('act',{view,id:link.id}),/数量已过期/)
+  assert.equal(g.calendar.year,year)
+  send('act',{view,id:link.id,quantity:link.quantity})
+  assert.equal(g.calendar.year,year+2)
+  assert.equal(furnace.heat,350)
 })
 
 test('queue validates target and count before removal', integration, t => {
@@ -371,7 +429,7 @@ test('import tolerates Base64 whitespace and preserves pause, old messages and g
   tick(7)
   const old = s.runtime.g
   old.msg('Prior event')
-  send('pause')
+  send('pause',{checked:true})
   s.runtime.g.ticksBeforeSave = 17
   const initialGeneration = s.generation
   assert.throws(() => send('import',{confirmed:true,save:'{}'}))
@@ -392,7 +450,7 @@ test('import tolerates Base64 whitespace and preserves pause, old messages and g
   assert.ok(writes.at(-1)[1], 'the original save is still backed up')
   tick(10)
   assert.equal(g.ticks,7)
-  send('pause')
+  send('pause',{checked:false})
   tick(1)
   assert.equal(g.ticks,8)
 
@@ -465,7 +523,7 @@ test('an error in the live importer recovers the already validated and stored ta
   tick(4)
   const old = s.runtime
   old.g.msg('Existing log entry')
-  send('pause')
+  send('pause',{checked:true})
   const phase = old.g.timer.handlers.at(-1).phase
   old.loadImport = () => { throw new Error('live load failed') }
   send('import',{confirmed:true,save:target.s.runtime.exportSave()})

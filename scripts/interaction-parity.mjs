@@ -44,12 +44,21 @@ async function pair(save, test, {fresh = false} = {}) {
   web.on('pageerror',e=>referenceStacks.push(e.stack))
   const ui = await browser.newPage({locale:'zh-CN',viewport:{width:1360,height:760},serviceWorkers:'block'})
   const frames = createUpdates(s), commands = []
+  let beforeAction
+  const delayAct = (id, mutate) => new Promise(resolve => { beforeAction = {id,mutate,resolve} })
   try {
     const ticks = await freezeGame(web)
     for (let i=0; i<ticks; i++) s.tick()
     ui.setDefaultTimeout(4000)
     ui.on('pageerror',e => errors.push(e.message))
-    await ui.exposeFunction('bridge',command => { commands.push(command); return frames.request(command) })
+    await ui.exposeFunction('bridge',async command => {
+      commands.push(command)
+      if (command.op !== 'act' || beforeAction?.id !== command.id) return frames.request(command)
+      const {mutate,resolve} = beforeAction
+      beforeAction = null
+      try { await mutate(); return frames.request(command) }
+      finally { resolve() }
+    })
     await ui.route('**/*',r => r.request().url() === 'https://panel.invalid/'
       ? r.fulfill({contentType:'text/html',body:'<!doctype html><main style="height:720px;width:1300px"></main>'}) : r.abort())
     await ui.goto('https://panel.invalid/')
@@ -67,7 +76,7 @@ async function pair(save, test, {fresh = false} = {}) {
       await ui.locator('[data-tab='+id+']').click()
       await ui.locator('[data-tab='+id+'][aria-pressed=true]').waitFor()
     }
-    await test({s,g:s.runtime.g,web,ui,both,same,tab,commands})
+    await test({s,g:s.runtime.g,web,ui,both,same,tab,commands,frames,delayAct})
     // r3's Space tooltip hotkey forgets an event inside UIUtils.attachTooltip
     // (also when Space bubbles from a side link). Don't copy the Web UI typo
     // into the plugin, but don't suppress errors from any other location.
@@ -161,7 +170,141 @@ async function firstVillage({s,g,web,ui,same,commands}) {
   console.log('Fresh Web and React agree through gathering, production, first births, jobs, Science, Calendar, Agriculture, and saved progress.')
 }
 
+async function lateQuantities({g,web,ui,same,tab,delayAct}) {
+  const numbers = g => [g.calendar.year,g.time.getCFU('blastFurnace').heat,g.resPool.get('timeCrystal').value]
+  for (const [role,field,initial,late,years] of [
+    [1,'useAllLink',250,550,2], [0,'custom',250,550,5], [1,'custom',550,2550,5]
+  ]) {
+    await same((g,initial)=>{
+      g.isPaused=true;g.timeTab.visible=true;g.time.testShatter=0
+      g.workshop.get('chronoforge').researched=true;g.workshop.get('tachyonModerator').researched=true
+      Object.assign(g.resPool.get('timeCrystal'),{value:1e6,unlocked:true})
+      Object.assign(g.calendar,{year:110,day:0,season:0});g.time.heat=0
+      Object.assign(g.time.getCFU('blastFurnace'),{val:1,on:1,heat:initial,isAutomationEnabled:false})
+      Object.assign(g.time.getCFU('temporalPress'),{val:1,on:1,isAutomationEnabled:false})
+      g.challenges.getChallenge('1000Years').on=2
+      g.upgrade({chronoforge:['blastFurnace','temporalPress']})
+      g.opts.showNonApplicableButtons=false
+      return g.getEffect('shatterYearBoost')
+    },initial)
+    await tab('Time')
+    const uiLink='chronoforge:'+role+'/'+(field==='custom'?'customLink0':'useAllLink0')
+    const link=ui.locator('[data-link="'+uiLink+'"]')
+    await link.filter({hasText:'x'+years}).waitFor()
+    const beforeText=await web.evaluate(([role,field])=>{
+      const link=game.timeTab.cfPanel.children[0].children[role][field].link
+      link.dataset.lateQuantity=field
+      return link.textContent
+    },[role,field])
+    assert.equal(beforeText,'x'+years)
+    const clicked=delayAct(uiLink,async()=>{
+      await same((g,late,custom)=>{
+        g.time.getCFU('blastFurnace').heat=late
+        if (custom) {
+          g.time.getCFU('temporalPress').isAutomationEnabled=true
+          g.upgrade({chronoforge:['temporalPress']})
+        }
+        return g.getEffect('shatterYearBoost')
+      },late,field==='custom')
+      await web.locator('[data-late-quantity='+field+']').click()
+    })
+    await link.click();await clicked
+    assert.equal((await same(numbers))[0],110+years)
+  }
+  console.log('Web and React agree: a delayed furnace-all or custom shatter uses exactly the shown years, including after Temporal Press changes.')
+
+  for (const [ratio,initial,late,spent] of [[50,10,20,5],[50,10,8,5],[50,10,3,0],[20,10,30,2]]) {
+    const refill=(g,count,render)=>{
+      let seed=177
+      Math.random=()=>((seed=Math.imul(seed,1664525)+1013904223|0)>>>0)/4294967296
+      g.opts.showNonApplicableButtons=true;g.opts.usePercentageConsumptionValues=false
+      const race=g.diplomacy.get('zebras'),obj=race.buys[0]
+      Object.assign(race,{unlocked:true,collapsed:false})
+      g.resPool.get('gold').value=count*g.diplomacy.getGoldCost()
+      g.resPool.get('manpower').value=100*g.diplomacy.getManpowerCost()
+      g.resPool.get(obj.name).value=100*obj.val*g.diplomacy.getTradeVolume()
+      if (render) g.ui.update()
+      return g.diplomacy.getMaxTradeAmt(race)
+    }
+    assert.equal(await same(refill,initial,true),initial)
+    await tab('Trade')
+    const id='tradeBtn:zebras/'+ratio
+    const shown='x'+Math.floor(initial*ratio/100)
+    const link=ui.locator('[data-link="'+id+'"]').filter({hasText:shown})
+    await link.waitFor()
+    assert.equal(await web.evaluate(ratio=>{
+      const btn=game.diplomacyTab.racePanels.find(p=>p.race.name==='zebras').tradeBtn
+      const link=btn[ratio===20?'tradeFifthHref':'tradeHalfHref'].link
+      link.dataset.testTradeQuote='zebras'
+      return link.textContent
+    },ratio),shown)
+    const clicked=delayAct(id,async()=>{
+      assert.equal(await same(refill,late,false),late)
+      await web.locator('[data-test-trade-quote=zebras]').click()
+    })
+    await link.click();await clicked
+    const [gold,price]=await same(g=>[g.resPool.get('gold').value,g.diplomacy.getGoldCost()])
+    assert.equal(gold,(late-spent)*price)
+  }
+  console.log('Web and React agree: a delayed 20/50% caravan uses the shown count, or trades nothing when that count is no longer affordable.')
+}
+
+async function queueConfirm({s,g,web,ui,same,both,frames}, mode, accept) {
+  const read = g=>[g.ironWill,g.bld.get('hut').val,g.calendar.day,g.calendar.observeRemainingTime,
+    g.resPool.get('unicorns').value,g.resPool.get('zebras').value,g.resPool.get('temporalFlux').value,
+    g.time.queue.queueLength(),g.ticks,g.timer.handlers.at(-1).phase]
+  await same((g,mode)=>{
+    g.isPaused=false;g.ironWill=true;g.opts.noConfirm=false
+    g.opts.enableRedshift=mode==='redshift'
+    g.calendar.year=1;g.calendar.season=0;g.calendar.day=0.9;g.ticks=100
+    for (const n of ['archery','calendar','astronomy']) g.science.get(n).researched=true
+    g.bld.get('hut').unlocked=true
+    for (const [n,v] of [['wood',100],['catnip',100],['zebras',0],['unicorns',0],['temporalFlux',50]]) g.resPool.get(n).value=v
+    g.workshop.get('seti').researched=false
+    g.time.isAccelerated=mode==='accelerated' || mode==='accelerated2'
+    if (mode==='redshift') g.time.timestamp=Date.now()-5*2000
+    if (mode==='furnace') Object.assign(g.time.getCFU('blastFurnace'),{val:1,on:1,heat:100,isAutomationEnabled:true})
+    Math.random=()=>0.0001
+    g.timer.handlers.at(-1).phase=mode==='normal'||mode==='accelerated'?1:mode==='accelerated2'?2:6
+    g.ui.update()
+    return true
+  },mode)
+  await web.locator('#queueLink').click();await ui.locator('.kg-log nav button').nth(1).click()
+  const name=await same(g=>g.bld.get('hut').label)
+  for (const select of [web.locator('.queue-container select').nth(1),ui.locator('.kg-enqueue select').nth(1)]) {
+    await select.selectOption({label:name})
+  }
+  await web.locator('.queue-container button').first().click();await ui.locator('.kg-enqueue button').click()
+  await until(()=>g.time.queue.queueLength()===1)
+  await same(g=>g.time.queue.queueItems[0].name)
+  await web.evaluate(source=>{
+    const read = Function('return '+source)()
+    const confirm = game.ui.confirm.bind(game.ui)
+    game.ui.confirm = (...args)=>{
+      game.beforeQueueConfirm=read(game)
+      return confirm(...args)
+    }
+  },read.toString())
+  let native
+  web.once('dialog',dialog=>{native=dialog})
+  const webTick=web.evaluate(()=>{game.tick(); return game.beforeQueueConfirm})
+  await until(()=>native)
+  s.tick();frames.advance()
+  const dialog=ui.locator('.kg-modal');await dialog.waitFor()
+  const held=plain(read(g))
+  if (accept) await native.accept();else await native.dismiss()
+  assert.deepEqual(held,await webTick,'the pending state must stop at the same mid-tick boundary')
+  await dialog.locator('.kg-actions button').nth(Number(accept)).click();await dialog.waitFor({state:'hidden'})
+  const outcome=await same(read)
+  assert.equal(outcome[0],!accept);assert.equal(outcome[1],Number(accept))
+  console.log('Web and React agree: '+mode+' Iron Will queue confirmation '+(accept?'accept':'cancel')+' resumes the same tick.')
+}
+
 try {
+  await pair(advancedSave(),lateQuantities)
+  for (const [mode,accept] of [['normal',true],['normal',false],['accelerated',true],['accelerated2',true],['redshift',true],['furnace',true]]) {
+    await pair(null,pages=>queueConfirm(pages,mode,accept))
+  }
   await pair(null,firstVillage,{fresh:true})
   await pair(null,async ({g,web,ui,same}) => {
     const library = ui.locator('[data-action="buildings:library"]')
@@ -543,22 +686,34 @@ try {
     for (const [race,res,ratio] of [['griffins','iron',20],['sharks','science',50]]) {
       const id='tradeBtn:'+race+'/'+ratio
       for (const afford of [false,true]) {
-        await same((g,race,res,afford)=>{
+        const visibleGold=await same((g,race,res,afford)=>{
           g.resPool.get(res).value=0;g.resPool.get(res).unlocked=false
           const r=g.diplomacy.get(race),[input]=r.buys
           g.resPool.get('gold').value=afford ? g.diplomacy.getGoldCost() : 0
           g.resPool.get('manpower').value=afford ? g.diplomacy.getManpowerCost() : 0
           g.resPool.get(input.name).value=2*Math.max(1,input.val*g.diplomacy.getTradeVolume())
           g.ui.update()
-          return g.diplomacy.getMaxTradeAmt(r) ?? null
+          return g.getDisplayValueExt(g.resPool.get('gold').value)
         },race,res,afford)
+        // The Web labels both an unavailable quote and a rounded-down
+        // caravan "x0". Wait for a changed stock cell, not only the label.
+        await ui.waitForFunction(value=>document.querySelector('[data-resource=gold] td:nth-child(2)')?.innerText===value,visibleGold)
         const n=commands.filter(c=>c.op==='act' && c.id===id).length
+        const [label,title]=await web.evaluate(([race,ratio])=>{
+          const button=game.diplomacyTab.racePanels.find(p=>p.race.name===race).tradeBtn
+          const link=button[ratio===20?'tradeFifthHref':'tradeHalfHref'].link
+          return [link.textContent,link.title]
+        },[race,ratio])
+        const current=ui.locator('[data-link="'+id+'"]').filter({hasText:label})
+        await current.waitFor()
+        await until(()=>current.getAttribute('title').then(tip=>tip===title))
         await web.evaluate(([race,ratio])=>{
           const button=game.diplomacyTab.racePanels.find(p=>p.race.name===race).tradeBtn
           button[ratio===20?'tradeFifthHref':'tradeHalfHref'].link.click()
         },[race,ratio])
-        await ui.locator('[data-link="'+id+'"]').click()
+        await current.click()
         await until(()=>commands.filter(c=>c.op==='act' && c.id===id).length>n)
+        assert.equal(commands.findLast(c=>c.op==='act' && c.id===id).quantity,afford ? 0 : null)
         const [unlocked,gold,expectedGold] = await same((g,res,afford)=>[
           g.resPool.get(res).unlocked,g.resPool.get('gold').value,afford ? g.diplomacy.getGoldCost() : 0
         ],res,afford)

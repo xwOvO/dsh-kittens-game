@@ -4,6 +4,7 @@ import { catalog } from './catalog.js'
 import { inventory, settings, snapshot } from './snapshot.js'
 import { isLanguage } from './source.js'
 import { identity } from './census.js'
+import { setChecked } from './adapter.js'
 
 function requireState(ok, reason = '操作已过期或当前不可用') {
   if (!ok) throw new Error(reason)
@@ -18,6 +19,7 @@ function input(command) {
     shiftKey: command.shift === true,
     ctrlKey: command.ctrl === true,
     metaKey: command.meta === true, altKey: command.alt === true,
+    quantity: command.quantity, checked: command.checked, selection: command.selection,
     preventDefault() {}, stopPropagation() {}
   }
 }
@@ -32,7 +34,7 @@ function queueCommand(g, command) {
   requireState(g.getFeatureFlag('QUEUE'))
   const q = g.time.queue
   if (command.change === 'sort') {
-    q.toggleAlphabeticalSort()
+    setChecked(q.alphabeticalSort,command.checked,() => q.toggleAlphabeticalSort())
     return
   }
   if (command.change === 'add') {
@@ -98,6 +100,7 @@ export class Session {
     this.revision = 0
     this.proposal = null
     this.backlog = 0
+    this.quantities = new Map()
     this.runtime.signals.saved = false
   }
 
@@ -135,6 +138,7 @@ export class Session {
     this.generation = randomUUID()
     this.pageGeneration = this.generation
     this.proposal = null
+    this.quantities.clear()
   }
 
   importSave(save) {
@@ -182,6 +186,7 @@ export class Session {
     this.runtime.signals.saved = false
     this.generation = randomUUID()
     this.proposal = null
+    this.quantities.clear()
   }
 
   tick() {
@@ -209,6 +214,19 @@ export class Session {
   state(view = {}) {
     const { state } = snapshot(this.runtime, view)
     if (state.options && this.bulletins) state.options.onlineBulletin = this.bulletins.online
+    if (state.tab === 'Time' || state.tab === 'Trade') {
+      // Only a quantity issued to a panel may be used, never an arbitrary batch from
+      // a command. Keep a few frames across panes; importing resets them.
+      for (const section of state.sections) for (const item of section.items) for (const link of item.links) {
+        if (!Object.hasOwn(link,'quantity')) continue
+        const history = this.quantities.get(link.id) ?? []
+        const prior = history.indexOf(link.quantity)
+        if (prior >= 0) history.splice(prior,1)
+        history.push(link.quantity)
+        if (history.length > 12) history.shift()
+        this.quantities.set(link.id,history)
+      }
+    }
     return { ...state, generation: this.generation, pageGeneration:this.pageGeneration, revision: this.revision,
       lastSaved: this.lastSaved, saveKind: this.saveKind, availableUpdate: this.availableUpdate, proposal: this.proposal }
   }
@@ -244,6 +262,9 @@ export class Session {
     requireState(state.tab === view.tab || !view.tab)
     const run = actions.get(cmd.id)
     requireState(run)
+    if (cmd.quantity !== undefined || this.quantities.has(cmd.id)) {
+      requireState(this.quantities.get(cmd.id)?.includes(cmd.quantity),'批量操作数量已过期，请重试')
+    }
     if (view.tab) this.runtime.selectView(view)
     const result = run(input(cmd))
     // A blocked policy only logs a message upstream; it does not fail the click.
@@ -300,9 +321,12 @@ export class Session {
         }
         break
       }
-      case 'pause': g.togglePause(); break
+      case 'pause': setChecked(g.isPaused,cmd.checked,() => g.togglePause()); break
       case 'clear': g.clearLog(); break
-      case 'undo': requireState(g.undoChange); g.undo(); break
+      case 'undo':
+        requireState(g.undoChange && cmd.token === identity(g.undoChange,'undo'), '可撤销操作已变化，请重试')
+        g.undo()
+        break
       case 'save': this.save(undefined, 'manual'); break
       case 'export': exported = rt.exportSave(); break
       case 'import':
@@ -343,7 +367,7 @@ export class Session {
         }
         prompt.answer(cmd.accept === true, String(cmd.text || '').slice(0, 128))
         if (signals.prompt && prompt.backupOnAccept) signals.prompt.backupOnAccept = true
-        if (!signals.prompt) rt.resumeRedshift()
+        if (!signals.prompt) rt.resumeAfterPrompt()
         break
       }
       default: throw new Error('不支持此操作')
@@ -365,6 +389,6 @@ export class Session {
   }
 
   close() {
-    try { this.save() } finally { this.runtime.dispose() }
+    try { this.runtime.finishTickOnClose(); this.save() } finally { this.runtime.dispose() }
   }
 }

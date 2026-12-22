@@ -289,6 +289,65 @@ export function boot(source, { save, language = 'zh', startup = true, bulletins 
         (numberEvents ? ' ' + ctx.$I('time.redshift.ext', [this.game.getDisplayValueExt(numberEvents)]) : ''))
     }
   }
+  // Web confirm blocks its current tick, not just later Worker ticks. The
+  // queue can open one either in updateModel's final timer or while Time is
+  // shattering/processing offline days. Use the pinned GamePage tick/update
+  // order with yields between those phases; all game calculations stay in
+  // their original managers. The Web-only FPS timing is not part of the save.
+  let pendingTick, timeTail
+  const postpone = (owner,key) => {
+    const run = owner[key]
+    owner[key] = function (...args) {
+      if (timeTail && signals.prompt) timeTail.push(() => run.apply(this,args))
+      else return run.apply(this,args)
+    }
+  }
+  // Blast Furnace may shatter into a queue prompt in Time.update(), before
+  // the remaining forge actions and the redshift call in that same update.
+  for (const forge of g.time.chronoforgeUpgrades) if (forge.action) postpone(forge,'action')
+  postpone(g.time,'calculateRedshift')
+
+  function* tickPhases() {
+    g.timer.updateScheduledEvents()
+    if (g.undoChange && --g.undoChange.ttl <= 0) {
+      g.undoChange = null
+      g._publish('server/undoStateChanged')
+    }
+    if (g.isPaused) { g.ui.update(); return }
+    if (--g.ticksBeforeSave === 0) { g.save(); g.ui.displayAutosave() }
+    g.timer.beforeUpdate()
+    g.updateModel()
+    yield
+    if (g.time.isAccelerated && g.ticks % 2 === 0) {
+      g.updateModel()
+      yield
+    }
+    const tail = timeTail = []
+    try { g.time.update() } finally { timeTail = null }
+    yield
+    for (const step of tail) { step(); yield }
+    g.ui.update()
+    g.timer.afterUpdate()
+    g.calendar.tick()
+    g.ticks++
+  }
+  function resumeTick() {
+    while (pendingTick && !signals.prompt) if (pendingTick.next().done) pendingTick = undefined
+  }
+  function resumeAfterPrompt() {
+    if (signals.prompt) return
+    if (redshift) {
+      const state = redshift
+      redshift = null
+      runRedshiftQueue(state)
+    }
+    resumeTick()
+  }
+  g.tick = () => {
+    if (signals.prompt) return
+    pendingTick ??= tickPhases()
+    resumeTick()
+  }
   censusPanel.needsRefresh = false
   return {
 
@@ -322,11 +381,16 @@ export function boot(source, { save, language = 'zh', startup = true, bulletins 
       if (failure || g.currentSaveIsBroken) throw new Error('原版引擎无法导入存档 · ' + (failure || signals.lastError || ''))
     },
     readSave: () => storage[saveKey],
-    resumeRedshift() {
-      if (!redshift || signals.prompt) return
-      const state = redshift
-      redshift = null
-      runRedshiftQueue(state)
+    resumeAfterPrompt,
+    finishTickOnClose() {
+      // Don't write half of an update or accept an unanswered purchase on
+      // shutdown. Finish only the current tick; no blocked ticks run here.
+      while (pendingTick && signals.prompt) {
+        const prompt = signals.prompt
+        signals.prompt = null
+        prompt.answer(false,'')
+        resumeAfterPrompt()
+      }
     },
     serialize() {
       if (g.currentSaveIsBroken) throw new Error('存档损坏，已停止写入')
