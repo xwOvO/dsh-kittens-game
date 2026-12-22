@@ -1,0 +1,40 @@
+name: Publish to npm
+
+on:
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Build and check the package without publishing
+        type: boolean
+        default: true
+
+concurrency:
+  group: npm-publish
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: npm-publish
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24.22.3'
+          registry-url: 'https://registry.npmjs.org/'
+          package-manager-cache: false
+      - run: npm ci
+      - run: npm run test:unit
+      - name: Check release package
+        if: inputs.dry_run
+        run: npm publish --dry-run
+      - name: Publish to npm with OIDC
+        if: ${{ !inputs.dry_run }}
+        run: npm publish

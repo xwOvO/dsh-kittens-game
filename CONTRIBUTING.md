@@ -70,6 +70,8 @@ if (choice) {
 
 `.github/workflows/ci.yml` 在每次推送、拉取请求和手动触发时并行运行 `unit`、`adapter`、`browser` 和 `dsh` 四个任务。`dsh` 任务的版本矩阵见该工作流；工作流只需要 `contents: read`，不使用密钥。`package.json` 的 `engines.dsh` 只声明已验证的最低版本，不设上限；验证新版本时先跑 `npm run test:dsh`，再把它加入矩阵。
 
+`.github/workflows/publish.yml` 通过 npm Trusted Publishing 从 `main` 发布 `package.json` 中的版本。推送版本更新后，在 GitHub Actions 中手动运行 `Publish to npm` 并取消 `dry_run`，或运行 `gh workflow run publish.yml --ref main -f dry_run=false`。默认的 dry run 只进行测试和打包检查。可信发布绑定使用 `npm-publish` 环境，发布时无需 npm Token 或浏览器认证。
+
 `test:parity` 和 `test:visual` 在隔离的浏览器配置中读取本地的原版 Web 页面，阻断所有外部请求。截图留在 `.local/verified-<插件版本数字>/web` 和同级的 `react`。测试脚本、截图和测试数据不进入插件包。
 
 性能剖析扣除了原版引擎继续运行、页面已卸载时的基线 CPU，页面堆包含 React 和预览外壳。数值适合在同一台机器上比较插件改动，不能推算整个 DSH 桌面进程的占用。

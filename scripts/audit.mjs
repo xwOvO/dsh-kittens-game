@@ -15,7 +15,8 @@ const release = [
   'engine/census.js', 'engine/details.js', 'engine/snapshot.js', 'engine/session.js'
 ]
 const project = [
-  ...release.filter(file => file !== bundle), '.github/workflows/ci.yml', '.gitattributes', '.gitignore',
+  ...release.filter(file => file !== bundle), '.github/workflows/ci.yml', '.github/workflows/publish.yml',
+  '.gitattributes', '.gitignore',
   'package-lock.json', 'CONTRIBUTING.md',
   'client/Controls.jsx', 'client/GamePanel.jsx', 'client/Records.jsx', 'client/navigation.js', 'client/palette.js', 'client/patch.js',
   'client/plugin.jsx', 'client/style.css', 'client/theme.js', 'client/useSession.js',

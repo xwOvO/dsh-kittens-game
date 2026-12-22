@@ -4,6 +4,7 @@
 !/.github/
 !/.github/workflows/
 !/.github/workflows/ci.yml
+!/.github/workflows/publish.yml
 !/.gitattributes
 !/.gitignore
 !/LICENSE
