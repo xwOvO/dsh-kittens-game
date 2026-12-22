@@ -2,8 +2,10 @@ import React, { useEffect, useRef, useState, useContext, useCallback, useMemo } 
 import { Game, Commands, External, Links, Log, Main, Prices, Resources, Tooltip, TooltipReader } from './Controls.jsx'
 import { modifiers, useSession } from './useSession.js'
 import { useGameKeys, usePreference, webControlKeys } from './navigation.js'
+import { paletteCSS, ThemePalette, useHostPalette } from './theme.js'
 import css from './style.css'
 
+const style=css+'\n'+paletteCSS
 const upstream = 'https://github.com/nuclear-unicorn/kittensgame'
 const home = 'https://kittensgame.com/'
 
@@ -286,6 +288,7 @@ export function GamePanel({ request }) {
   const host = useRef(null)
   const [hostTheme, setHostTheme] = usePreference('hostTheme', true)
   const activeTheme = hostTheme ? 'host' : state?.scheme || 'default'
+  const palette = useHostPalette(host,activeTheme === 'host')
   const [modal, open] = useState('')
   const [centered, center] = usePreference('centered', false)
   const [target, setTarget] = useState()
@@ -413,8 +416,8 @@ export function GamePanel({ request }) {
     }
     endTooltip()
   }
-  return <Commands.Provider value={commands}><Game.Provider value={{...session, ...commands}}>
-    <style>{css}</style>
+  return <ThemePalette.Provider value={palette}><Commands.Provider value={commands}><Game.Provider value={{...session, ...commands}}>
+    <style>{style}</style>
     <div className="kg-root" data-theme={activeTheme} data-hide-background={state?.hideBackground}
       lang={state?.language === 'zht' ? 'zh-Hant' : state?.language === 'br' ? 'pt-BR' : state?.language === 'cz' ? 'cs' : state?.language}
       ref={host}
@@ -451,5 +454,5 @@ export function GamePanel({ request }) {
         {error && !modal && !state.prompt && <div role="alert" className="kg-error">{error}<button onClick={clearError}>×</button></div>}
       </>}
     </div>
-  </Game.Provider></Commands.Provider>
+  </Game.Provider></Commands.Provider></ThemePalette.Provider>
 }

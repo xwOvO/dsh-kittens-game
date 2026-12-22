@@ -21,9 +21,11 @@
 !/client/GamePanel.jsx
 !/client/Records.jsx
 !/client/navigation.js
+!/client/palette.js
 !/client/patch.js
 !/client/plugin.jsx
 !/client/style.css
+!/client/theme.js
 !/client/useSession.js
 
 !/engine/
@@ -61,6 +63,7 @@
 !/scripts/platform.mjs
 !/scripts/profile.mjs
 !/scripts/source.mjs
+!/scripts/theme-checks.mjs
 !/scripts/updates.mjs
 !/scripts/visual.mjs
 
@@ -79,4 +82,5 @@
 !/tests/simulated-session.mjs
 !/tests/source.mjs
 !/tests/storage.test.mjs
+!/tests/theme.test.mjs
 !/tests/updates.test.mjs

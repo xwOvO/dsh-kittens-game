@@ -1,6 +1,6 @@
 {
   "name": "dsh-kittens-game",
-  "version": "0.3.9",
+  "version": "0.3.10",
   "private": false,
   "description": "Unofficial DeepSeek Harness plugin for Kittens Game with a native React interface and automatic first-run setup.",
   "license": "MIT",
@@ -70,7 +70,7 @@
     "build": "node scripts/build.mjs",
     "dev": "node scripts/dev.mjs",
     "source": "node scripts/source.mjs",
-    "test:unit": "node --test tests/protocol.test.mjs tests/rpc.test.mjs tests/storage.test.mjs tests/compat.test.mjs tests/performance.test.mjs tests/platform.test.mjs",
+    "test:unit": "node --test tests/protocol.test.mjs tests/rpc.test.mjs tests/storage.test.mjs tests/compat.test.mjs tests/performance.test.mjs tests/platform.test.mjs tests/theme.test.mjs",
     "pretest:unit": "npm run build",
     "test": "npm run test:unit && node --test tests/engine.test.mjs tests/parity.test.mjs tests/host.test.mjs tests/updates.test.mjs",
     "test:adapter": "npm test && npm run test:actions && npm run test:parity && npm run test:browser && npm run test:updates && npm run test:visual && npm run profile",

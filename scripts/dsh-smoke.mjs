@@ -10,6 +10,7 @@ import { advancedSave, source } from '../tests/source.mjs'
 import { visualRecord } from '../tests/reference.mjs'
 import { sourceDirectory } from '../host/upstream.js'
 import { Session } from '../engine/session.js'
+import { assertPaint, expectBodyColor, mixedAliases, setAliases } from './theme-checks.mjs'
 
 async function compact(page, suffix = '') {
   await page.mouse.move(20,300)
@@ -247,6 +248,10 @@ export async function smoke(dsh,env) {
     await withPanel(dsh,env,browser,async (page,{tab,open,game}) => {
       await tab('kittens').waitFor()
       if (await page.locator('.kg-empty-tabs').count()) {
+        const emptyColors=await setAliases(page,{'--dsw-alias-bg-base':'#777','--dsw-alias-label-secondary':'#888'})
+        await page.waitForFunction(()=>getComputedStyle(document.querySelector('.kg-empty-tabs')).backgroundColor==='rgb(119, 119, 119)')
+        await assertPaint(page.locator('.kg-empty-tabs').getByRole('tab',{name:'kittens'}))
+        await setAliases(page,emptyColors)
         await game()
         await page.locator('[data-action=gather]').dispatchEvent('keydown',{key:'·'})
         await page.locator('.kg-root').waitFor({state:'detached'})
@@ -345,10 +350,25 @@ export async function smoke(dsh,env) {
       await page.waitForTimeout(500)
       await page.screenshot({path:'.local/dsh-late.png'})
       await compact(page,'-late')
+      await find('.kg-root[data-adaptive-palette]').waitFor()
+      const lightCaret=await assertPaint(find('.kg-stock-tools > button').first(),3)
       await page.emulateMedia({colorScheme:'dark'})
-      await page.waitForTimeout(400)
+      await page.waitForFunction(()=>document.documentElement.style.colorScheme==='dark')
+      const darkCaret=await assertPaint(find('.kg-stock-tools > button').first(),3)
       await page.screenshot({path:'.local/dsh-960-dark.png'})
+      const previousTheme=await setAliases(page,mixedAliases)
+      await expectBodyColor(page,'rgb(37, 52, 74)')
+      await assertPaint(find('[data-tab=Bonfire][aria-pressed=true]'))
+      await assertPaint(find('.kg-date > span[aria-label]'))
+      await assertPaint(find('[data-link="buildings:mine/off"]').first())
+      await find('.kg-menu button').nth(1).click()
+      await assertPaint(find('.kg-settings label').first())
+      const modal=await assertPaint(find('.kg-modal-heading button').first())
+      await page.keyboard.press('Escape')
+      await setAliases(page,previousTheme)
       await page.emulateMedia({colorScheme:null})
+      console.log('DSH host palettes · stock control light/dark',lightCaret.toFixed(2)+' / '+darkCaret.toFixed(2),
+        'mixed modal',modal.toFixed(2))
       await find('[data-resource=unobtainium] td:nth-child(2)').hover()
       await find('.kg-tooltip').filter({hasText:'封顶'}).waitFor()
       await page.screenshot({path:'.local/dsh-960-detail.png'})

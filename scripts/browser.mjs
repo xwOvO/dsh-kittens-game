@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { launchBrowser } from './platform.mjs'
 import { preview } from './dev.mjs'
+import { assertPaint, expectBodyColor, mixedAliases, setAliases } from './theme-checks.mjs'
 import { commit, sourceDirectory } from '../host/upstream.js'
 import { Session } from '../engine/session.js'
 import { source, advancedSave } from '../tests/source.mjs'
@@ -151,45 +152,51 @@ try {
   await page.waitForFunction(()=>getComputedStyle(document.querySelector('.kg-root')).backgroundImage==='none')
   await hideBackground.click()
   await page.waitForFunction(()=>getComputedStyle(document.querySelector('.kg-root')).backgroundImage!=='none')
-  // Exercise the host's inherited dark color scheme and check the new
-  // foregrounds against its actual background using sRGB canvas values.
-  await page.evaluate(()=>{
-    const style=document.documentElement.style
-    style.colorScheme='dark'
-    style.setProperty('--dsw-alias-bg-base','#151517')
-    style.setProperty('--dsw-alias-label-primary','#f9fafb')
-  })
+  // The real host's color-scheme attribute can disagree with its body
+  // aliases, and a button/dialog can paint on the opposite polarity.
+  await page.evaluate(()=>{document.documentElement.style.colorScheme='dark'})
+  const originals = await setAliases(page,mixedAliases)
   await find('.kg-settings select').nth(1).selectOption('host')
-  await find('.kg-root[data-theme=host]').waitFor()
+  await expectBodyColor(page,'rgb(37, 52, 74)')
+  await assertPaint(find('.kg-settings label').first())
+  await assertPaint(find('.kg-modal .kg-standard').first())
   await page.keyboard.press('Escape')
-  const contrast = await page.evaluate(()=>{
-    const canvas=document.createElement('canvas')
-    canvas.width=canvas.height=1
-    const ctx=canvas.getContext('2d')
-    const sample=color=>{
-      ctx.clearRect(0,0,1,1); ctx.fillStyle=color;ctx.fillRect(0,0,1,1)
-      const pixels=ctx.getImageData(0,0,1,1).data
-      const [r,g,b]=[...pixels].slice(0,3).map(value=>{
-        const v=value/255
-        return v<=.04045?v/12.92:((v+.055)/1.055)**2.4
-      })
-      return .2126*r+.7152*g+.0722*b
-    }
-    const bg=sample(getComputedStyle(document.querySelector('.kg-root')).backgroundColor)
-    return ['[data-resource=unobtainium] .kg-res-name','[data-resource=antimatter] .kg-res-name',
-      '.kg-action.kg-limited .kg-buy','.kg-tabs button[aria-pressed=true]'].map(selector=>{
-        const el=document.querySelector(selector)
-        if (!el) return 0
-        const foreground=sample(getComputedStyle(el).color)
-        return (Math.max(foreground,bg)+.05)/(Math.min(foreground,bg)+.05)
-      })
-  })
-  assert.ok(contrast.every(ratio=>ratio>=4.5),'Host dark text contrast: '+contrast.join(', '))
-  await page.evaluate(()=>document.documentElement.removeAttribute('style'))
+  await assertPaint(find('[data-tab=Bonfire][aria-pressed=true]'))
+  await assertPaint(find('[data-resource=unobtainium] .kg-res-name'))
+  await assertPaint(find('[data-resource=antimatter] .kg-res-name'))
+  await assertPaint(find('[data-link="buildings:mine/off"]').first())
+  await assertPaint(find('.kg-stock-tools > button').first(),3)
+  await assertPaint(find('.kg-date > span[aria-label]'))
+  await find('[data-resource=unobtainium] td:nth-child(2)').hover()
+  await assertPaint(find('.kg-tooltip .kg-pair b').first())
+  await page.mouse.move(4,4)
+  // A same-mode body-only change must update paint even while the game is
+  // paused; no remount, reload, buy, or worker event is needed.
+  await setAliases(page,{'--dsw-alias-bg-base':'#777','--dsw-alias-label-primary':'#888'})
+  await expectBodyColor(page,'rgb(119, 119, 119)')
+  await assertPaint(find('[data-tab=Bonfire][aria-pressed=true]'))
+  await assertPaint(find('[data-resource=antimatter] .kg-res-name'))
+  await assertPaint(find('.kg-date > span[aria-label]'))
+  const filterToggle=find('.kg-log-links > button').nth(1)
+  await filterToggle.click()
+  const filterBox=find('.kg-filter-list input[type=checkbox]:enabled').first()
+  await assertPaint(filterBox,3,'outlineColor')
+  assert.equal(await filterBox.evaluate(el=>getComputedStyle(el).outlineStyle),'solid')
+  await filterToggle.click()
+  const stockTools = find('.kg-stock-tools > button').first()
+  await stockTools.focus()
+  await assertPaint(stockTools,3,'outlineColor')
   await options()
   await find('.kg-settings select').nth(1).selectOption('default')
-  await find('.kg-root[data-theme=default]').waitFor()
+  await find('.kg-root[data-theme=default]:not([data-adaptive-palette])').waitFor()
+  await expectDefault()
+  await setAliases(page,originals)
+  await page.evaluate(()=>document.documentElement.style.removeProperty('color-scheme'))
+  await expectDefault()
   await page.keyboard.press('Escape')
+  async function expectDefault() {
+    await page.waitForFunction(()=>getComputedStyle(document.querySelector('.kg-root')).backgroundColor==='rgb(255, 255, 255)')
+  }
   const pin = find('[data-pin="pinned:zebras"]')
   await pin.waitFor()
   await click('.kg-pins-toggle')

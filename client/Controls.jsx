@@ -2,6 +2,7 @@ import React, { memo, useContext, useEffect, useId, useLayoutEffect, useMemo, us
 import { modifiers } from './useSession.js'
 import { usePreference, webEnter } from './navigation.js'
 import { Awards, Census, Statistics } from './Records.jsx'
+import { ThemePalette } from './theme.js'
 
 export const Game = React.createContext(null)
 export const Commands = React.createContext(null)
@@ -404,6 +405,7 @@ const Panel = memo(function Panel(state) {
 
 const StockRow = memo(function StockRow({row:r, craft, edit, required}) {
   const {act,hover,readDetails} = useContext(Commands)
+  const palette = useContext(ThemePalette)
   // Upstream attaches the resource tooltip to the value cell of craft rows
   // too: it shows engineer output, consumption and depletion predictions.
   const tipId = 'resource:' + r.id
@@ -411,7 +413,8 @@ const StockRow = memo(function StockRow({row:r, craft, edit, required}) {
   const setHidden = (e,checked) => act((craft ? 'hideCraft:' : 'hide:') + r.id,e,{checked})
   return <tr data-resource={r.id} data-hidden={r.invisible} data-engineered={r.engineered || undefined}
     className={required ? 'kg-required' : ''}>
-    <td className={'kg-res-name kg-' + r.rarity} style={r.color ? {'--kg-resource-color':r.color} : undefined}>
+    <td className={'kg-res-name kg-' + r.rarity}
+      style={r.color ? {'--kg-resource-color':r.color,...palette?.accent('resource',r.color)} : undefined}>
       {edit && <input type="checkbox" aria-label={r.label} checked={!r.hidden} onChange={e => setHidden(e,!e.target.checked)}/>}
       <button data-web-keys="pointer" title={r.label + ' · ' + r.display + (r.cap ? ' / ' + r.cap : '')}
         onClick={e => {
@@ -589,6 +592,7 @@ function LogHistory({ messages, limit, label }) {
 
 export function Log({ centered, center }) {
   const { state, send, act, changeView, view, hover } = useContext(Game)
+  const palette = useContext(ThemePalette)
   const [filters, setFilters] = useState(false)
   const [selected, setSelected] = useState(0)
   const l = state.labels
@@ -598,7 +602,7 @@ export function Log({ centered, center }) {
       <button className="kg-center" aria-pressed={centered} title={!['zh','zht'].includes(state.language) ? 'Toggle centered view' : '切换居中视图'}
         onClick={() => center(!centered)}>{centered ? '◂' : '▸'}</button>
       {cal.glyph && <span {...hover('calendar:cycle')} tabIndex={0} aria-label={cal.cycle}
-        style={cal.cycleColor ? {color:cal.cycleColor} : undefined}>{cal.glyph} </span>}
+        style={palette?.accent('cycle',cal.cycleColor) || (cal.cycleColor ? {color:cal.cycleColor} : undefined)}>{cal.glyph} </span>}
       <span {...hover('calendar:date')} tabIndex={0}>{cal.date}</span>
     </div>
     <nav data-web-keys="link">

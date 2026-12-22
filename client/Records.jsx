@@ -1,8 +1,10 @@
-import React from 'react'
+import React, { useContext } from 'react'
+import { ThemePalette } from './theme.js'
 
 function Name({ kitten, children }) {
+  const palette = useContext(ThemePalette)
   return <b className="kg-kitten-name" data-pattern={kitten.pattern}
-    style={kitten.color ? { '--coat':kitten.color } : undefined}>{children}</b>
+    style={kitten.color ? { '--coat':kitten.color,...palette?.accent('coat',kitten.color) } : undefined}>{children}</b>
 }
 
 function Government({ census, note, act }) {

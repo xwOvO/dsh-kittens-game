@@ -1,5 +1,6 @@
 import React, { useCallback, useLayoutEffect, useRef, useState } from 'react'
 import { GamePanel } from './GamePanel.jsx'
+import { useHostPalette } from './theme.js'
 
 export const inject = ['slots', 'connection', 'uiConversation']
 const id = 'kittens'
@@ -36,10 +37,12 @@ function GameView({ request, back }) {
 // the host's mounted composer and unsent draft underneath the local view.
 function EmptyConversation({ request, children }) {
   const [playing, play] = useState(false)
+  const tabs = useRef(null)
+  useHostPalette(tabs,true)
   const back = useCallback(() => play(false), [])
   return <>
     <style>{emptyStyle}</style>
-    <div className="kg-empty-tabs" role="tablist">
+    <div className="kg-empty-tabs" role="tablist" ref={tabs}>
       <button role="tab" aria-selected={!playing} onClick={back}>{document.documentElement.lang?.startsWith('en') ? 'Chat' : '对话'}</button>
       <button role="tab" aria-selected={playing} onClick={() => play(true)}>kittens</button>
     </div>
@@ -49,10 +52,11 @@ function EmptyConversation({ request, children }) {
 }
 
 const emptyStyle = `
-.kg-empty-tabs { display:flex; gap:32px; padding:0 24px; border-bottom:1px solid var(--dsw-alias-border-l2,#ddd); }
-.kg-empty-tabs button { font:inherit; font-size:13px; line-height:33px; cursor:pointer; padding:0; background:none; color:var(--dsw-alias-label-secondary,#666); border:none; border-bottom:2px solid transparent; }
-.kg-empty-tabs button[aria-selected=true] { color:var(--dsw-alias-state-business-primary,#2463cc); border-color:currentColor; }
-[data-conversation-content]:has(.kg-empty-tabs):has(.kg-view) [data-conversation-scroll] { display:none; }
+.kg-empty-tabs{display:flex;gap:32px;padding:0 24px;border-bottom:1px solid var(--dsw-alias-border-l2,#ddd);background:var(--kg-ad-base-bg,transparent)}
+.kg-empty-tabs button{font:inherit;font-size:13px;line-height:33px;cursor:pointer;padding:0;background:none;color:var(--kg-ad-base-muted,var(--dsw-alias-label-secondary,#666));border:0;border-bottom:2px solid transparent}
+.kg-empty-tabs button[aria-selected=true]{color:var(--kg-ad-base-active,var(--dsw-alias-state-business-primary,#2463cc));border-color:currentColor}
+.kg-empty-tabs button:focus-visible{outline:2px solid var(--kg-ad-base-focus,currentColor);outline-offset:-2px}
+[data-conversation-content]:has(.kg-empty-tabs):has(.kg-view) [data-conversation-scroll]{display:none}
 `
 
 export function apply(ctx) {

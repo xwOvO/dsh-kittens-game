@@ -17,15 +17,15 @@ const release = [
 const project = [
   ...release.filter(file => file !== bundle), '.github/workflows/ci.yml', '.gitattributes', '.gitignore',
   'package-lock.json', 'CONTRIBUTING.md',
-  'client/Controls.jsx', 'client/GamePanel.jsx', 'client/Records.jsx', 'client/navigation.js', 'client/patch.js',
-  'client/plugin.jsx', 'client/style.css', 'client/useSession.js',
+  'client/Controls.jsx', 'client/GamePanel.jsx', 'client/Records.jsx', 'client/navigation.js', 'client/palette.js', 'client/patch.js',
+  'client/plugin.jsx', 'client/style.css', 'client/theme.js', 'client/useSession.js',
   'scripts/actions.mjs', 'scripts/audit.mjs', 'scripts/browser.mjs', 'scripts/build.mjs', 'scripts/dev.mjs',
   'scripts/dsh-smoke.mjs', 'scripts/harness.mjs', 'scripts/parity.mjs', 'scripts/interaction-parity.mjs', 'scripts/platform.mjs',
-  'scripts/profile.mjs', 'scripts/source.mjs', 'scripts/updates.mjs', 'scripts/visual.mjs',
+  'scripts/profile.mjs', 'scripts/source.mjs', 'scripts/theme-checks.mjs', 'scripts/updates.mjs', 'scripts/visual.mjs',
   'tests/compat.test.mjs', 'tests/dsh-fixtures.mjs', 'tests/engine.test.mjs', 'tests/host.test.mjs', 'tests/offline-worker.mjs',
   'tests/parity.test.mjs', 'tests/performance.test.mjs', 'tests/platform.test.mjs', 'tests/protocol.test.mjs',
   'tests/reference.mjs', 'tests/rpc.test.mjs', 'tests/simulated-session.mjs', 'tests/source.mjs',
-  'tests/storage.test.mjs', 'tests/updates.test.mjs'
+  'tests/storage.test.mjs', 'tests/theme.test.mjs', 'tests/updates.test.mjs'
 ]
 const read = file => readFileSync(file, 'utf8')
 function inspect(name, contents) {

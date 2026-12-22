@@ -54,19 +54,6 @@
   --kg-btn-font: Helvetica;
   color-scheme: light;
 }
-/* The host supplies the color scheme. Keep semantic foregrounds readable
-   against its light and dark surfaces, including muted resource names. */
-.kg-root[data-theme=host] {
-  --kg-danger: light-dark(#ac302b,#ff8b85);
-  --kg-running: light-dark(#196d37,#84dda1);
-  --kg-signal: light-dark(#9a4c08,#ffbd80);
-  --kg-rare: light-dark(#8a5700,#ffda85);
-  --kg-urgent: light-dark(#7543a4,#d6a3ff);
-  --kg-notice: light-dark(#146c9b,#77d6fa);
-  --kg-faint: light-dark(#686c73,#a6a9b0);
-  --kg-nav-active: light-dark(#225a93,#a4cfff);
-}
-
 /* Plugin palettes for the selectable game themes. All are composed from
    text, surface and accent colors and the same optional background texture. */
 .kg-root:not([data-theme=host],[data-theme=default]) {
@@ -721,4 +708,122 @@
 }
 @container frame (max-width: 295px) {
   .kg-root .kg-buttons { grid-template-columns: 1fr; }
+}
+
+/* The adaptive variables are sampled from DSH, not selected by light/dark.
+   These rules do not affect hand-selected Kittens Game themes. */
+.kg-root[data-theme=host][data-adaptive-palette] {
+  --kg-bg:var(--kg-ad-base-bg);
+  --kg-surface:var(--kg-ad-surface-bg);
+  --kg-link-bg:var(--kg-ad-link-bg);
+  --kg-hover:var(--kg-ad-hover-bg);
+
+
+  & :where(.kg-tooltip,.kg-modal,.kg-connect,.kg-proposal,.kg-error,
+  .kg-action:not(.kg-disabled):hover,.kg-data:not(.kg-kitten):nth-of-type(even),.kg-required,.kg-stock tr:has(.kg-quick):hover) {
+    color:var(--kg-ink);
+  }
+  & .kg-required {
+    background:var(--kg-ad-required-bg);
+    box-shadow:inset 2px 0 var(--kg-edge);
+  }
+  & .kg-stock tr:has(.kg-quick):hover {
+    background:var(--kg-ad-craft-bg);
+  }
+  & :where(.kg-res-name[style]) {
+    color:var(--kg-ad-resource-base,var(--kg-rare));
+  }
+  & .kg-required .kg-res-name[style] {
+    color:var(--kg-ad-resource-required,var(--kg-rare));
+  }
+  & .kg-stock tr:has(.kg-quick):hover .kg-res-name[style] {
+    color:var(--kg-ad-resource-craft,var(--kg-rare));
+  }
+  & :where(.kg-kitten-name[style]) {
+    color:var(--kg-ad-coat,var(--kg-ink));
+  }
+  & :where(.kg-kitten-name[style])::before {
+    border-color:var(--kg-edge);
+  }
+  & :where(.kg-kitten-name[data-pattern=calico]) {
+    /* Keep the warm calico bands, including on colored host backgrounds. */
+    border-block-color:var(--kg-signal) var(--kg-rare);
+  }
+  & :where(.kg-terms [data-type=buy]) {
+    color:var(--kg-active);
+  }
+  & :where(.kg-stock-tools,.kg-date .kg-center,.kg-trade-icons svg,.kg-trade-icons span),
+  & .kg-stock-tools > button[aria-expanded=true],
+  & .kg-award:is(:hover,:focus-within) .kg-description {
+    opacity:1;
+  }
+  & :where(.kg-action:not(.kg-disabled),.kg-side-links button,
+  .kg-more,.kg-standard,.kg-kitten-actions button,.kg-observe button:not([data-iron-will=true]),
+  .kg-log nav button[aria-pressed=true],.kg-enqueue button,.kg-action-detail,
+  input:not([type=checkbox],[type=file]),textarea,select,dialog) {
+    border-color:var(--kg-edge);
+  }
+  & :is(input:not([type=checkbox],[type=file]),textarea,select) {
+    color:var(--kg-ad-base-ink);
+  }
+  & :is(input,textarea)::placeholder {
+    color:var(--kg-ad-base-faint);
+    opacity:1;
+  }
+  /* Inside the painted edge so its neighboring color is the measured surface. */
+  & :is(a,button,input,select,textarea,summary,.kg-entries,[tabindex]):focus-visible {
+    outline:2px solid var(--kg-focus);
+    outline-offset:-2px;
+  }
+  & :is(input:not([type=checkbox],[type=file]),textarea,select):focus-visible {
+    outline-color:var(--kg-ad-base-focus);
+  }
+  /* accent-color only paints the checked native state. Supply a readable
+     adjacent boundary for unchecked native controls without replacing them. */
+  & input[type=checkbox]:enabled:not(.kg-flags input) {
+    outline:1px solid var(--kg-edge);
+    outline-offset:0;
+  }
+  & input[type=checkbox]:enabled:not(.kg-flags input):focus-visible {
+    outline:2px solid var(--kg-focus);
+    outline-offset:1px;
+  }
+  & :where(.kg-groups button[aria-pressed=true],.kg-log nav button[aria-pressed=true]) {
+    color:var(--kg-active);
+    text-decoration:underline;
+    text-underline-offset:.15em;
+  }
+  & .kg-action[data-activity=blocked] .kg-buy {
+    border-left-style:double;
+  }
+  & .kg-log-row {
+    opacity:1;
+    --kg-log-weight:calc(var(--kg-log-opacity,1)*100%);
+    --kg-log-strong:var(--kg-ad-log-ink);
+    --kg-log-tail:var(--kg-ad-log-tail-ink);
+    color:color-mix(in srgb-linear,var(--kg-log-strong) var(--kg-log-weight),var(--kg-log-tail));
+  }
+  & .kg-log-row:is(.kg-stamp,[data-tone=important]) {
+    --kg-log-strong:var(--kg-ad-log-signal);--kg-log-tail:var(--kg-ad-log-tail-signal);
+  }
+  & .kg-log-row[data-tone=notice] {
+    --kg-log-strong:var(--kg-ad-log-notice);--kg-log-tail:var(--kg-ad-log-tail-notice);
+  }
+  & .kg-log-row[data-tone=alert] {
+    --kg-log-strong:var(--kg-ad-log-danger);--kg-log-tail:var(--kg-ad-log-tail-danger);
+  }
+  & .kg-log-row[data-tone=urgent] {
+    --kg-log-strong:var(--kg-ad-log-urgent);--kg-log-tail:var(--kg-ad-log-tail-urgent);
+  }
+  & .kg-entries:is(:hover,:focus-visible) .kg-log-row {
+    --kg-log-weight:100%;
+  }
+  @media (prefers-contrast: more) {
+    & .kg-log-row { --kg-log-weight:100%; }
+  }
+  /* Shapes retain meaning when a mid-gray surface has very little gamut
+     available at 4.5:1, and when the player can't distinguish two hues. */
+  & .kg-msg[data-tone=important]::before { border-radius:0; transform:rotate(45deg); }
+  & .kg-msg[data-tone=alert] { font-weight:600; }
+  & .kg-msg[data-tone=urgent] { font-weight:700;text-decoration:underline dotted; }
 }
