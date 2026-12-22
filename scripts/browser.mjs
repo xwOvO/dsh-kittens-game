@@ -15,7 +15,8 @@ const host = await preview({dir, source: source.root})
 let browser
 try {
   browser = await launchBrowser()
-  const page = await browser.newPage({locale:'zh-CN', viewport:{width:1360,height:760}})
+  const context = await browser.newContext({locale:'zh-CN', viewport:{width:1360,height:760}})
+  const page = await context.newPage()
   const errors = []
   page.setDefaultTimeout(5000)
   page.on('pageerror', error => errors.push(error.message))
@@ -251,6 +252,20 @@ try {
   await page.getByText('kittens',{exact:true}).click()
   await find('[data-tab=Village][aria-pressed=true]').waitFor()
   assert.equal(await find('.kg-census [data-filter=sort]').inputValue(),'favorite')
+  // A second panel sees and follows the one shared navigation view live.
+  // This covers a second DSH conversation in the same browser context.
+  const peer = await page.context().newPage()
+  try {
+    peer.setDefaultTimeout(5000)
+    peer.on('pageerror', error => errors.push(error.message))
+    await peer.route('**/*', r => r.request().url().startsWith(host.origin + '/') ? r.continue() : r.abort())
+    await peer.goto(host.origin)
+    await peer.locator('[data-tab=Village][aria-pressed=true]').waitFor()
+    assert.equal(await peer.locator('.kg-census [data-filter=sort]').inputValue(),'favorite')
+    await peer.locator('[data-tab=Bonfire]').click()
+    await peer.locator('[data-tab=Bonfire][aria-pressed=true]').waitFor()
+    await find('[data-tab=Bonfire][aria-pressed=true]').waitFor()
+  } finally { await peer.close() }
   await selectView('Bonfire',() => click('[data-tab=Bonfire]'))
   await find('[data-tab=Bonfire][aria-pressed=true]').waitFor()
   const mine = p => p.locator(action('buildings:mine'))

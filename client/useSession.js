@@ -1,42 +1,66 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { receiveFrame } from './patch.js'
 
-// Switching DSH tabs unmounts the game view. Keep only durable navigation
-// state so the next mount resumes its tab and census/queue filters.
+// DSH unmounts the game view when switching conversations. Navigation is a
+// property of the one shared game instance, not of the conversation, so every
+// panel remembers and synchronizes the same durable view.
 const VIEW_FIELDS = {
   tab: 'string', sort: 'string', job: 'string', trait: 'string', queueType: 'string',
   census: 'number', queue: 'boolean'
 }
-const viewStorageKey = viewKey => 'dsh-kittens-game.view.' + encodeURIComponent(viewKey ?? 'hero')
+const viewStorageKey = 'dsh-kittens-game.view'
+const viewListeners = new Set()
+let sharedView = {}
 function defaultView() {
   return { locale: Intl.Collator().resolvedOptions().locale }
 }
-function restoreView(viewKey) {
+function viewFields(stored) {
+  const view = {}
+  if (!stored || typeof stored !== 'object' || Array.isArray(stored)) return view
+  for (const [field, type] of Object.entries(VIEW_FIELDS)) {
+    const value = stored[field]
+    if (typeof value === type && (type !== 'number' || Number.isSafeInteger(value) && value >= 0)) view[field] = value
+  }
+  return view
+}
+function notifyView(view) {
+  for (const listener of [...viewListeners]) listener(view)
+}
+function restoreView() {
   const view = defaultView()
   try {
-    const stored = JSON.parse(localStorage.getItem(viewStorageKey(viewKey)))
-    if (!stored || typeof stored !== 'object' || Array.isArray(stored)) return view
-    for (const [field, type] of Object.entries(VIEW_FIELDS)) {
-      const value = stored[field]
-      if (typeof value === type && (type !== 'number' || Number.isSafeInteger(value) && value >= 0)) view[field] = value
-    }
+    Object.assign(view, viewFields(JSON.parse(localStorage.getItem(viewStorageKey))))
   } catch { /* Storage can be disabled by the host; keep the view for this mount only. */ }
   return view
 }
-function rememberView(viewKey, view) {
-  const stored = {}
-  for (const [field, type] of Object.entries(VIEW_FIELDS)) {
-    if (typeof view[field] === type) stored[field] = view[field]
-  }
-  try { localStorage.setItem(viewStorageKey(viewKey), JSON.stringify(stored)) }
-  catch { /* Storage can be disabled by the host. */ }
+function rememberView(view) {
+  const stored = viewFields(view)
+  const serialized = JSON.stringify(stored)
+  if (serialized === JSON.stringify(sharedView)) return
+  sharedView = stored
+  try { localStorage.setItem(viewStorageKey, serialized) }
+  catch { /* Storage can be disabled by the host; live panels still share the view. */ }
+  notifyView(stored)
+}
+function subscribeView(listener) {
+  viewListeners.add(listener)
+  return () => viewListeners.delete(listener)
+}
+if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+  window.addEventListener('storage', event => {
+    if (event.key !== viewStorageKey) return
+    let stored = {}
+    try { stored = viewFields(JSON.parse(event.newValue)) } catch { /* Treat a corrupt value as empty. */ }
+    sharedView = stored
+    notifyView(stored)
+  })
 }
 
 // One in-flight operation per panel. Never retry a mutation after transport failure.
-export function useSession(request, viewKey) {
+export function useSession(request) {
   const [state, setState] = useState(null)
   const [failure, setFailure] = useState(null)
-  const [view, setView] = useState(() => restoreView(viewKey))
+  const [view, setView] = useState(restoreView)
   const [pane] = useState(() => crypto.getRandomValues(new Uint32Array(2)).join("-"))
   const viewRef = useRef(view)
   const generation = useRef()
@@ -49,7 +73,7 @@ export function useSession(request, viewKey) {
   // carry it with the next request. A dropped reply never retries a click.
   const clicks = useRef(0)
   const clickEvent = useRef(null)
-  useEffect(() => { rememberView(viewKey, view) }, [view, viewKey])
+  useEffect(() => { rememberView(view) }, [view])
   const countClick = useCallback(event => {
     // The original button links stop propagation before the document counter.
     if (!event.target.closest('[data-link],[data-game-ui-only]')) {
@@ -130,8 +154,29 @@ export function useSession(request, viewKey) {
     setView(viewRef.current)
     send(navigation && generation.current ? {op:'view', reopen} : undefined)
   }, [send])
+  const adoptSharedView = useCallback(shared => {
+    const previous = viewRef.current
+    const next = { ...previous }
+    let changed = false
+    for (const [field, type] of Object.entries(VIEW_FIELDS)) {
+      const value = shared[field]
+      if (typeof value === type && (type !== 'number' || Number.isSafeInteger(value) && value >= 0) &&
+          next[field] !== value) {
+        next[field] = value
+        changed = true
+      }
+    }
+    if (!changed) return
+    const navigation = next.tab !== previous.tab ||
+      ['sort','job','trait','census'].some(key => next[key] !== previous[key])
+    if (next.tab !== previous.tab) { next.focus = ''; next.totals = false }
+    viewRef.current = next
+    setView(next)
+    send(navigation ? {op:'view', reopen:true} : undefined)
+  }, [send])
   useEffect(() => {
     mounted.current = true
+    const unsubscribe = subscribeView(adoptSharedView)
     let timer
     function visibility() {
       clearInterval(timer)
@@ -144,11 +189,12 @@ export function useSession(request, viewKey) {
     visibility()
     document.addEventListener('visibilitychange', visibility)
     return () => {
+      unsubscribe()
       mounted.current = false
       clearInterval(timer)
       document.removeEventListener('visibilitychange', visibility)
     }
-  }, [send])
+  }, [send, adoptSharedView])
   return { state, view, changeView, send, countClick, error: failure?.message, setup: failure?.setup,
     clearError: () => setFailure(null) }
 }
