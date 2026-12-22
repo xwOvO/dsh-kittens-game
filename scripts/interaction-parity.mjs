@@ -249,61 +249,237 @@ async function lateQuantities({g,web,ui,same,tab,delayAct}) {
   console.log('Web and React agree: a delayed 20/50% caravan uses the shown count, or trades nothing when that count is no longer affordable.')
 }
 
-async function queueConfirm({s,g,web,ui,same,both,frames}, mode, accept) {
+async function retainedLinks({g,web,ui,same,both,tab,commands}, mode) {
+  const religion = mode==='tears'
+  const heat = mode==='heat'
+  const frame = religion?'Religion':'Time'
+  const id= religion?'religion:refineBtn/fiveLink0':heat?'chronoforge:1/useAllLink0':'chronoforge:0/nextCycleLink0'
+  const link=ui.locator('[data-link="'+id+'"]')
+  const inventory=g=>[g.calendar.year,g.time.getCFU('blastFurnace').heat,g.time.heat,
+    ...['timeCrystal','tears','sorrow','unobtainium'].map(n=>g.resPool.get(n).value)]
+  await same((g,mode)=>{
+    let seed=44583
+    Math.random=()=>((seed=(Math.imul(seed,1664525)+1013904223)>>>0)/4294967296)
+    g.opts.enableRedshift=false;g.opts.showNonApplicableButtons=false
+    g.isPaused=mode!=='heat'
+    g.timeTab.visible=true;g.time.testShatter=0;g.time.queue.queueItems=[];g.time.isAccelerated=false
+    g.workshop.get('chronoforge').researched=true;g.workshop.get('tachyonModerator').researched=true
+    g.calendar.day=1;g.time.heat=mode==='heat'?200:0
+    Object.assign(g.time.getCFU('blastFurnace'),{val:50,on:50,heat:mode==='heat'?94:0,isAutomationEnabled:false})
+    Object.assign(g.resPool.get('timeCrystal'),{value:0,unlocked:true})
+    g.resPool.get('unicorns').value=1250000
+    g.resPool.get('tears').value=g.resPool.get('sorrow').value=0
+    for (const race of g.diplomacy.races) race.pinned=false
+    Object.assign(g.diplomacy.get('leviathans'),{pinned:true,unlocked:true})
+    g.resPool.get('manpower').value=g.resPool.get('gold').value=5000
+    g.resPool.get('unobtainium').value=500000
+    g.calculateAllEffects();g.updateCaches();g.render()
+    return true
+  },mode)
+  await tab(frame)
+  const webLink=async () => {
+    const enabled=await web.evaluate(mode=>{
+      const [button,key]=mode==='tears'?[game.religionTab.refineBtn,'five']:
+        mode==='heat'?[game.timeTab.cfPanel.children[0].children[1],'useAllLink']:
+        [game.timeTab.cfPanel.children[0].children[0],'nextCycle']
+      button[key].link.id='parity-batch'
+      return button.model.enabled
+    },mode)
+    return {enabled,control:web.locator('#parity-batch')}
+  }
+  assert.equal((await webLink()).enabled,false)
+  if (heat) {
+    await same(g=>{let n=0;while(g.time.getCFU('blastFurnace').heat<200 && n++<150)g.tick();return n})
+  } else {
+    if (religion) {
+      await web.evaluate(()=>game.religionTab.sacrificeBtn.all.link.id='parity-sacrifice')
+      await web.locator('#parity-sacrifice').click()
+      await ui.locator('[data-link="religion:sacrificeBtn/allLink0"]').click()
+      await until(()=>g.resPool.get('tears').value>=50000)
+    } else {
+      const title=await same(g=>g.diplomacy.get('leviathans').title)
+      await web.locator('.pin-link:has(.trade-icons) a').filter({hasText:title}).click()
+      await ui.locator('[data-pin="pinned:leviathans"]').click()
+      await until(()=>g.resPool.get('timeCrystal').value>=5)
+    }
+    await same(g=>{g.tick();return true})
+  }
+  const before=await same(inventory)
+  const click=async () => {
+    const previous=commands.length
+    await (await webLink()).control.click()
+    await link.click()
+    await until(()=>commands.slice(previous).some(cmd=>cmd.id===id))
+    return same(inventory)
+  }
+  assert.equal((await webLink()).enabled,true,'current main control can afford one')
+  assert.deepEqual(await click(),before,'retained old link does nothing even though it is visible')
+  assert.equal(commands.findLast(cmd=>cmd.id===id).selection,false)
+  await tab(frame)
+  const fresh=await click()
+  assert.equal(commands.findLast(cmd=>cmd.id===id).selection,true)
+  if (religion) {
+    assert.equal(fresh[4],before[4]-50000)
+    assert.equal(fresh[5],before[5]+5)
+    await same(g=>{const r=g.resPool.get('sorrow');r.value=r.maxValue;g.resPool.get('tears').value=100000;g.ui.update();return true})
+    const capped = g=>[...['tears','sorrow'].map(n=>g.resPool.get(n).value),
+      g.stats.getStat('totalClicks').val,g.console.messages.at(-1).text]
+    const beforeCap=await both(capped)
+    await web.evaluate(()=>game.religionTab.refineBtn.domNode.id='parity-capped')
+    await web.locator('#parity-capped').click()
+    await ui.locator('[data-action="religion:refineBtn"]').click()
+    await until(()=>g.stats.getStat('totalClicks').val>beforeCap[1][2])
+    const after=await both(capped)
+    for (const [i,stock] of after.entries()) {
+      assert.deepEqual(stock.slice(0,3),[...beforeCap[i].slice(0,2),beforeCap[i][2]+1])
+      assert.notEqual(stock[3],beforeCap[i][3])
+    }
+    assert.equal(after[0][3],after[1][3])
+    assert.equal(await ui.locator('.kg-error').count(),0)
+  } else assert.equal(fresh[0],before[0]+(heat?2:5))
+  console.log('Web and React agree on '+mode+' original batch eligibility, including fresh reopen.')
+}
+
+async function optionKeys({g,web,ui,same,tab}) {
+  const options=()=>ui.getByRole('button',{name:'选项',exact:true}).click()
+  const read=g=>[g.village.sim.kittens.at(-1).name,g.village.leader?.name,g.village.leader?.rank]
+  await tab('Village')
+  await web.locator('.census-block').nth(1).locator('.leaderHref').click()
+  await ui.locator('.kg-kitten').nth(1).locator('[data-control$="/leader"]').click()
+  await until(()=>g.village.leader?.name==='Oscar')
+  await web.evaluate(()=>game.villageTab.censusPanel.census.promoteLeaderHref.click())
+  await ui.locator('[data-control$="/promoteLeader"]').click()
+  await until(()=>g.village.leader.rank===16)
+  assert.deepEqual(await same(read),['Micha','Oscar',16])
+  await web.locator('#options-link').click();await options()
+  await ui.locator('dialog[open]').waitFor()
+  await web.keyboard.press('Digit2');await ui.keyboard.press('Digit2')
+  await until(()=>g.village.sim.kittens.at(-1).name==='Oscar')
+  assert.deepEqual(await same(read),['Oscar','Oscar',16])
+  await web.keyboard.press('Escape');await ui.keyboard.press('Escape')
+  await ui.locator('dialog[open]').waitFor({state:'hidden'})
+  const famine=await same(g=>{
+    const leader=g.village.leader
+    g.village.clearJobs(true);g.village.updateResourceProduction()
+    Object.assign(g.bld.get('field'),{on:0,val:0});g.calculateAllEffects();g.updateResources()
+    g.resPool.get('catnip').value=0;g.village.deathTimeout=0;g.tick()
+    return [g.village.sim.kittens.includes(leader),g.village.leader===leader,g.village.sim.kittens.length]
+  })
+  assert.deepEqual(famine,[false,false,901])
+  console.log('Web and React agree on Options navigation and the subsequent famine victim.')
+}
+
+async function optionRng({g,web,ui,same,tab,commands}) {
+  const options=()=>ui.getByRole('button',{name:'选项',exact:true}).click()
+  for (const close of [true,false]) {
+    await same(g=>{
+      let seed=27869
+      globalThis.optionDraws=0
+      Math.random=()=>{optionDraws++;return ((seed=(Math.imul(seed,1664525)+1013904223)>>>0)/4294967296)}
+      g.isPaused=true;g.religion.getPact('fractured').on=g.religion.getPact('fractured').val=1
+      g.resPool.get('manpower').value=1000;g.resPool.get('furs').value=g.resPool.get('ivory').value=0
+      return true
+    })
+    await tab('Village')
+    await web.locator('#options-link').click();await options()
+    await ui.locator('dialog[open]').waitFor()
+    await same(g=>{for(let i=0;i<3;i++)g.tick();return true})
+    const start=commands.length
+    if (close) {
+      await web.locator('#optionsDiv .close').click();await ui.locator('dialog[open] .kg-modal-heading button').click()
+      await until(()=>commands.slice(start).some(cmd=>cmd.reopen==='options'))
+    } else { await web.keyboard.press('Escape');await ui.keyboard.press('Escape') }
+    await ui.locator('dialog[open]').waitFor({state:'hidden'})
+    await same(g=>[optionDraws,g.village.leader?.randTimer??null,g.village.sim.kittens.at(-1)?.randTimer??null])
+    await same(g=>{for(let i=0;i<17;i++)g.tick();return optionDraws})
+    await web.locator('#fastHuntContainer a').click();await ui.locator('[data-pin="hunt"]').click()
+    await until(()=>g.resPool.get('manpower').value<100)
+    await same(g=>[optionDraws,g.resPool.get('furs').value,g.resPool.get('ivory').value])
+  }
+  console.log('Web and React agree on Fractured Pact randomness after Options Close or Escape.')
+}
+
+async function queueConfirm({s,g,web,ui,same,frames}, mode, answers) {
+  const nested=mode==='nested'
   const read = g=>[g.ironWill,g.bld.get('hut').val,g.calendar.day,g.calendar.observeRemainingTime,
     g.resPool.get('unicorns').value,g.resPool.get('zebras').value,g.resPool.get('temporalFlux').value,
-    g.time.queue.queueLength(),g.ticks,g.timer.handlers.at(-1).phase]
+    g.time.queue.queueLength(),g.ticks,g.timer.handlers.at(-1).phase,g.calendar.year,
+    g.resPool.get('wood').value,g.resPool.get('catnip').value,...g.time.queue.queueItems.map(item=>item.name)]
   await same((g,mode)=>{
     g.isPaused=false;g.ironWill=true;g.opts.noConfirm=false
-    g.opts.enableRedshift=mode==='redshift'
+    g.opts.enableRedshift=mode==='redshift'||mode==='nested'
     g.calendar.year=1;g.calendar.season=0;g.calendar.day=0.9;g.ticks=100
     for (const n of ['archery','calendar','astronomy']) g.science.get(n).researched=true
-    g.bld.get('hut').unlocked=true
+    for (const name of ['hut','field']) g.bld.get(name).unlocked=true
     for (const [n,v] of [['wood',100],['catnip',100],['zebras',0],['unicorns',0],['temporalFlux',50]]) g.resPool.get(n).value=v
     g.workshop.get('seti').researched=false
     g.time.isAccelerated=mode==='accelerated' || mode==='accelerated2'
-    if (mode==='redshift') g.time.timestamp=Date.now()-5*2000
-    if (mode==='furnace') Object.assign(g.time.getCFU('blastFurnace'),{val:1,on:1,heat:100,isAutomationEnabled:true})
+    if (mode==='furnace'||mode==='nested') {
+      Object.assign(g.time.getCFU('blastFurnace'),{val:1,on:1,heat:mode==='nested'?99.5:100,isAutomationEnabled:true})
+    }
+    if (mode==='nested') {
+      g.workshop.get('chronoforge').researched=true
+      g.time.heat=10
+      g.calculateAllEffects()
+      g.updateCaches()
+    }
     Math.random=()=>0.0001
     g.timer.handlers.at(-1).phase=mode==='normal'||mode==='accelerated'?1:mode==='accelerated2'?2:6
     g.ui.update()
     return true
   },mode)
   await web.locator('#queueLink').click();await ui.locator('.kg-log nav button').nth(1).click()
-  const name=await same(g=>g.bld.get('hut').label)
-  for (const select of [web.locator('.queue-container select').nth(1),ui.locator('.kg-enqueue select').nth(1)]) {
-    await select.selectOption({label:name})
+  for (const [index,id] of (nested ? ['hut','field'] : ['hut']).entries()) {
+    const name=await same((g,id)=>g.bld.get(id).label,id)
+    for (const select of [web.locator('.queue-container select').nth(1),ui.locator('.kg-enqueue select').nth(1)]) {
+      await select.selectOption({label:name})
+    }
+    await web.locator('.queue-container button').first().click();await ui.locator('.kg-enqueue button').click()
+    await until(()=>g.time.queue.queueLength()===index+1)
   }
-  await web.locator('.queue-container button').first().click();await ui.locator('.kg-enqueue button').click()
-  await until(()=>g.time.queue.queueLength()===1)
-  await same(g=>g.time.queue.queueItems[0].name)
+  if (mode==='redshift'||nested) await same(g=>{g.time.timestamp=Date.now()-5*2000;return true})
   await web.evaluate(source=>{
     const read = Function('return '+source)()
     const confirm = game.ui.confirm.bind(game.ui)
+    game.beforeQueueConfirm=[]
     game.ui.confirm = (...args)=>{
-      game.beforeQueueConfirm=read(game)
+      game.beforeQueueConfirm.push(read(game))
       return confirm(...args)
     }
   },read.toString())
-  let native
-  web.once('dialog',dialog=>{native=dialog})
+  const native=[], held = []
+  web.on('dialog',dialog=>native.push(dialog))
   const webTick=web.evaluate(()=>{game.tick(); return game.beforeQueueConfirm})
-  await until(()=>native)
+  await until(()=>native.length)
   s.tick();frames.advance()
-  const dialog=ui.locator('.kg-modal');await dialog.waitFor()
-  const held=plain(read(g))
-  if (accept) await native.accept();else await native.dismiss()
-  assert.deepEqual(held,await webTick,'the pending state must stop at the same mid-tick boundary')
-  await dialog.locator('.kg-actions button').nth(Number(accept)).click();await dialog.waitFor({state:'hidden'})
+  const dialog=ui.locator('.kg-modal')
+  for (const [i,accept] of answers.entries()) {
+    await until(()=>native.length>i)
+    const prompt = s.runtime.signals.prompt
+    assert.ok(prompt,'the plugin must not skip a blocking confirmation')
+    held.push(plain(read(g)))
+    if (accept) await native[i].accept();else await native[i].dismiss()
+    await dialog.waitFor()
+    await dialog.locator('.kg-actions button').nth(Number(accept)).click()
+    await until(()=>s.runtime.signals.prompt!==prompt)
+  }
+  await dialog.waitFor({state:'hidden'})
+  assert.deepEqual(held,await webTick,'each pending state must stop at the same mid-tick boundary')
   const outcome=await same(read)
-  assert.equal(outcome[0],!accept);assert.equal(outcome[1],Number(accept))
-  console.log('Web and React agree: '+mode+' Iron Will queue confirmation '+(accept?'accept':'cancel')+' resumes the same tick.')
+  const huts=nested && answers[0] ? 2 : Number(answers.includes(true))
+  assert.equal(outcome[0],!huts);assert.equal(outcome[1],huts)
+  if (nested && huts) await same(g=>{for(let i=0;i<25;i++)g.tick();return g.resPool.get('catnip').value})
+  console.log('Web and React agree: '+mode+' Iron Will queue confirmation ('+answers.map(a=>a?'accept':'cancel')+') resumes the same tick.')
 }
 
 try {
   await pair(advancedSave(),lateQuantities)
-  for (const [mode,accept] of [['normal',true],['normal',false],['accelerated',true],['accelerated2',true],['redshift',true],['furnace',true]]) {
-    await pair(null,pages=>queueConfirm(pages,mode,accept))
+  for (const mode of ['heat','crystals','tears']) await pair(advancedSave(),pages=>retainedLinks(pages,mode))
+  await pair(advancedSave(),optionKeys)
+  await pair(advancedSave(),optionRng)
+  for (const [mode,answers] of [['normal',[true]],['normal',[false]],['accelerated',[true]],['accelerated2',[true]],
+    ['redshift',[true]],['furnace',[true]],['nested',[true]],['nested',[false,true]],['nested',[false,false]]]) {
+    await pair(null,pages=>queueConfirm(pages,mode,answers))
   }
   await pair(null,firstVillage,{fresh:true})
   await pair(null,async ({g,web,ui,same}) => {

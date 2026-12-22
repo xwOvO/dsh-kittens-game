@@ -43,11 +43,14 @@ export function censusModel(runtime, view, register) {
     [key, list.find(item => item.id === view[key])?.id ?? list[0].id]))
   // The active Village preserves the order of its last upstream census
   // rebuild. Other views can preview a different sort without changing it.
-  let shown = census.renderedPage(selected,view.census)
+  // Web resets a trait no longer in the dropdown, but keeps the previous
+  // job filter working even when the locked job isn't an available option.
+  const criteria = { ...selected, job:view.job || '' }
+  let shown = census.renderedPage(criteria,view.census)
   if (!shown) {
     const display = Object.assign(Object.create(sim), { kittens: sim.kittens.slice() })
     if (activeView?.tab !== 'Village' || activeView.sort !== selected.sort) sortCensus(display, selected.sort)
-    shown = censusPage(display.kittens, census, selected, view.census)
+    shown = censusPage(display.kittens,census,criteria,view.census)
   }
   const {page,total,kittens} = shown
   const refresh = () => g.villageTab.requestCensusRefresh()
@@ -105,7 +108,8 @@ export function censusModel(runtime, view, register) {
     experience: t('village.census.exp.desc') + '\n' + t(Math.floor(village.getRankExp(leader.rank)) > leader.exp
       ? 'village.census.exp.notready' : 'village.census.exp.ready') } : null
   return { note: lines.join('\n'), rows, census: { page, total, empty:sim.kittens.length === 0, filters, selected,
-    head, government, leader:leader ? management(leader, true) : [] } }
+    head, government, leader:leader ? management(leader, true) : [],
+    ...(total === 0 && {emptyMessage:t(sim.kittens.length ? 'village.census.no.kittens.filtered' : 'village.census.no.kittens')}) } }
 }
 
 // A reserve is not an inventory until the corresponding perk is unlocked.

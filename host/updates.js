@@ -1,3 +1,5 @@
+import { paneKey } from '../engine/adapter.js'
+
 // Leaves are boxed so arrays (including empty arrays) can replace old values.
 // [] deletes an object field that JSON would omit. An omitted branch
 // preserves its identity.
@@ -39,19 +41,21 @@ export function createUpdates(session) {
     request(cmd) {
       let {view = {}} = cmd
       const {after} = cmd
+      if (cmd.pane) view = {...view,pane:paneKey(cmd.pane)}
       const page = session.pageGeneration
       let exported
       if (cmd.op !== 'state') {
         // Always execute the original validation, even on repeated commands.
         epoch++
-        exported = session.execute(cmd)
+        exported = session.execute({...cmd,view})
       }
       if (session.pageGeneration !== page || cmd.pageGeneration && cmd.pageGeneration !== session.pageGeneration) {
         view = { locale:view.locale }
       }
       const key = JSON.stringify([view.tab || 'Bonfire', view.focus || '', !!view.totals,
         view.job || '', view.trait || '', view.sort || '', view.census || 0,
-        !!view.queue, view.queueType || '', view.queue ? view.locale || '' : '', !!view.options])
+        !!view.queue, view.queueType || '', view.queue ? view.locale || '' : '', !!view.options,
+        ['Religion','Time','Trade'].includes(view.tab) ? paneKey(view.pane) : ''])
       if (generation !== session.generation) {
         views.clear()
         recent.clear()

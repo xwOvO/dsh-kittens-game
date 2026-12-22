@@ -169,9 +169,7 @@ function Options({ theme, setHostTheme, close, cancel }) {
   }
   async function changeLanguage(language) {
     setLoadingLanguage(true)
-    try {
-      if (await send({op:'language',language})) close()
-    }
+    try { await send({op:'language',language}) }
     finally { setLoadingLanguage(false) }
   }
   async function changeTheme(value) {
@@ -196,7 +194,7 @@ function Options({ theme, setHostTheme, close, cancel }) {
       <p><label><input type="checkbox" checked={confirm} onChange={e => setConfirm(e.target.checked)}/>
         {en ? 'Replace the plugin save after making a backup' : '备份并替换插件当前存档'}</label></p>
       <button className="kg-standard" disabled={!save.trim() || !confirm}
-        onClick={async () => { if (await send({ op:'import', save, confirmed:true })) close() }}>{l['ui.option.import.button']}</button>
+        onClick={async () => { if (await send({ op:'import', save, confirmed:true })) cancel() }}>{l['ui.option.import.button']}</button>
     </> : <div className="kg-actions">
       <button className="kg-standard" onClick={async () => {
         try { await navigator.clipboard.writeText(save); setCopy('✓') }
@@ -306,7 +304,7 @@ export function GamePanel({ request }) {
     setTooltip(null)
     changeView({ tab, focus:'', totals:false })
   }, [changeView,setTooltip])
-  useGameKeys(host, state?.tabs, session.view.tab || state?.tab, !!modal || !!state?.prompt || target?.reader, selectTab)
+  useGameKeys(host, state?.tabs, session.view.tab || state?.tab, state?.prompt || target?.reader || modal, selectTab)
   useEffect(() => {
     const root = host.current
     if (!target || !root) return
@@ -336,10 +334,9 @@ export function GamePanel({ request }) {
   },[target,changeView,setTooltip])
   function dialog(name, rerender = true) {
     setTooltip(null)
-    const closeOptions = rerender && modal === 'options' && name !== 'options'
-    changeView({ options: name === 'options', focus: '', totals:false })
+    const closeOptions = rerender && modal === 'options' && !name
+    changeView({ options: name === 'options', focus: '', totals:false }, closeOptions)
     open(name)
-    if (closeOptions) send({ op:'view', reopen:true })
   }
   const endTooltip = useCallback(() => {
     setTooltip(null)

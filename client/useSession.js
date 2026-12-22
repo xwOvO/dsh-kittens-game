@@ -6,6 +6,7 @@ export function useSession(request) {
   const [state, setState] = useState(null)
   const [failure, setFailure] = useState(null)
   const [view, setView] = useState(() => ({locale:Intl.Collator().resolvedOptions().locale}))
+  const [pane] = useState(() => crypto.getRandomValues(new Uint32Array(2)).join("-"))
   const viewRef = useRef(view)
   const generation = useRef()
   const pageGeneration = useRef()
@@ -26,7 +27,7 @@ export function useSession(request) {
   }, [])
   const send = useCallback((cmd = { op: 'state' }) => {
     const read = cmd.op === 'state'
-    const command = { ...cmd, view: viewRef.current, generation: generation.current, pageGeneration:pageGeneration.current }
+    const command = { ...cmd, pane, view: viewRef.current, generation: generation.current, pageGeneration:pageGeneration.current }
     if (!read && clicks.current) {
       command.clicks = clicks.current
       // Only the event still dispatching belongs *after* this handler.
@@ -57,17 +58,14 @@ export function useSession(request) {
           if (pageGeneration.current && pageGeneration.current !== next.pageGeneration) {
             // Reset, wipe and language changes reload the original page.
             // Ordinary imports retain the selected tab, filters and queue.
-            viewRef.current = { locale:command.view.locale }
+            viewRef.current = {locale:command.view.locale}
             setView(viewRef.current)
           } else if (command.view.tab && command.view.tab !== next.tab) {
             viewRef.current = { ...command.view, tab: next.tab, focus: '' }
             setView(viewRef.current)
-          } else if (command.view.tab === 'Village') {
-            const census = next.sections.find(section => section.census)?.census
-            if (census && (command.view.census || 0) !== census.page) {
-              viewRef.current = { ...command.view, census:census.page }
-              setView(viewRef.current)
-            }
+          } else if (next.viewPatch) {
+            viewRef.current = { ...command.view, ...next.viewPatch }
+            setView(viewRef.current)
           }
           pageGeneration.current = next.pageGeneration
           setState(next)
@@ -82,7 +80,7 @@ export function useSession(request) {
       } finally { pending.current-- }
     }
     return queue.current = queue.current.then(execute)
-  }, [request])
+  }, [request,pane])
   const announced = useRef(false)
   useEffect(() => {
     if (state && !announced.current) {
@@ -90,9 +88,9 @@ export function useSession(request) {
       send({op:'view', reopen:true})
     }
   }, [state, send])
-  const changeView = useCallback(patch => {
+  const changeView = useCallback((patch, closeOptions) => {
     const previous = viewRef.current
-    const reopen = Object.hasOwn(patch, 'tab')
+    const reopen = closeOptions ? 'options' : Object.hasOwn(patch, 'tab')
     const navigation = reopen || ['sort','job','trait','census'].some(k =>
       Object.hasOwn(patch, k) && previous[k] !== patch[k])
     if (!navigation && Object.keys(patch).every(k => previous[k] === patch[k])) return

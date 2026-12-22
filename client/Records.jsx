@@ -57,11 +57,11 @@ export function Census({ section, act, labels, changeView }) {
         </select>)}
     </div>
     {rows.map(row => <Kitten key={row.id} row={row} act={act} labels={labels}/>)}
-    <div className="kg-pager" data-web-keys="link">
+    {census.emptyMessage || <div className="kg-pager" data-web-keys="link">
       <span>{navigate(0,'<<')}{navigate(census.page-1,labels['village.btn.previous'])}</span>
       {census.page+1} / {pages}
       <span>{navigate(census.page+1,labels['village.btn.next'])}{navigate(pages-1,'>>')}</span>
-    </div>
+    </div>}
   </>
 }
 
