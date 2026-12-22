@@ -355,9 +355,14 @@
 .kg-root .kg-side-links button:disabled { color: var(--kg-faint); }
 .kg-root[data-theme=default] .kg-side-links button:disabled { color: #555; }
 .kg-root .kg-side-links .kg-more button { display: block; min-height: 24px; white-space: nowrap; width: 100%; }
-.kg-root .kg-side-links:is([data-pointer-menu]:hover,[data-disclosure-open]) { z-index: 4; }
-.kg-root .kg-side-links:is([data-pointer-menu]:hover,[data-disclosure-open]) .kg-more { display: block; }
-@media (pointer: coarse) {
+.kg-root .kg-side-links[data-open] { z-index: 4; }
+.kg-root .kg-side-links[data-open] .kg-more { display: block; }
+/* Hover already opens the list on fine pointers; keep the full-height ± target there. */
+@media (hover: hover) and (pointer: fine) {
+  .kg-root .kg-side-links .kg-more-toggle { display: none; }
+}
+@media (any-pointer: coarse) {
+  .kg-root .kg-side-links .kg-more-toggle { display: block; }
   .kg-root .kg-side-links > button { min-height: 24px; }
   .kg-root .kg-side-links .kg-more-toggle { min-height: 24px; }
 }

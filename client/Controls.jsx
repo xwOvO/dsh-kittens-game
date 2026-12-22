@@ -147,8 +147,13 @@ function SideGroup({ group, target, stage, en }) {
   const [open, setOpen] = useState(false)
   const [pointer, setPointer] = useState(false)
   const multi = group.length > 1
+  const shown = multi && (open || pointer)
+  function restoreFocus() {
+    const visibleToggle = toggle.current?.getClientRects().length
+    ;(visibleToggle ? toggle.current : root.current?.querySelector('button'))?.focus({preventScroll:true})
+  }
   useLayoutEffect(() => {
-    if (!multi || !(open || pointer)) return
+    if (!shown) return
     const el = root.current
     const frame = el.closest('.kg-frame')
     const menu = el.querySelector('.kg-more')
@@ -167,7 +172,7 @@ function SideGroup({ group, target, stage, en }) {
     // unreachable menu behind, including a DSH pane resize without a
     // browser-window resize and a scroll while the game is paused.
     const dismiss = () => {
-      if (menu.contains(el.ownerDocument.activeElement)) toggle.current?.focus({preventScroll:true})
+      if (menu.contains(el.ownerDocument.activeElement)) restoreFocus()
       setOpen(false)
       setPointer(false)
     }
@@ -181,7 +186,7 @@ function SideGroup({ group, target, stage, en }) {
       observer.disconnect()
       frame.removeEventListener('scroll',dismiss)
     }
-  }, [multi,open,pointer])
+  }, [multi,open,pointer,shown])
   useEffect(() => {
     if (!open) return
     const el = root.current
@@ -194,7 +199,7 @@ function SideGroup({ group, target, stage, en }) {
   function choose(link, event) {
     if (open) {
       setOpen(false)
-      if (event.detail === 0 && link !== group[0]) toggle.current?.focus()
+      if (event.detail === 0 && link !== group[0]) restoreFocus()
     }
     act(link.id, event, intent({...link,stage}))
   }
@@ -202,7 +207,7 @@ function SideGroup({ group, target, stage, en }) {
     aria-pressed={link.checked} onClick={e => choose(link,e)}>{link.label}</button>
   const tip = hover(target)
   return <div ref={root} className="kg-side-links" {...tip}
-    data-disclosure-open={open && multi || undefined} data-pointer-menu={pointer && multi || undefined}
+    data-open={shown || undefined}
     onPointerEnter={event => {
       if (multi && event.pointerType !== 'touch') setPointer(true)
     }} onPointerLeave={() => setPointer(false)} onPointerCancel={() => setPointer(false)}
@@ -212,12 +217,12 @@ function SideGroup({ group, target, stage, en }) {
     }}
     onKeyDown={event => {
       if (!multi || event.isComposing || event.nativeEvent.isComposing) return
-      if (open && event.key === 'Escape') {
+      if (shown && event.key === 'Escape') {
         event.preventDefault()
         event.stopPropagation()
         setOpen(false)
         setPointer(false)
-        toggle.current?.focus()
+        restoreFocus()
       } else if (event.key === 'ArrowDown' && !event.target.closest('.kg-more') &&
           !event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey) {
         event.preventDefault()
@@ -231,8 +236,13 @@ function SideGroup({ group, target, stage, en }) {
     {option(group[0])}
     {multi && <>
       <button type="button" ref={toggle} className="kg-more-toggle" data-web-keys="native" data-game-ui-only=""
-        aria-controls={menuId} aria-expanded={open} aria-label={(en ? 'More actions: ' : '更多操作：') + group[0].label}
-        onClick={() => setOpen(value => !value)}><span aria-hidden="true">⌄</span></button>
+        aria-controls={menuId} aria-expanded={shown} aria-label={(en ? 'More actions: ' : '更多操作：') + group[0].label}
+        onClick={() => {
+          if (shown) {
+            setOpen(false)
+            setPointer(false)
+          } else setOpen(true)
+        }}><span aria-hidden="true">⌄</span></button>
       <div id={menuId} className="kg-more">{group.slice(1).map(option)}</div>
     </>}
   </div>
