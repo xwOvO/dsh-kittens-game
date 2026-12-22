@@ -442,13 +442,18 @@ export async function smoke(dsh,env) {
       await page.screenshot({path:'.local/dsh-960-weather.png'})
 
       const time = new Session(source,{save:advancedSave()})
-      let timeSave
+      let timeSave, solarLabel
       try {
         const {g}=time.runtime
         Object.assign(g.calendar,{year:110,season:0,day:0})
         g.opts.enableRedshift=false;g.time.heat=0
         g.workshop.get('tachyonModerator').researched=true
         Object.assign(g.time.getCFU('blastFurnace'),{heat:250,isAutomationEnabled:false})
+        g.science.get('ecology').researched=true
+        const pasture=g.bld.get('pasture'), titanium=g.resPool.get('titanium')
+        Object.assign(pasture,{stage:0,val:0,on:0,unlocked:true})
+        titanium.value=Math.max(titanium.value,1000)
+        solarLabel=pasture.stages[1].label
         timeSave=time.record().save
       } finally { time.runtime.dispose() }
       const pause=find('.kg-log-links small button').first()
@@ -467,6 +472,13 @@ export async function smoke(dsh,env) {
       await date.filter({hasText:/\b112\b/}).waitFor()
       assert.equal(await find('.kg-error').count(),0)
       console.log('DSH stored heat batch verified · click x2 and advance exactly two calendar years')
+      await find('[data-tab=Bonfire]').click()
+      await find('[data-link="buildings:pasture/stageLinks/upgrade/0"]').click()
+      const solar=find('[data-action="buildings:pasture"]').filter({hasText:solarLabel})
+      await solar.click()
+      await solar.filter({hasText:'(1)'}).waitFor()
+      assert.equal(await find('.kg-error').count(),0)
+      console.log('DSH building stage verified · fresh post-upgrade click purchases one Solar Farm')
     })
     assert.equal(bulletinReads(),'GET\n','the opt-out prevents later reads across the restart and imports')
     console.log('Verified bulletin sync defaults on · one mocked request · opt-out persists after DSH restart and imports')

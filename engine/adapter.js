@@ -1,4 +1,4 @@
-import { collectLines, createDeclarations } from './definitions.js'
+import { collectLines, createDeclarations, setChecked } from './definitions.js'
 import { censusPage } from './census.js'
 
 function required(value, name) {
@@ -465,11 +465,9 @@ const batchLinkOrder = [
   ['tenErasLink', 'previousCycleLink', 'nextCycleLink']
 ]
 
-// The rendered control describes a target, not an instruction to undo an
-// identical change that another pane might have just made.
-export function setChecked(current, requested, change) {
-  if (typeof requested !== 'boolean') throw new Error('操作已过期或当前不可用')
-  if (requested !== !!current) return change(requested)
+export function buildingStage(g, name) {
+  const raw = g.bld.get(name)
+  return raw?.stages ? raw.stage : undefined
 }
 
 function shatterYears(g, types, controller, key) {
@@ -500,6 +498,7 @@ export function describe(runtime, actions, id, button, view, quote) {
     togglable: !!m.togglable, links: [], prices: []
   }
   if (id === 'time:0') item.checked = !!g.time.isAccelerated
+  if (id.startsWith('autoPinnedButton:')) item.checked = !!opts.race.autoPinned
   if (id.startsWith('challenge:') && id !== 'challenge:ironWill') item.checked = !!m.metadata.pending
   if (opts.loadout) item.selected = !!opts.loadout.lastSelected
   if (quote) {
@@ -603,7 +602,8 @@ export function describe(runtime, actions, id, button, view, quote) {
       } else if (entry.visible !== false) {
         const checked = key === 'toggle' && id === 'time:0' ? !!g.time.isAccelerated :
           key === 'toggleAutomationLink' ? !!(m.metaAccessor?.meta ?? m.metadata).isAutomationEnabled :
-          key === 'togglableOnOffLink' ? !!m.metadata.on : undefined
+          key === 'togglableOnOffLink' ? !!m.metadata.on :
+          key === 'pinLink' && opts.loadout ? !!opts.loadout.pinned : undefined
         const perform = event => {
           const run = () => entry.handler.call(receiver,event,() => {})
           return checked === undefined ? run() : setChecked(checked,event.checked,run)

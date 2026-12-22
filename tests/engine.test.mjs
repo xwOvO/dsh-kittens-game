@@ -255,6 +255,42 @@ test('queue validates target and count before removal', integration, t => {
   assert.equal(send('queue', remove).queue.length, 0)
 })
 
+test('a stage change invalidates an old purchase, sale or new queue item, not the existing queue', integration, t => {
+  const {s,send}=game(t)
+  const {g}=s.runtime,view={tab:'Bonfire',queue:true},id='buildings:pasture'
+  const pasture=g.bld.get('pasture'),ti=g.resPool.get('titanium')
+  Object.assign(pasture,{unlocked:true,stage:0,val:1,on:1})
+  pasture.stages[1].stageUnlocked=true
+  Object.assign(g.opts,{noConfirm:true,hideSell:false})
+  for (const name of ['catnip','wood','titanium']) Object.assign(g.resPool.get(name),{value:1000,maxValue:1000})
+  const old=s.state(view)
+  const option=old.queue.options.find(o=>o.id==='pasture')
+  const item=old.sections.flatMap(p=>p.items).find(i=>i.id===id)
+  assert.equal(option.stage,0)
+  assert.equal(item.stage,0)
+  const buy=stage=>send('act',{view,id,stage})
+  const sell=stage=>send('act',{view,id:id+'/sell',stage})
+  const queue=stage=>send('queue',{view,change:'add',type:'buildings',id:'pasture',stage})
+  assert.equal(queue(option.stage).queue.length,1)
+  send('act',{view,id:item.links.find(l=>l.id.includes('/upgrade/')).id})
+  assert.equal(pasture.stage,1)
+  assert.equal(g.time.queue.queueItems[0].label,pasture.stages[1].label)
+  assert.throws(()=>buy(item.stage),/阶段/)
+  assert.throws(()=>queue(option.stage),/阶段/)
+  assert.equal(ti.value,1000)
+  assert.equal(pasture.val,0)
+  assert.equal(g.time.queue.queueLength(),1)
+  const active=s.state(view).queue.options.find(o=>o.id==='pasture')
+  assert.equal(active.stage,1)
+  assert.equal(queue(active.stage).queue.length,2)
+  buy(active.stage)
+  assert.equal(pasture.val,1)
+  assert.throws(()=>sell(item.stage),/阶段/)
+  assert.equal(ti.value,750)
+  sell(active.stage)
+  assert.equal(pasture.val,0)
+})
+
 test('a late queue edit cannot remove an identical group that moved into its index', integration, t => {
   const {s,send}=game(t)
   const q=s.runtime.g.time.queue, view={queue:true}
@@ -287,7 +323,7 @@ test('pinned loadouts and rename defaults retain literal user text', integration
     const prompt=rename(item)
     assert.equal(prompt.input,true)
     accept(prompt,title)
-    send('act',{view,id:item.links.find(l=>l.id.endsWith('/pinLink0')).id})
+    send('act',{view,id:item.links.find(l=>l.id.endsWith('/pinLink0')).id,checked:true})
   }
   const state=s.state(view)
   assert.deepEqual(state.pins.filter(pin=>pin.id.startsWith('pinned:loadout:')).map(pin=>pin.label),

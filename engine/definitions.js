@@ -4,6 +4,13 @@
 const empty = () => {}
 const extend = (base, values) => Object.assign(Object.create(base), values)
 
+// The rendered control describes a target, not an instruction to undo an
+// identical change that another pane might have just made.
+export function setChecked(current, requested, change) {
+  if (typeof requested !== 'boolean') throw new Error('操作已过期或当前不可用')
+  if (requested !== !!current) return change(requested)
+}
+
 // Some text (refund restrictions and embassy chances) exists only inside
 // synchronous upstream formatters. Read their lines without creating a DOM.
 export function collectLines(ctx, format) {

@@ -1,6 +1,7 @@
 import { catalog } from './catalog.js'
 import { identity } from './census.js'
-import { describeQueue, plain } from './adapter.js'
+import { buildingStage, describeQueue, plain } from './adapter.js'
+import { setChecked } from './definitions.js'
 import { resourceDetail, craftDetail, calendarDetail, pollutionNotice, toolbarDetail } from './details.js'
 
 const labels = [
@@ -106,7 +107,7 @@ function resources(runtime, actions, focus) {
     if (focus === 'resource:' + r.name) detail = resourceDetail(runtime,r,row)
     if (primary) {
       main.push(row)
-      actions.set('hide:' + r.name, () => g.resPool.setResourceIsHidden(r.name, !r.isHidden))
+      actions.set('hide:' + r.name, ({checked}) => setChecked(r.isHidden,checked,value => g.resPool.setResourceIsHidden(r.name,value)))
     }
     if (recipe) {
       const max = g.workshop.getCraftAllCount(r.name)
@@ -132,10 +133,10 @@ function resources(runtime, actions, focus) {
         actions.set(id, () => g.craftAll(r.name))
       }
       crafts.push({ ...row, hidden, shortcuts, engineered: g.workshop.getEffectEngineer(r.name) !== 0 })
-      actions.set('hideCraft:' + r.name, () => {
-        if (r.name === 'wood') r.isHiddenFromCrafting = !r.isHiddenFromCrafting
-        else g.resPool.setResourceIsHidden(r.name, !r.isHidden)
-      })
+      actions.set('hideCraft:' + r.name, ({checked}) => setChecked(hidden,checked,value => {
+        if (r.name === 'wood') r.isHiddenFromCrafting = value
+        else g.resPool.setResourceIsHidden(r.name,value)
+      }))
     }
   }
   function pin(id, label, fn, {literal = false, ...extra} = {}) {
@@ -171,7 +172,9 @@ function resources(runtime, actions, focus) {
   const winter = calendar.daysPerSeason - (calendar.getCurSeason().name === 'winter' ? calendar.day : 0)
   const warning = g.bld.get('field').on > 0 &&
     g.resPool.get('catnip').value + winter * calendar.ticksPerDay * g.winterCatnipPerTick <= 0
-  actions.set('toggle:resources', () => { g.resPool.showHiddenResources = !g.resPool.showHiddenResources })
+  actions.set('toggle:resources', ({checked}) => setChecked(g.resPool.showHiddenResources,checked,value => {
+    g.resPool.showHiddenResources = value
+  }))
   return { main, crafts, pins, warning, workshop, detail, showHidden: !!g.resPool.showHiddenResources }
 }
 
@@ -189,7 +192,8 @@ function queueState(runtime, view) {
     try { collator = new Intl.Collator(view.locale) } catch { /* Use the engine locale. */ }
     if (collator) entries = q.getQueueOptionsUnsorted(source).sort((a,b) => collator.compare(a.label,b.label))
   }
-  const options = entries.map(o => ({ id: o.name, label: plain(o.label) }))
+  const options = entries.map(o => ({ id:o.name, label:plain(o.label),
+    ...(source === 'buildings' && {stage:buildingStage(g,o.name)}) }))
   let tip
   const items = q.queueItems.map((entry, index) => {
     if (!entry || typeof entry !== 'object') return { invalid:true, label:'???', focus:'queue:' + index + ':invalid' }

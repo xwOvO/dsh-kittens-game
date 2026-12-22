@@ -555,13 +555,14 @@ test('pinned trade resources and loadout selection survive a save and a language
   const { s, g, ctx, send } = fixture(t)
   const zebras = g.diplomacy.get('zebras')
   zebras.embassyLevel = 1
-  const pin = () => send('act', {view:{tab:'Trade'}, id:'embassyButton:zebras/pin'})
+  const pin = checked => send('act', {view:{tab:'Trade'}, id:'embassyButton:zebras/pin',checked})
   const trade = state => state.pins.find(p => p.id === 'pinned:zebras')
-  const resources = trade(pin()).trade
+  const resources = trade(pin(true)).trade
   assert.deepEqual(resources.map(r => r.id), ['slab','iron'])
   assert.deepEqual(resources.map(r => r.label), ['slab','iron'].map(id => g.resPool.get(id).title))
-  assert.equal(trade(pin()),undefined)
-  pin()
+  assert.deepEqual(trade(pin(true)).trade,resources,'repeated pin requests leave it pinned')
+  assert.equal(trade(pin(false)),undefined)
+  pin(true)
   for (const title of ['Team A','Team B']) {
     const loadout = new ctx.com.nuclearunicorn.game.village.Loadout(g)
     Object.assign(loadout,{title,pinned:true})

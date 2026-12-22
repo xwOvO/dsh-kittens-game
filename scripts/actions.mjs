@@ -17,10 +17,10 @@ try {
   for (const {id:tab} of probe.state().tabs) {
     const page = probe.state({tab})
     const actions = page.sections.flatMap(s => s.items.flatMap(i => [
-      i.enabled && i, ...i.links.filter(l => !l.disabled)
+      i.enabled && i, ...i.links.filter(l => !l.disabled).map(l => ({...l,stage:i.stage}))
     ]).filter(Boolean))
     const seen = new Set()
-    for (const {id,checked,quantity,selection} of actions) {
+    for (const {id,checked,quantity,selection,stage} of actions) {
       const [operation, link] = id.split('/')
       const family = operation.split(':')[0]
       const key = (['village','religion','prestige'].includes(family) ? operation : family) +
@@ -33,7 +33,7 @@ try {
         trial.tick()
         trial.state({tab})
         const before = trial.revision
-        send({op:'act',id,view:{tab},checked:checked === undefined ? undefined : !checked, quantity, selection})
+        send({op:'act',id,view:{tab},checked:checked === undefined ? undefined : !checked, quantity, selection, stage})
         assert.ok(trial.revision > before, 'operation was not handled: ' + tab + ' / ' + id)
         for (let i=0; i<3; i++) {
           const {prompt} = trial.state({tab})

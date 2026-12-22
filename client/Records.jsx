@@ -25,7 +25,8 @@ function Kitten({ row, act, labels }) {
   const unassign = control('unassign')
   const favorite = control('favorite')
   const icon = (c, glyph, label = c?.label) => c &&
-    <button type="button" data-web-keys="pointer" data-control={c.id} onClick={() => act(c.id)} title={label} aria-label={label}>{glyph}</button>
+    <button type="button" data-web-keys="pointer" data-control={c.id} title={label} aria-label={label} aria-pressed={c.checked}
+      onClick={e => act(c.id,e,c.checked === undefined ? undefined : {checked:!c.checked})}>{glyph}</button>
   return <div className="kg-data kg-kitten" data-kitten={row.id}>
     <div className="kg-kitten-actions" data-web-keys="link">
       {icon(control('promote'), '^')}

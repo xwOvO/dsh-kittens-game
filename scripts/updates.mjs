@@ -101,11 +101,21 @@ try {
 
   const other = await open()
   const late = new Session(source,{save:advancedSave()})
-  let lateSave
+  let lateSave, pastureLabel, solarLabel
   try {
     // Keep the late-game rows, with a modest field count so two different
     // windows can still make identical purchases for the Undo test below.
     Object.assign(late.runtime.g.bld.get('field'),{val:7,on:7})
+    const {g}=late.runtime,pasture=g.bld.get('pasture')
+    Object.assign(pasture,{val:0,on:0,stage:0,unlocked:true})
+    pasture.stages[1].stageUnlocked=true
+    ;[pastureLabel,solarLabel]=pasture.stages.map(s=>s.label)
+    g.opts.noConfirm=true
+    for (const name of ['catnip','wood','titanium']) {
+      const resource=g.resPool.get(name)
+      resource.value=Math.max(resource.value,1000)
+    }
+    Object.assign(g.diplomacy.get('zebras'),{pinned:false,embassyLevel:1})
     lateSave = late.record().save
   } finally { late.runtime.dispose() }
   await page.locator('.kg-menu button').nth(1).click()
@@ -263,6 +273,60 @@ try {
   await page.locator('.kg-modal .kg-standard').first().click()
   await page.locator('.kg-modal').waitFor({state:'detached'})
   console.log('Verified that changing Anarchy to Winter at the same pending count invalidates a delayed Apply; a fresh request can confirm or cancel')
+
+  for (const p of panels) await p.locator('[data-tab=Trade]').click()
+  const pin=p=>p.locator('[data-link="embassyButton:zebras/pin"]')
+  const pinning=holdNext(c=>c.id==='embassyButton:zebras/pin')
+  try {
+    await pin(page).click();await pinning.arrived()
+    await pin(other).click()
+    await pin(other).filter({hasText:'[v]'}).waitFor()
+  } finally { pinning.release() }
+  await pin(page).filter({hasText:'[v]'}).waitFor()
+  await page.locator('[data-pin="pinned:zebras"]').waitFor()
+  console.log('Verified both windows pinning a trade keeps that trade pinned')
+
+  for (const p of panels) await p.locator('[data-tab=Bonfire]').click()
+  const staged=p=>p.locator('[data-action="buildings:pasture"]')
+  const stage=(p,dir)=>p.locator('[data-link^="buildings:pasture/stageLinks/'+dir+'/"]')
+  const changed=()=>page.locator('.kg-error').filter({hasText:'已切换阶段'}).waitFor()
+  const purchase=holdNext(c=>c.id==='buildings:pasture')
+  try {
+    await staged(page).filter({hasText:pastureLabel}).click();await purchase.arrived()
+    await stage(other,'upgrade').click()
+    await staged(other).filter({hasText:solarLabel}).waitFor()
+  } finally { purchase.release() }
+  await changed()
+  assert.doesNotMatch(await staged(other).innerText(),/\(1\)/)
+  await staged(other).filter({hasText:solarLabel}).click()
+  await staged(page).filter({hasText:'(1)'}).waitFor()
+  await page.locator('.kg-error button').click()
+  const sale=holdNext(c=>c.id==='buildings:pasture/sell')
+  try {
+    await page.locator('[data-link="buildings:pasture/sell"]').click();await sale.arrived()
+    await stage(other,'downgrade').click()
+    await staged(other).filter({hasText:pastureLabel}).click()
+    await staged(other).filter({hasText:'(1)'}).waitFor()
+  } finally { sale.release() }
+  await changed()
+  await staged(page).filter({hasText:pastureLabel}).filter({hasText:'(1)'}).waitFor()
+  await page.locator('.kg-error button').click()
+  await page.locator('.kg-log nav button').nth(1).click()
+  const queueSelect=page.locator('.kg-enqueue select').nth(1)
+  await queueSelect.selectOption({label:pastureLabel})
+  const beforeAdd=await order(page)
+  const add=holdNext(c=>c.op==='queue' && c.change==='add')
+  try {
+    await page.locator('.kg-enqueue button').click();await add.arrived()
+    await stage(other,'upgrade').click()
+    await staged(other).filter({hasText:solarLabel}).waitFor()
+  } finally { add.release() }
+  await changed()
+  await waitOrder(page,beforeAdd)
+  await queueSelect.selectOption({label:solarLabel})
+  await page.locator('.kg-enqueue button').click()
+  await slot(page).last().locator('span').filter({hasText:solarLabel}).waitFor()
+  console.log('Verified old staged purchase, sale and enqueue do not target the new building; current actions work')
 
   for (const p of [page,other]) assert.equal(await p.locator('.kg-error').count(),0)
   assert.deepEqual(errors,[])

@@ -1,5 +1,6 @@
 import { censusModel, identity, reserveModel } from './census.js'
-import { describe, plain, setChecked } from './adapter.js'
+import { describe, plain } from './adapter.js'
+import { setChecked } from './definitions.js'
 
 export function catalog(runtime, view = {}, quote) {
   const { g, t, adapter } = runtime
@@ -17,6 +18,9 @@ export function catalog(runtime, view = {}, quote) {
     return { id, label: plain(label), enabled, prices: [], links: [],
       ...(description && { description: plain(description) }) }
   }
+  const switchAction = (id,label,current,change,enabled,description) => ({
+    ...register(id,label,({checked}) => setChecked(current,checked,change),enabled,description), checked:!!current
+  })
   const toggle = (manager, key, label, refresh) => {
     const id = 'toggle:' + manager + ':' + key
     actions.set(id, ({checked}) => setChecked(g[manager][key],checked,value => {
@@ -36,9 +40,10 @@ export function catalog(runtime, view = {}, quote) {
     case 'Bonfire': {
       const layout = g.bld.getBuildingGroups(true)
       const controls = adapter.core().map(([key, b]) => button(key, b))
-      for (const { id, kind, opts } of adapter.buildingRows(layout)) {
+      for (const { id, stage, kind, opts } of adapter.buildingRows(layout)) {
         const item = model('buildings:' + id, kind, opts)
         if (item) {
+          if (kind === 'stagedBuilding') item.stage = stage
           item.groups = layout.filter(group => group.buildings.includes(id)).map(group => group.name)
           item.filters = adapter.buildingFilters(id)
           controls.push(item)
@@ -58,7 +63,9 @@ export function catalog(runtime, view = {}, quote) {
         if (g.prestige.getPerk('engeneering').researched) {
           const items = loadouts.map(([entry, b]) => button(identity(entry, 'loadout'), b))
           for (const { key, label, activate } of links) {
-            if (key !== 'clear' || loadouts.length) items.push(register('loadout:' + key, label, activate))
+            if (key === 'defaults') items.push(switchAction('loadout:defaults',label,
+              g.village.loadoutController.loadouts.some(loadout => loadout.isDefault),() => activate()))
+            else if (key !== 'clear' || loadouts.length) items.push(register('loadout:' + key, label, activate))
           }
           section('loadouts', t('village.loadout.title'), items)
         }
@@ -154,7 +161,7 @@ export function catalog(runtime, view = {}, quote) {
         const embassy = controls.find(c => c && /^(embassyButton|autoPinnedButton):/.test(c.id))
         if (embassy) {
           const enabled = !!race.embassyLevel || race.name === 'leviathans'
-          const pin = register(embassy.id + '/pin', race.pinned ? '[v]' : '[ ]', () => { race.pinned = !race.pinned }, enabled)
+          const pin = switchAction(embassy.id + '/pin', race.pinned ? '[v]' : '[ ]',race.pinned,value => { race.pinned = value },enabled)
           embassy.links.push({ ...pin, disabled: !enabled, tip: t(race.pinned ? 'trade.embassy.pinned' : 'trade.embassy.unpinned') })
         }
         const collapseAction = 'trade:collapse:' + race.name
@@ -256,8 +263,8 @@ export function catalog(runtime, view = {}, quote) {
       }
       if (effects.length) {
         const show = !!g.detailedChallengeInfo
-        section('details','',[register('challenge:effects',t(show ? 'challendge.effects.hide.label' : 'challendge.effects.show.label'),
-          () => { g.detailedChallengeInfo = !show }, true, t('challendge.effects.toggle.desc'))])
+        section('details','',[switchAction('challenge:effects',t(show ? 'challendge.effects.hide.label' : 'challendge.effects.show.label'),
+          show,value => { g.detailedChallengeInfo = value },true,t('challendge.effects.toggle.desc'))])
         if (show) for (const {challenge,rows} of effects) {
           section('effects-'+challenge.name,t('challendge.effects.panel.label',[challenge.label]),[],{rows})
         }

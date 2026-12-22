@@ -4,7 +4,8 @@ import { catalog } from './catalog.js'
 import { inventory, settings, snapshot } from './snapshot.js'
 import { isLanguage } from './source.js'
 import { identity } from './census.js'
-import { setChecked } from './adapter.js'
+import { buildingStage } from './adapter.js'
+import { setChecked } from './definitions.js'
 
 function requireState(ok, reason = '操作已过期或当前不可用') {
   if (!ok) throw new Error(reason)
@@ -12,6 +13,10 @@ function requireState(ok, reason = '操作已过期或当前不可用') {
 
 function canPropose(id) {
   return /^(gather|refine|(?:buildings|tech|upgrades|craft|job):[\w-]+)$/.test(id) && id !== 'job:clear'
+}
+
+function requireStage(g, name, seen) {
+  requireState(buildingStage(g,name) === seen,'这栋建筑已切换阶段，请重试')
 }
 
 function input(command) {
@@ -41,6 +46,7 @@ function queueCommand(g, command) {
     requireState(q.queueSourcesArr.some(s => s.name === command.type) && q.queueSources[command.type])
     const option = q.getQueueOptions(command.type).find(o => o.name === command.id)
     requireState(option && q.queueLength() < q.cap)
+    if (command.type === 'buildings') requireStage(g,option.name,command.stage)
     q.addToQueue(option.name, command.type, option.label, input(command))
     return
   }
@@ -241,7 +247,7 @@ export class Session {
       calendar: { year: g.calendar.year, day: g.calendar.day, season: g.calendar.getCurSeasonTitle() },
       resources: inventory(g),
       choices: page.sections.flatMap(s => s.items).filter(item => canPropose(item.id))
-        .map(({ id, label, enabled, prices }) => ({ id, label, enabled, prices }))
+        .map(({ id, label, enabled, prices, stage }) => ({ id, label, enabled, prices, stage }))
     }
   }
 
@@ -251,7 +257,7 @@ export class Session {
     requireState(!this.proposal && !this.runtime.signals.prompt && item?.enabled &&
       state.generation === request.generation && state.revision === request.revision && state.tab === request.tab)
     this.proposal = {
-      token: randomUUID(), tab: state.tab, id: item.id, label: item.label, prices: item.prices,
+      token: randomUUID(), tab: state.tab, id: item.id, label: item.label, prices: item.prices, stage:item.stage,
       reason: String(request.reason || '').slice(0, 240), expires: Date.now() + 60_000
     }
     return { pending: true, expires: this.proposal.expires }
@@ -264,6 +270,12 @@ export class Session {
     requireState(run)
     if (cmd.quantity !== undefined || this.quantities.has(cmd.id)) {
       requireState(this.quantities.get(cmd.id)?.includes(cmd.quantity),'批量操作数量已过期，请重试')
+    }
+    const [building, link] = cmd.id.split('/')
+    if (building.startsWith('buildings:') && link !== 'stageLinks') {
+      // The same upstream ID can become an entirely different building. An
+      // upgrade/downgrade link already includes its stage in its own ID.
+      requireStage(this.runtime.g,building.slice('buildings:'.length),cmd.stage)
     }
     if (view.tab) this.runtime.selectView(view)
     const result = run(input(cmd))
@@ -316,8 +328,8 @@ export class Session {
         this.proposal = null
         if (cmd.accept === true) {
           const item = this.inspect(p.tab).choices.find(c => c.id === p.id)
-          requireState(item?.enabled && JSON.stringify(item.prices) === JSON.stringify(p.prices), '价格已变化，请重新生成建议')
-          this.act({ id: p.id }, { tab: p.tab })
+          requireState(item?.enabled && item.stage === p.stage && JSON.stringify(item.prices) === JSON.stringify(p.prices), '价格已变化，请重新生成建议')
+          this.act({ id:p.id, stage:p.stage }, { tab:p.tab })
         }
         break
       }

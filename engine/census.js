@@ -1,3 +1,5 @@
+import { setChecked } from './definitions.js'
+
 // Stable identities survive sorting, filtering and new arrivals. Never send an
 // engine object, function, or user-supplied kitten name as an action identifier.
 const identities = new WeakMap()
@@ -83,7 +85,10 @@ export function censusModel(runtime, view, register) {
         g.render()
       }))
     }
-    controls.push(register(id + '/favorite', k.favorite ? '★' : '☆', () => { k.favorite = !k.favorite; refresh() }))
+    controls.push({ ...register(id + '/favorite',k.favorite ? '★' : '☆',({checked}) => setChecked(k.favorite,checked,value => {
+      k.favorite = value
+      refresh()
+    })), checked:!!k.favorite })
     const age = (hidden ? '???' : k.age) + ' ' + t('village.census.age')
     const trait = hidden ? '???' : k.trait?.title
     const rank = k.rank ? t('village.census.rank') + ' ' + k.rank : ''

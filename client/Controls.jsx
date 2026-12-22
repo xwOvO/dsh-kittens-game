@@ -6,9 +6,10 @@ import { Awards, Census, Statistics } from './Records.jsx'
 export const Game = React.createContext(null)
 export const Commands = React.createContext(null)
 
-const intent = ({checked, quantity, selection}) => ({
+const intent = ({checked, quantity, selection, stage}) => ({
   ...(checked !== undefined && {checked:!checked}),
-  ...(quantity !== undefined && {quantity}), ...(selection !== undefined && {selection})
+  ...(quantity !== undefined && {quantity}), ...(selection !== undefined && {selection}),
+  ...(stage !== undefined && {stage})
 })
 
 export function Links({ children, separator = ' | ', wrap = false }) {
@@ -83,7 +84,7 @@ export function Tooltip({ target, host }) {
   </div>
 }
 
-function SideLinks({ links, parent }) {
+function SideLinks({ links, parent, stage }) {
   const { act, hover } = useContext(Commands)
   const sets = new Map()
   for (const link of links) {
@@ -92,7 +93,7 @@ function SideLinks({ links, parent }) {
     sets.get(type).push(link)
   }
   const option = link => <button key={link.id} data-link={link.id} data-style={link.style} disabled={link.disabled} title={link.tip}
-    aria-pressed={link.checked} onClick={e => act(link.id, e, intent(link))}>{link.label}</button>
+    aria-pressed={link.checked} onClick={e => act(link.id, e, intent({...link,stage}))}>{link.label}</button>
   const close = ({currentTarget}) => { delete currentTarget.dataset.pointerMenu }
   const place = event => {
     const el = event.currentTarget
@@ -126,13 +127,14 @@ const ActionButton = memo(function ActionButton({ item }) {
       {item.upgrade ? <><b className="kg-positive">{item.upgrade}</b> {item.label.slice(item.upgrade.length).trim()}</> :
         item.warning && item.label.endsWith(item.warning) ? <>{item.label.slice(0,-item.warning.length)} <span className="kg-negative">{item.warning}</span></> : item.label}
     </button>
-    {!!item.links.length && <div className="kg-side" data-web-keys="link"><SideLinks parent={item.id} links={item.links}/></div>}
+    {!!item.links.length && <div className="kg-side" data-web-keys="link"><SideLinks parent={item.id} links={item.links} stage={item.stage}/></div>}
   </div>
 })
 
 function Loadouts({ section, act }) {
   const links = section.items.filter(i => ['loadout:new','loadout:defaults','loadout:clear'].includes(i.id))
-  const link = item => item && <button key={item.id} data-web-keys="link" data-action={item.id} onClick={e => act(item.id,e)}>{item.label}</button>
+  const link = item => item && <button key={item.id} data-web-keys="link" data-action={item.id}
+    aria-pressed={item.checked} onClick={e => act(item.id,e,intent(item))}>{item.label}</button>
   return <div className="kg-loadouts" data-section={section.id}>
     <div className="kg-loadout-head">{section.title}{link(links[0])}</div>
     <div className="kg-loadout-links">{links.slice(1).map(link)}</div>
@@ -266,13 +268,13 @@ const StockRow = memo(function StockRow({row:r, craft, edit, required}) {
   // Upstream attaches the resource tooltip to the value cell of craft rows
   // too: it shows engineer output, consumption and depletion predictions.
   const focus = hover('resource:' + r.id)
-  const toggle = () => act((craft ? 'hideCraft:' : 'hide:') + r.id)
+  const setHidden = (e,checked) => act((craft ? 'hideCraft:' : 'hide:') + r.id,e,{checked})
   return <tr data-resource={r.id} data-hidden={r.invisible} data-engineered={r.engineered || undefined}
     className={required ? 'kg-required' : ''}>
     <td className={'kg-res-name kg-' + r.rarity} style={r.color ? {'--kg-resource-color':r.color} : undefined}>
-      {edit && <input type="checkbox" aria-label={r.label} checked={!r.hidden} onChange={toggle}/>}
+      {edit && <input type="checkbox" aria-label={r.label} checked={!r.hidden} onChange={e => setHidden(e,!e.target.checked)}/>}
       <button data-web-keys="pointer" title={r.label + ' · ' + r.display + (r.cap ? ' / ' + r.cap : '')}
-        onClick={e => { if (edit || e.ctrlKey || !craft && e.metaKey) toggle() }} {...focus}>{r.label}</button>
+        onClick={e => { if (edit || e.ctrlKey || !craft && e.metaKey) setHidden(e,!r.hidden) }} {...focus}>{r.label}</button>
     </td>
     <td data-special={craft ? undefined : r.special}
       className={craft ? '' : r.full ? 'kg-full' : r.nearFull ? 'kg-near-full' : ''} {...focus}>{r.display}</td>
@@ -316,7 +318,8 @@ function Table({ craft = false, zoom, setZoom }) {
         {rows.map(r => <StockRow key={r.id} row={r} craft={craft} edit={edit}
           required={!!current?.prices.some(p => p.id === r.id)}/>)}
       </tbody></table>
-      {!craft && edit && <label><input type="checkbox" checked={state.showHidden} onChange={() => act('toggle:resources')}/>{l['res.show.hidden']}</label>}
+      {!craft && edit && <label><input type="checkbox" checked={state.showHidden}
+        onChange={e => act('toggle:resources',e,{checked:e.target.checked})}/>{l['res.show.hidden']}</label>}
     </>}
   </div>
 }
@@ -378,7 +381,7 @@ function Queue({ selected, setSelected }) {
   const q = state.queue
   const index = selected < q.options.length ? selected : 0
   const option = q.options[index]
-  const enqueue = e => send({ op: 'queue', change: 'add', type: q.source, id: option?.id, ...modifiers(e) })
+  const enqueue = e => send({ op:'queue', change:'add', type:q.source, id:option?.id, stage:option?.stage, ...modifiers(e) })
   return <div className="kg-queue">
     <div className="kg-enqueue">
     <select value={q.source} onChange={e => { setSelected(0); changeView({ queueType: e.target.value }) }} aria-label="类型">
