@@ -282,8 +282,8 @@ function Proposal() {
   </div>
 }
 
-export function GamePanel({ request }) {
-  const session = useSession(request)
+export function GamePanel({ request, viewKey }) {
+  const session = useSession(request, viewKey)
   const { state, changeView, send, error, clearError } = session
   const host = useRef(null)
   const [hostTheme, setHostTheme] = usePreference('hostTheme', true)

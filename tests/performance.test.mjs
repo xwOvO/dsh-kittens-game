@@ -94,6 +94,7 @@ test('the built client bundle stays inside a deterministic size budget', () => {
   const code = readFileSync(new URL('../dist/client.js', import.meta.url))
   const gzip = gzipSync(code)
   assert.ok(code.length < 128 * 1024, 'client bundle is ' + code.length + ' bytes before compression')
-  assert.ok(gzip.length < 32 * 1024, 'client bundle is ' + gzip.length + ' gzip bytes')
+  // Room for the small per-session view memory that survives DSH tab switches.
+  assert.ok(gzip.length < 34 * 1024, 'client bundle is ' + gzip.length + ' gzip bytes')
   assert.equal(code.includes('sourceMappingURL'), false)
 })

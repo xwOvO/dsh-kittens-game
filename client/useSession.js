@@ -1,11 +1,42 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { receiveFrame } from './patch.js'
 
+// Switching DSH tabs unmounts the game view. Keep only durable navigation
+// state so the next mount resumes its tab and census/queue filters.
+const VIEW_FIELDS = {
+  tab: 'string', sort: 'string', job: 'string', trait: 'string', queueType: 'string',
+  census: 'number', queue: 'boolean'
+}
+const viewStorageKey = viewKey => 'dsh-kittens-game.view.' + encodeURIComponent(viewKey ?? 'hero')
+function defaultView() {
+  return { locale: Intl.Collator().resolvedOptions().locale }
+}
+function restoreView(viewKey) {
+  const view = defaultView()
+  try {
+    const stored = JSON.parse(localStorage.getItem(viewStorageKey(viewKey)))
+    if (!stored || typeof stored !== 'object' || Array.isArray(stored)) return view
+    for (const [field, type] of Object.entries(VIEW_FIELDS)) {
+      const value = stored[field]
+      if (typeof value === type && (type !== 'number' || Number.isSafeInteger(value) && value >= 0)) view[field] = value
+    }
+  } catch { /* Storage can be disabled by the host; keep the view for this mount only. */ }
+  return view
+}
+function rememberView(viewKey, view) {
+  const stored = {}
+  for (const [field, type] of Object.entries(VIEW_FIELDS)) {
+    if (typeof view[field] === type) stored[field] = view[field]
+  }
+  try { localStorage.setItem(viewStorageKey(viewKey), JSON.stringify(stored)) }
+  catch { /* Storage can be disabled by the host. */ }
+}
+
 // One in-flight operation per panel. Never retry a mutation after transport failure.
-export function useSession(request) {
+export function useSession(request, viewKey) {
   const [state, setState] = useState(null)
   const [failure, setFailure] = useState(null)
-  const [view, setView] = useState(() => ({locale:Intl.Collator().resolvedOptions().locale}))
+  const [view, setView] = useState(() => restoreView(viewKey))
   const viewRef = useRef(view)
   const generation = useRef()
   const pageGeneration = useRef()
@@ -17,6 +48,7 @@ export function useSession(request) {
   // carry it with the next request. A dropped reply never retries a click.
   const clicks = useRef(0)
   const clickEvent = useRef(null)
+  useEffect(() => { rememberView(viewKey, view) }, [view, viewKey])
   const countClick = useCallback(event => {
     // The original button links stop propagation before the document counter.
     if (!event.target.closest('[data-link],[data-game-ui-only]')) {

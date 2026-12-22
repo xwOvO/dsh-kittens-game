@@ -244,6 +244,13 @@ try {
   await favorite.and(find('[aria-pressed="'+(picked==='true'?'false':'true')+'"]')).waitFor()
   await favorite.press('Enter')
   await favorite.and(find('[aria-pressed="'+picked+'"]')).waitFor()
+  // DSH unmounts the selected conversation view. Re-entering kittens must
+  // restore its tab and census choice instead of falling back to Bonfire.
+  await page.keyboard.press('Backquote')
+  await find('.kg-root').waitFor({state:'detached'})
+  await page.getByText('kittens',{exact:true}).click()
+  await find('[data-tab=Village][aria-pressed=true]').waitFor()
+  assert.equal(await find('.kg-census [data-filter=sort]').inputValue(),'favorite')
   await selectView('Bonfire',() => click('[data-tab=Bonfire]'))
   await find('[data-tab=Bonfire][aria-pressed=true]').waitFor()
   const mine = p => p.locator(action('buildings:mine'))

@@ -7,7 +7,7 @@ const id = 'kittens'
 
 // The chat shortcut also works when an IME reports Backquote as a composition
 // key or sends a middle dot. Editable fields and modified shortcuts retain priority.
-function GameView({ request, back }) {
+function GameView({ request, back, viewKey }) {
   const panel = useRef(null)
   useLayoutEffect(() => {
     const node = panel.current
@@ -29,7 +29,7 @@ function GameView({ request, back }) {
     return () => win.removeEventListener('keydown', onKey, true)
   }, [back])
   return <div ref={panel} className="kg-view" data-conversation-composer-overlay="">
-    <GamePanel request={request}/>
+    <GamePanel request={request} viewKey={viewKey}/>
   </div>
 }
 
@@ -47,7 +47,7 @@ function EmptyConversation({ request, children }) {
       <button role="tab" aria-selected={playing} onClick={() => play(true)}>kittens</button>
     </div>
     {children}
-    {playing && <GameView request={request} back={back}/>}
+    {playing && <GameView request={request} back={back} viewKey="hero"/>}
   </>
 }
 
@@ -84,7 +84,7 @@ export function apply(ctx) {
       ctx.uiConversation.binding(sessionId).activate('chat')
       actions.setView('chat')
     }, [sessionId, actions])
-    return <GameView request={request} back={back}/>
+    return <GameView request={request} back={back} viewKey={sessionId}/>
   }
   ctx.slots.inject('conversation.view', () => {
     // Reuse the exact same session-scoped view store as DSH's tab strip.

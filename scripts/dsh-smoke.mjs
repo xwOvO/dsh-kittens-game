@@ -311,7 +311,7 @@ export async function smoke(dsh,env) {
     assert.ok(!existsSync(join(env.DSH_HOME,'dsh-kittens-game/writer.lock')))
     assert.ok(existsSync(join(sourceDirectory(join(env.DSH_HOME,'dsh-kittens-game')),'game.js')),
       'the verified source is cached in the user data directory')
-    await withPanel(dsh,env,browser,async (page,{open,game}) => {
+    await withPanel(dsh,env,browser,async (page,{open,game,tab}) => {
       const find = sel => page.locator(sel)
       await page.getByRole('tab',{name:'kittens'}).waitFor()
       if (await page.getByText('KG Test B',{exact:true}).count()) await open('B')
@@ -524,6 +524,15 @@ export async function smoke(dsh,env) {
       await find('[data-section=census]').evaluate(n => n.scrollIntoView({block:'start'}))
       await checkColumns(page)
       await page.screenshot({path:'.local/dsh-960-census.png'})
+      // DSH unmounts this view for another conversation tab. Returning should
+      // restore Village and the census filter, not reset to Bonfire.
+      await tab('对话').click()
+      await find('.kg-root').waitFor({state:'detached'})
+      await tab('kittens').click()
+      await find('[data-tab=Village][aria-pressed=true]').waitFor()
+      await find('.kg-census [data-filter=job]').waitFor()
+      assert.equal(await find('.kg-census [data-filter=job]').inputValue(),'woodcutter')
+      console.log('DSH chat round-trip keeps the Village tab and its census filter')
       await page.setViewportSize({width:1560,height:890})
       await find('.kg-tabs button').nth(4).click()
       await find('.kg-terms').first().waitFor()
@@ -554,6 +563,7 @@ export async function smoke(dsh,env) {
       await find('.kg-modal .kg-standard').click()
       await find('.kg-modal').waitFor({state:'detached'})
       await find('[data-tab=Bonfire]').click()
+      await find('[data-tab=Bonfire][aria-pressed=true]').waitFor()
       await find('[data-resource=catnip] .kg-positive').filter({hasText:/\+\d+%/}).waitFor()
       await find('[data-resource=titanium] .kg-near-full').waitFor()
       await find('[data-resource=catnip] .kg-full').waitFor()
