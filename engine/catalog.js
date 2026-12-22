@@ -33,20 +33,11 @@ export function catalog(runtime, view = {}, quote) {
     case 'Bonfire': {
       const layout = g.bld.getBuildingGroups(true)
       const controls = adapter.core().map(([key, b]) => button(key, b))
-      for (const id of g.bld.unrollBuildingGroups(layout)) {
-        const meta = g.bld.getBuildingExt(id).getMeta()
-        if (!meta.unlocked) continue
-        const item = model('buildings:' + id, meta.stages ? 'stagedBuilding' : 'building', {
-          key: id, type: 'buildings', building: id, name: meta.label, description: meta.description
-        })
+      for (const { id, kind, opts } of adapter.buildingRows(layout)) {
+        const item = model('buildings:' + id, kind, opts)
         if (item) {
           item.groups = layout.filter(group => group.buildings.includes(id)).map(group => group.name)
-          const filters = adapter.buildingFilters()
-          item.filters = {
-            available: filters.available.has(id),
-            allEnabled: filters.allEnabled.has(id),
-            togglable: filters.togglable.has(id)
-          }
+          item.filters = adapter.buildingFilters(id)
           controls.push(item)
         }
       }

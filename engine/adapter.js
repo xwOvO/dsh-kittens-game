@@ -126,25 +126,54 @@ export function createAdapter(ctx, g, config, viewRandom = fn => fn()) {
     return { color:color ? k.colors?.[color+1]?.color : undefined,
       pattern:variety ? k.varieties?.[variety+1]?.style : undefined }
   }
+  function buildingRows(layout) {
+    return g.bld.unrollBuildingGroups(layout).flatMap(id => {
+      // BuildingMeta caches a stage's merged values, not live unlock state.
+      const raw = g.bld.get(id)
+      if (!raw.unlocked) return []
+      const meta = g.bld.getBuildingExt(id).getMeta()
+      return [{ id, stage:raw.stage, kind:raw.stages ? 'stagedBuilding' : 'building',
+        opts:{ key:id, type:'buildings', building:id, name:meta.label, description:meta.description } }]
+    })
+  }
   // The original filters aggregate building groups only while it rebuilds the
   // tab; rendered rows stay put until the next full render.
   let buildingFilters
-  function captureBuildingFilters() {
-    const filters = { available:new Set(), allEnabled:new Set(), togglable:new Set() }
-    for (const id of g.bld.unrollBuildingGroups(g.bld.getBuildingGroups(true))) {
-      const meta = g.bld.getBuildingExt(id).getMeta()
-      if (!meta.unlocked) continue
-      const kind = meta.stages ? 'stagedBuilding' : 'building'
-      const m = new controllers[kind](g).fetchModel({ key:id, type:'buildings', building:id,
-        name:meta.label, description:meta.description })
+  const outsideFilter = { available:false, allEnabled:false, togglable:false }
+  function captureBuildingFilters(keepExisting = false) {
+    const filters = new Map()
+    for (const { id, stage, kind, opts } of buildingRows(g.bld.getBuildingGroups(true))) {
+      const prior = keepExisting && buildingFilters.get(id)
+      if (prior && prior.stage === stage) {
+        filters.set(id,prior)
+        continue
+      }
+      const m = new controllers[kind](g).fetchModel(opts)
       if (!m.visible) continue
-      if (!m.resourceIsLimited) filters.available.add(id)
-      if (m.enabled) filters.allEnabled.add(id)
-      if (m.togglable) filters.togglable.add(id)
+      filters.set(id,{stage,flags:{available:!m.resourceIsLimited,allEnabled:!!m.enabled,togglable:!!m.togglable}})
     }
     buildingFilters = filters
   }
   captureBuildingFilters()
+  let jobsBatches, engineerBatches
+  // The Web constructs these links when the tab renders. A birth or a new
+  // engineer updates the counts, but doesn't silently replace a shown action.
+  function captureJobBatches() {
+    const c = new ui.JobButtonController(g)
+    jobsBatches = new Map(g.village.jobs.map(job => {
+      const { assignLinks, unassignLinks } = c.fetchModel({job:job.name, name:job.title})
+      return [job.name,{assignLinks,unassignLinks}]
+    }))
+  }
+  function captureEngineerBatches() {
+    const c = new ui.CraftButtonController(g)
+    engineerBatches = new Map(g.workshop.crafts.map(craft => {
+      const { assignCraftLinks, unassignCraftLinks } = c.fetchModel({
+        craft:craft.name, name:craft.label, prices:g.workshop.getCraftPrice(craft)
+      })
+      return [craft.name,{assignCraftLinks,unassignCraftLinks}]
+    }))
+  }
   return {
     notations: [...config.notations],
     census: {
@@ -178,11 +207,20 @@ export function createAdapter(ctx, g, config, viewRandom = fn => fn()) {
       }
     },
     maxReserved, fractured,
-    buildingFilters: () => buildingFilters,
+    buildingRows, buildingFilters: id => buildingFilters.get(id)?.flags ?? outsideFilter,
+    batchLinks(id) {
+      if (id.startsWith('job:')) return jobsBatches?.get(id.slice(4))
+      if (id.startsWith('craft:')) return engineerBatches?.get(id.slice(6))
+    },
     badgeAppearance: k => appearance(k, fractured() ? k.fakeColor : k.color, fractured() ? k.fakeVariety : k.variety),
     updateView(view, rebuild, refreshed, censusOnly = false) {
-      if (view.tab === 'Bonfire' && rebuild) captureBuildingFilters()
+      // A second DSH pane can still be showing Bonfire. Newly unlocked or
+      // restaged rows need membership even when another tab caused the render,
+      // but the affordability of its already-rendered rows stays frozen.
+      if (rebuild && !censusOnly) captureBuildingFilters(view.tab !== 'Bonfire')
+      if (view.tab === 'Workshop' && rebuild) captureEngineerBatches()
       if (view.tab === 'Village') {
+        if (rebuild && !censusOnly) captureJobBatches()
         if (refreshed || !renderedCensus) {
           const selected = {
             sort:view.sort,
@@ -519,13 +557,19 @@ export function describe(runtime, actions, id, button, view, quote) {
       link(dir+'All', sign+ctx.$I('btn.all.minor'), all, '', disabled, dir)
     }
   }
+  const batches = runtime.adapter.batchLinks(id)
   for (const [key, values] of Object.entries(m)) {
     if ((key !== 'toggle' && !/Links?$/.test(key)) || !values) continue
-    const options = Array.isArray(values) ? values : [values]
+    const options = batches?.[key] ?? (Array.isArray(values) ? values : [values])
     for (const [index, entry] of options.entries()) {
       if (!entry || entry.visible === false || typeof entry.handler !== 'function' || !entry.title) continue
-      link(key + index, entry.title, event => entry.handler.call(receiver, event, () => {}), entry.tooltip,
-        false, key, entry.cssClass)
+      const stage = key === 'stageLinks'
+      // An old click must never change from All to +5, or from an upgrade to
+      // a downgrade, while the client is waiting for the next snapshot.
+      const action = stage ? key + '/' + (entry.title === '^' ? 'upgrade' : 'downgrade') + '/' + m.metadata.stage :
+        Array.isArray(values) && entry.id ? key + '/' + entry.id : key + index
+      link(action, entry.title, event => entry.handler.call(receiver, event, () => {}), entry.tooltip,
+        false, stage ? undefined : key, entry.cssClass)
     }
   }
   for (const order of batchLinkOrder) {

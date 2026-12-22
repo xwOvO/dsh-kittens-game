@@ -25,6 +25,18 @@ async function until(test) {
 }
 const plain = value => JSON.parse(JSON.stringify(value))
 
+async function tap(page, control) {
+  await control.scrollIntoViewIfNeeded()
+  const box = await control.boundingBox()
+  const cdp = await page.context().newCDPSession(page)
+  try {
+    await cdp.send('Emulation.setTouchEmulationEnabled',{enabled:true,maxTouchPoints:1})
+    const point = {x:box.x+box.width/2,y:box.y+box.height/2}
+    await cdp.send('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[point]})
+    await cdp.send('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]})
+  } finally { await cdp.detach() }
+}
+
 async function pair(save, test) {
   const s = new Session(source, save && {save})
   const referenceErrors = [], referenceStacks = []
@@ -65,6 +77,243 @@ async function pair(save, test) {
 }
 
 try {
+  await pair(null,async ({g,web,ui,same}) => {
+    const library = ui.locator('[data-action="buildings:library"]')
+    const unlocked = g => g.bld.get('library').unlocked
+    assert.equal(await same(unlocked),false)
+    assert.equal(await library.count(),0)
+    const wood = async value => same((g,value) => {
+      g.resPool.get('wood').value = value
+      g.bld.update()
+      return g.bld.get('library').unlocked
+    },value)
+    assert.equal(await wood(7.49),false)
+    assert.equal(await wood(7.5),true)
+    await library.waitFor()
+    await until(() => library.getAttribute('aria-disabled').then(v => v === 'true'))
+    assert.equal(await wood(25),true)
+    const filter = await web.evaluate(() => {
+      game.bldTab.activeGroup='allEnabled'
+      game.render()
+      return $I('ui.filter.enabled')
+    })
+    await ui.locator('.kg-groups button').getByText(filter,{exact:true}).click()
+    await until(() => library.getAttribute('aria-disabled').then(v => v !== 'true'))
+    // Click the original row by its controller id, independent of Web locale.
+    await web.evaluate(() => game.bldTab.children.find(b => b.opts.building==='library').domNode.click())
+    await library.click()
+    await until(() => g.bld.get('library').val === 1)
+    assert.deepEqual(await same(g => [g.bld.get('library').val,g.resPool.get('wood').value,g.libraryTab.visible]),[1,0,true])
+    console.log('Web and React agree: the first library appears at 7.5 wood, costs 25 wood and opens Science.')
+  })
+  await pair(null,async ({g,web,ui,same}) => {
+    // Cached stage metadata stays on stage 0 through every unlock here.
+    const available = await web.evaluate(() => {
+      game.bldTab.activeGroup='available';game.render();return $I('ui.filter.available')
+    })
+    await ui.locator('.kg-groups button').getByText(available,{exact:true}).click()
+    for (const id of ['pasture','aqueduct','warehouse','amphitheatre']) {
+      const stock = (part, short = false) => same((g,id,part,short) => {
+        const b=g.bld.get(id), meta=g.bld.getBuildingExt(id).getMeta()
+        g.unlock({buildings:[id]})
+        for (const [i,p] of meta.prices.entries()) {
+          const r=g.resPool.get(p.name)
+          r.value=Math.max(0,p.val*part-(short && i===0 ? .01 : 0))
+          r.maxValue=Math.max(r.maxValue,p.val*2)
+        }
+        if (part >= 0) g.bld.update()
+        g.ui.update()
+        return [b.unlocked,meta.unlockRatio ?? null]
+      },id,part,short)
+      const row = ui.locator('[data-action="buildings:'+id+'"]')
+      const [initial,ratio] = await stock(-1)
+      assert.equal(initial,false)
+      if (ratio !== null) assert.equal((await stock(ratio,true))[0],false)
+      assert.equal(await row.count(),0)
+      assert.equal((await stock(ratio ?? 0))[0],true)
+      await until(() => row.getAttribute('aria-disabled').then(v => v==='true'))
+      const core = () => web.evaluate(id=>{
+        const b=game.bldTab.children.find(b=>b.opts.building===id)
+        return [b.buttonTitle.textContent,b.model.enabled]
+      },id)
+      assert.deepEqual(await core(),[await row.innerText(),false])
+      await stock(1)
+      await until(() => row.getAttribute('aria-disabled').then(v => v==='false'))
+      assert.deepEqual(await core(),[await row.innerText(),true])
+    }
+    await same(g=>{g.time.queue.alphabeticalSort=false;return true})
+    await web.locator('#queueLink').click();await ui.locator('.kg-log nav button').nth(1).click()
+    const webItems = web.locator('.queue-container select').nth(1)
+    const uiItems = ui.locator('.kg-enqueue select').nth(1)
+    await uiItems.waitFor()
+    assert.deepEqual(await uiItems.locator('option').allTextContents(),await webItems.locator('option').allTextContents())
+    const name = await same(g=>g.bld.get('library').stages[0].label)
+    for (const select of [webItems,uiItems]) await select.selectOption({label:name})
+    await web.locator('.queue-container button').first().click();await ui.locator('.kg-enqueue button').click()
+    await until(()=>g.time.queue.queueLength()===1)
+    await same(g=>{g.unlock({stages:[{bld:'library',stage:1}]});g.render();return true})
+    await web.evaluate(()=>game.bldTab.children.find(b=>b.opts.building==='library').stageLinks[0].link.click())
+    await ui.locator('[data-link="buildings:library/stageLinks/upgrade/0"]').click()
+    await until(()=>g.bld.get('library').stage===1)
+    const newName = await same(g=>g.time.queue.queueItems[0].label)
+    await ui.locator('.kg-slot > span').filter({hasText:newName}).waitFor()
+    assert.equal(newName,await same(g=>g.bld.get('library').stages[1].label))
+    console.log('Web and React agree: all other staged buildings unlock in Available at the live thresholds; the queue follows unlocked and upgraded models.')
+  })
+  await pair(null,async ({web,ui,same}) => {
+    const webTab = id => web.locator('a.tab.'+id)
+    const uiTab = id => ui.locator('[data-tab="'+id+'"]')
+    for (const id of ['Trade','Achievements','Religion']) {
+      assert.equal(await webTab(id).count(),0)
+      assert.equal(await uiTab(id).count(),0)
+    }
+    const trade = year => same((g,year)=>{
+      const rand=g.rand
+      g.calendar.year=year;g.rand=()=>0
+      try { g.diplomacy.update() } finally { g.rand=rand }
+      return g.diplomacyTab.visible
+    },year)
+    assert.equal(await trade(19),false)
+    assert.equal(await uiTab('Trade').count(),0)
+    assert.equal(await trade(20),true)
+    await webTab('Trade').waitFor();await uiTab('Trade').waitFor()
+    assert.equal(await same(g=>{
+      g.resPool.get('faith').value=.01;g.religion.update();return g.religionTab.visible
+    }),true)
+    await webTab('Religion').waitFor();await uiTab('Religion').waitFor()
+    assert.equal(await same(g=>{
+      g.resPool.get('unicorns').value=1;g.achievements.update()
+      return g.achievements.get('unicornConspiracy').unlocked && g.achievementTab.visible
+    }),true)
+    // The legacy DOM adds the tab on its next render; the plugin can publish
+    // the live engine's flag immediately instead of missing the new tab.
+    await uiTab('Achievements').waitFor()
+    await web.evaluate(()=>game.render())
+    await webTab('Achievements').waitFor()
+    await webTab('Achievements').click();await uiTab('Achievements').click()
+    const title=await same(g=>g.achievements.get('unicornConspiracy').title)
+    await ui.locator('.kg-award').filter({hasText:title}).waitFor()
+    console.log('First trade emissary, faith and achievement emerge from the original engine gates; React does not require a reload.')
+  })
+  await pair(null,async ({g,web,ui,same,tab}) => {
+    await same(g=>{
+      g.isPaused=true;g.ironWill=false;g.villageTab.visible=true
+      g.village.getJob('woodcutter').unlocked=true
+      while (g.village.getKittens()<6) g.village.sim.addKitten()
+      return g.village.getFreeKittens()
+    })
+    await tab('Village')
+    await web.evaluate(()=>{
+      const b=game.villageTab.buttons.find(b=>b.opts.job==='woodcutter')
+      b.domNode.dataset.testJob='woodcutter'
+      b.assignLinks.assign.link.dataset.jobSide='plus'
+      b.unassignLinks.unassign.link.dataset.jobSide='minus'
+    })
+    const plus = [web.locator('[data-job-side=plus]'),ui.locator('[data-link="job:woodcutter/assignLinks/assign"]')]
+    const minus = [web.locator('[data-job-side=minus]'),ui.locator('[data-link="job:woodcutter/unassignLinks/unassign"]')]
+    const menus = [
+      [web.locator('[data-test-job=woodcutter] .linkContent').nth(1),plus[1].locator('xpath=following-sibling::div')],
+      [web.locator('[data-test-job=woodcutter] .linkContent').nth(0),minus[1].locator('xpath=following-sibling::div')]
+    ]
+    const away = () => Promise.all([web.mouse.move(5,5),ui.mouse.move(5,5)])
+    const visible = (group,expected) => until(async () =>
+      (await Promise.all(menus[group].map(m=>m.isVisible()))).every(v=>v===expected))
+    const read = g => [g.village.getJob('woodcutter').value,g.village.getFreeKittens()]
+    const count = async expected => {
+      await until(()=>read(g)[0]===expected)
+      assert.deepEqual(await same(read),[expected,6-expected])
+    }
+    await away();await visible(0,false);await visible(1,false)
+    for (const link of plus) await link.hover()
+    await visible(0,true);await visible(1,false)
+    for (const link of plus) await link.click()
+    await count(1)
+    await away();await visible(0,false)
+    assert.equal(await plus[1].evaluate(el=>el===document.activeElement),true)
+    for (const link of plus) await link.hover()
+    for (const menu of menus[0]) await menu.locator('a,button').last().hover()
+    await visible(0,true)
+    for (const menu of menus[0]) await menu.locator('a,button').last().click()
+    await count(6)
+    await away();await visible(0,false)
+    for (const link of minus) await link.click()
+    await count(5);await away();await visible(1,false)
+    for (const link of minus) await link.hover()
+    for (const menu of menus[1]) await menu.locator('a,button').last().click()
+    await count(0);await away();await visible(1,false)
+    for (const link of plus) await link.press('Enter')
+    await count(1);await visible(0,false)
+    for (const link of minus) await link.press('Space')
+    await count(1);await visible(1,false)
+    for (const link of minus) await link.press('Enter')
+    await count(0);await visible(1,false)
+    await tap(web,plus[0]);await tap(ui,plus[1])
+    await count(1);await visible(0,false)
+    await tap(web,minus[0]);await tap(ui,minus[1])
+    await count(0);await visible(1,false)
+    console.log('Web and React agree: job +/- only opens its real All list on hover. Moving through the menu works; leaving closes it despite retained focus. Click, Enter and touch still move one kitten.')
+  })
+  await pair(null,async ({web,ui,same,tab}) => {
+    await same(g=>{
+      g.isPaused=true;g.ironWill=false;g.villageTab.visible=true
+      g.village.getJob('woodcutter').unlocked=true
+      while (g.village.getKittens()<9) g.village.sim.addKitten()
+      return g.village.getFreeKittens()
+    })
+    await tab('Village')
+    const uiGroup=ui.locator('[data-link="job:woodcutter/assignLinks/assign"]').locator('xpath=following-sibling::div')
+    const webLinks=()=>web.evaluate(()=>[
+      ...game.villageTab.buttons.find(b=>b.opts.job==='woodcutter').assignLinks.assign.link.parentNode.querySelectorAll('.dropdown-link')
+    ].map(l=>l.textContent))
+    const initial=await webLinks()
+    assert.equal(initial.length,1)
+    await same(g=>{g.village.sim.maxKittens=10;g.village.sim.update(1);g.ui.update();return g.village.getKittens()})
+    await until(()=>ui.locator('[data-tab=Village]').innerText().then(t=>t.includes('(10)')))
+    assert.deepEqual(await uiGroup.locator('button').allTextContents(),initial)
+    assert.deepEqual(await webLinks(),initial)
+    await tab('Village')
+    await until(()=>uiGroup.locator('button').count().then(n=>n===2))
+    const options=await webLinks()
+    assert.deepEqual(options,['[+5]',...initial])
+    assert.deepEqual(await uiGroup.locator('button').allTextContents(),options)
+    console.log('Web and React agree: a tenth kitten does not replace the rendered All link; the next real Village render adds +5.')
+  })
+  await pair(advancedSave(),async ({g,web,ui,same,tab})=>{
+    await same(g=>{
+      g.isPaused=true
+      const v=g.village,j=v.getJob('engineer')
+      v.sim.removeJob(j.name,j.value)
+      v.assignJob(j,5)
+      return v.getFreeEngineers()
+    })
+    await tab('Workshop')
+    await web.evaluate(()=>{
+      const b=game.workshopTab.craftBtns.find(b=>b.craftName==='beam')
+      b.assignCraftLinks.assign.link.dataset.testEngineer='assign'
+    })
+    const webPlus=web.locator('[data-test-engineer=assign]')
+    const uiPlus=ui.locator('[data-link="craft:beam/assignCraftLinks/assign"]')
+    const webMenu=webPlus.locator('xpath=preceding-sibling::div')
+    const uiMenu=uiPlus.locator('xpath=following-sibling::div')
+    await webPlus.hover();await uiPlus.hover()
+    await webMenu.getByText('[+5]',{exact:true}).waitFor()
+    await uiMenu.getByText('[+5]',{exact:true}).waitFor()
+    await webPlus.click();await uiPlus.click()
+    await until(()=>g.workshop.getCraft('beam').value===1)
+    assert.equal(await same(g=>g.workshop.getCraft('beam').value),1)
+    await web.mouse.move(5,5);await ui.mouse.move(5,5)
+    await webMenu.waitFor({state:'hidden'});await uiMenu.waitFor({state:'hidden'})
+    await same(g=>{g.village.sim.removeJob('engineer',1);g.ui.update();return g.village.getWorkerKittens('engineer')})
+    await webPlus.hover();await uiPlus.hover()
+    await webMenu.getByText('[+5]',{exact:true}).waitFor()
+    await uiMenu.getByText('[+5]',{exact:true}).waitFor()
+    await tab('Workshop')
+    await until(()=>uiMenu.count().then(n=>n===0))
+    assert.equal(await web.evaluate(()=>Object.hasOwn(
+      game.workshopTab.craftBtns.find(b=>b.craftName==='beam').assignCraftLinks,'assign5'
+    )),false)
+    console.log('Web and React agree: engineer +/- hover and click behavior; the batch list rebuilds with the Workshop, not on worker-count polling.')
+  })
   await pair(null,async ({g,web,ui,same,commands}) => {
     const original = web.locator('#game .btn').first()
     const gather = ui.locator('[data-action=gather]')
@@ -86,10 +335,16 @@ try {
     const filter = await web.evaluate(() => {game.bldTab.activeGroup='allEnabled';game.render();return $I('ui.filter.enabled')})
     await ui.locator('.kg-groups button').getByText(filter,{exact:true}).click()
     const field = ui.locator('[data-action="buildings:field"]')
-    await field.waitFor()
-    await web.evaluate(() => game.bldTab.children.find(b => b.opts.building==='field').domNode.click())
+    const originalField = web.locator('.tabInner.Bonfire .btn').filter({hasText:'猫薄荷田'})
+    await originalField.hover()
+    await web.locator('#tooltip:visible').waitFor()
+    await field.hover()
+    await ui.locator('.kg-tooltip').waitFor()
+    await originalField.click()
     await field.click()
     await field.waitFor({state:'detached'})
+    await web.locator('#tooltip:visible').waitFor({state:'detached'})
+    await ui.locator('.kg-tooltip').waitFor({state:'detached'})
     assert.equal(await web.evaluate(() => game.bldTab.children.filter(b => b.opts.building==='field').length),0)
     assert.deepEqual(await same(g => [g.resPool.get('catnip').value,g.bld.get('field').val]),[1,1])
     // A passive threshold crossing does not redraw the filter, but an attempted
@@ -123,7 +378,7 @@ try {
       assert.ok(accept ? fields>1 && stocks<40 : fields===1 && stocks===40)
       assert.equal(await field.count(),await web.evaluate(()=>game.bldTab.children.filter(b=>b.opts.building==='field').length))
     }
-    console.log('Web and React agree: Enter, Space, pointer and affordable lists on buy/failed attempt/cancel/bulk buy.')
+    console.log('Web and React agree: Enter, Space, pointer and affordable lists on buy/failed attempt/cancel/bulk buy; no leftover tooltip on a removed row.')
   })
   await pair(advancedSave(), async ({web,ui,same,both,tab}) => {
     await both(g => {g.isPaused=true;g.village.clearJobs(true);g.village.sim.kittens=[];g.village.leader=null;return true})
@@ -203,9 +458,17 @@ try {
     const on=await same(g=>g.bld.get('mine').on)
     const mine=ui.locator('[data-link="buildings:mine/off"]')
     await web.evaluate(()=>{game.bldTab.children.find(b=>b.opts.building==='mine').remove.off1.link.dataset.testMine='off'})
+    const webMine=web.locator('[data-test-mine=off]')
+    for (const link of [webMine,mine]) await link.hover()
+    const mineMenus = [webMine.locator('xpath=preceding-sibling::div'),mine.locator('xpath=following-sibling::div')]
+    for (const menu of mineMenus) await menu.waitFor()
+    for (const link of [webMine,mine]) await link.click()
+    await until(()=>g.bld.get('mine').on===on-1)
+    await web.mouse.move(5,5);await ui.mouse.move(5,5)
+    for (const menu of mineMenus) await menu.waitFor({state:'hidden'})
     for (const key of ['Space','Enter']) {
-      await web.locator('[data-test-mine=off]').press(key);await mine.press(key)
-      assert.equal(await same(g=>g.bld.get('mine').on),on-Number(key==='Enter'))
+      await webMine.press(key);await mine.press(key)
+      assert.equal(await same(g=>g.bld.get('mine').on),on-1-Number(key==='Enter'))
     }
     for (const key of ['Space','Enter']) {
       await web.locator('#pauseBtn').press(key);await ui.locator('.kg-log-links small button').first().press(key)

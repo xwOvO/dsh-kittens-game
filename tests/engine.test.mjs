@@ -38,6 +38,76 @@ test('only selected upstream files are read and changes reject the pin', integra
   }
 })
 
+test('Bonfire filters include newly unlocked buildings in another pane without refiltering existing rows', integration, t => {
+  const {s,send}=game(t)
+  const {g}=s.runtime
+  const row=name=>s.state({tab:'Bonfire'}).sections[0].items.find(i=>i.id==='buildings:'+name)
+  const fresh=tab=>send('view',{view:{tab},reopen:true})
+  g.bld.get('field').unlocked=true
+  g.resPool.get('catnip').value=11
+  fresh('Bonfire')
+  assert.equal(row('field').filters.allEnabled,true)
+  assert.equal(row('library'),undefined)
+  g.villageTab.visible=true
+  fresh('Village')
+  g.resPool.get('catnip').value=1
+  g.resPool.get('wood').value=25
+  g.bld.update() // The unlock causes a render while the other pane is active.
+  assert.equal(s.runtime.activeView.tab,'Village')
+  assert.equal(row('field').enabled,false)
+  assert.equal(row('field').filters.allEnabled,true)
+  assert.equal(row('library').enabled,true)
+  assert.equal(row('library').filters.allEnabled,true)
+  assert.equal(row('library').filters.available,true)
+  fresh('Bonfire')
+  assert.equal(row('field').filters.allEnabled,false)
+})
+
+test('a delayed job menu click still means All, never an inserted batch or the wrong assignment', integration, t => {
+  for (const [before,after,label,want] of [[9,10,'[+全部]',10],[10,9,'[+5]',0]]) {
+    const {s,send}=game(t)
+    const {g}=s.runtime, view={tab:'Village'}, job='woodcutter'
+    g.ironWill=false
+    g.villageTab.visible=true
+    g.village.getJob(job).unlocked=true
+    while (g.village.getKittens()<before) g.village.sim.addKitten()
+    const reopen=()=>send('view',{view,reopen:true})
+    const links=state=>state.sections.find(s=>s.id==='jobs').items.find(i=>i.id==='job:'+job).links
+    const old=links(reopen()).find(l=>l.label===label)
+    if (after>before) g.village.sim.addKitten()
+    else g.village.sim.killKittens(1)
+    // Without an actual tab render, the old layout and its meanings survive.
+    g.ui.update()
+    assert.deepEqual(links(s.state(view)).find(l=>l.id===old.id),old)
+    const now=links(reopen()).find(l=>l.id===old.id)
+    const click=()=>send('act',{id:old.id,view})
+    if (want) {
+      assert.equal(now?.label,label)
+      click()
+    } else {
+      assert.equal(now,undefined)
+      assert.throws(click)
+    }
+    assert.equal(g.village.getKittens(),after)
+    assert.equal(g.village.getJob(job).value,want)
+  }
+})
+
+test('a delayed stage-upgrade click cannot become a downgrade', integration, t => {
+  const {s,send}=game(t)
+  const {g}=s.runtime, view={tab:'Bonfire'}
+  const lib=g.bld.get('library')
+  lib.unlocked=true
+  g.unlock({stages:[{bld:lib.name,stage:1}]})
+  const links = state => state.sections[0].items.find(i=>i.id==='buildings:library').links
+  const upgrade=links(s.state(view)).find(l=>l.label==='^')
+  const upgraded=send('act',{id:upgrade.id,view})
+  assert.equal(lib.stage,1)
+  assert.notEqual(links(upgraded).find(l=>l.label==='v').id,upgrade.id)
+  assert.throws(()=>send('act',{id:upgrade.id,view}))
+  assert.equal(lib.stage,1)
+})
+
 test('Silent Hills requires an explicitly empty local bulletin; unavailable data is not empty', integration, t => {
   const root = realpathSync(checkout(t)) // readSource returns a canonical root
   const path = join(root,'server.json')

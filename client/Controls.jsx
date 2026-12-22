@@ -88,16 +88,21 @@ function SideLinks({ links, parent }) {
   }
   const option = link => <button key={link.id} data-link={link.id} data-style={link.style} disabled={link.disabled} title={link.tip}
     onClick={e => act(link.id, e)}>{link.label}</button>
+  const close = ({currentTarget}) => { delete currentTarget.dataset.pointerMenu }
   const place = event => {
     const el = event.currentTarget
     const menu = el.querySelector('.kg-more')
-    if (!menu) return
+    if (!menu || event.pointerType === 'touch') return close(event)
+    // The Web links open their list on hover, not on click or focus. A
+    // pointer click keeps focus on the button even after the mouse leaves.
+    el.dataset.pointerMenu = 'true'
     const frame = el.closest('.kg-frame').getBoundingClientRect()
     const box = el.getBoundingClientRect()
     el.dataset.above = frame.bottom - box.bottom < menu.offsetHeight && box.top - frame.top > frame.bottom - box.bottom
   }
   return Array.from(sets, ([id, group]) => <div key={id} className="kg-side-links"
-    {...hover(id === parent + '/sell' ? id : parent)} onPointerEnter={place} onFocusCapture={place}>
+    {...hover(id === parent + '/sell' ? id : parent)}
+    onPointerEnter={place} onPointerLeave={close} onPointerCancel={close}>
     {option(group[0])}
     {group.length > 1 && <div className="kg-more">{group.slice(1).map(option)}</div>}
   </div>)

@@ -268,33 +268,50 @@ export function GamePanel({ request }) {
   const [modal, open] = useState('')
   const [centered, center] = usePreference('centered', false)
   const [target, setTarget] = useState()
+  const tooltip = useRef(null)
+  const setTooltip = useCallback(next => {
+    tooltip.current = next
+    setTarget(next)
+  }, [])
   const targetId = target?.id
   useEffect(() => {
     open('')
-    setTarget(null)
-  },[state?.pageGeneration])
+    setTooltip(null)
+  },[state?.pageGeneration,setTooltip])
   const selectTab = useCallback(tab => {
-    setTarget(null)
+    setTooltip(null)
     changeView({ tab, focus:'', totals:false })
-  }, [changeView])
+  }, [changeView,setTooltip])
   useGameKeys(host, state?.tabs, session.view.tab || state?.tab, !!modal || !!state?.prompt, selectTab)
   useEffect(() => {
-    if (!targetId) return
+    const root = host.current
+    if (!target || !root) return
     const onKey = event => {
       if (event.key === 'Shift' && !event.repeat) changeView({totals:event.shiftKey})
     }
-    const clear = () => { setTarget(null); changeView({focus:'',totals:false}) }
+    const clear = () => {
+      if (tooltip.current !== target) return
+      setTooltip(null)
+      changeView({focus:'',totals:false})
+    }
+    // Filtering or collapsing a section can detach the owner without a
+    // mouse-leave event, even when the engine still has its details cached.
+    const ownerRemoved = () => { if (!root.contains(target.owner)) clear() }
+    const observer = new MutationObserver(ownerRemoved)
+    observer.observe(root,{childList:true,subtree:true})
+    ownerRemoved()
     window.addEventListener('keydown',onKey)
     window.addEventListener('keyup',onKey)
     window.addEventListener('blur',clear)
     return () => {
+      observer.disconnect()
       window.removeEventListener('keydown',onKey)
       window.removeEventListener('keyup',onKey)
       window.removeEventListener('blur',clear)
     }
-  },[targetId,changeView])
+  },[target,changeView,setTooltip])
   function dialog(name, rerender = true) {
-    setTarget(null)
+    setTooltip(null)
     const closeOptions = rerender && modal === 'options' && name !== 'options'
     changeView({ options: name === 'options', focus: '', totals:false })
     open(name)
@@ -302,13 +319,15 @@ export function GamePanel({ request }) {
   }
   const hover = useCallback(id => {
     function show(event) {
-      const rect = (event.currentTarget.closest('.kg-action') || event.currentTarget).getBoundingClientRect()
-      setTarget({ id, rect })
+      const owner = event.currentTarget
+      const rect = (owner.closest('.kg-action') || owner).getBoundingClientRect()
+      setTooltip({ id, rect, owner })
       changeView({ focus: id, totals:!!event.shiftKey })
     }
     function hide(event) {
-      if (event.relatedTarget?.nodeType && event.currentTarget.contains(event.relatedTarget)) return
-      setTarget(null)
+      if (tooltip.current?.owner !== event.currentTarget ||
+          event.relatedTarget?.nodeType && event.currentTarget.contains(event.relatedTarget)) return
+      setTooltip(null)
       changeView({ focus: '', totals:false })
     }
     return { onMouseEnter: show, onMouseLeave: hide, onFocus: show, onBlur: hide,
@@ -318,7 +337,7 @@ export function GamePanel({ request }) {
         e.stopPropagation()
         show(e)
       } }
-  }, [changeView])
+  }, [changeView,setTooltip])
   const commands = useMemo(() => ({
     act: (id, event) => send({op:'act', id, ...modifiers(event)}), hover, changeView, selectTab
   }), [send, hover, changeView, selectTab])
@@ -332,7 +351,7 @@ export function GamePanel({ request }) {
       {!state ? <Connecting/> : <>
         <Header open={dialog}/>
         <div className="kg-board" data-centered={centered} onScrollCapture={() => {
-          if (targetId) { setTarget(null); changeView({focus:'',totals:false}) }
+          if (targetId) { setTooltip(null); changeView({focus:'',totals:false}) }
         }}>
           <Resources/><React.Fragment key={state.pageGeneration}><Main/><Log centered={centered} center={center}/></React.Fragment>
         </div>

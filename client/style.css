@@ -360,8 +360,8 @@
 .kg-root .kg-side-links button:disabled { color: var(--kg-faint); }
 .kg-root[data-theme=default] .kg-side-links button:disabled { color: #555; }
 .kg-root .kg-side-links .kg-more button { display: block; min-height: 24px; white-space: nowrap; width: 100%; }
-.kg-root .kg-side-links:is(:hover,:focus-within) { z-index: 4; }
-.kg-root .kg-side-links:is(:hover,:focus-within) .kg-more { display: block; }
+.kg-root .kg-side-links[data-pointer-menu]:hover { z-index: 4; }
+.kg-root .kg-side-links[data-pointer-menu]:hover .kg-more { display: block; }
 .kg-root .kg-section {
   display: flow-root; margin: 8px 0; padding: 4px 10px 10px; border:1px solid var(--kg-ink);
 }
