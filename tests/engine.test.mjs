@@ -360,6 +360,7 @@ test('imports are validated in isolation, backups keep the previous save and sta
   assert.throws(() => send('act', {id:'gather', generation}), /过期/)
   const en = send('language', {language:'en', view:{options:true}})
   assert.equal(en.language, 'en')
+  assert.equal(s.runtime.g.opts.hodl, false)
   assert.equal(en.labels['menu.save'], 'Save')
   assert.ok(en.options.flags.length)
   assert.equal(s.runtime.g.resPool.get('catnip').value, 7)
@@ -383,6 +384,7 @@ test('reset and wipe require explicit answers and keep recoverable backups', int
     }
     assert.notEqual(s.generation, generation)
     assert.equal(s.runtime.g.resPool.get('catnip').value, 0)
+    assert.equal(s.runtime.g.opts.hodl, false)
     assert.equal(game(t, backup).s.runtime.g.resPool.get('catnip').value, 5)
   }
 })
@@ -452,6 +454,47 @@ test('both compressed local saves and exported saves restore advanced progress',
     const copy = game(t,record)
     assert.equal(copy.s.runtime.g.village.getKittens(),expected)
   }
+})
+
+test('the offline market replaces HODL and cashes out an imported stash at the old price', integration, t => {
+  const fresh = game(t)
+  assert.equal(fresh.s.runtime.g.opts.hodl, false)
+  assert.equal(fresh.s.runtime.g.calendar.getCryptoPrice(), fresh.s.runtime.g.calendar.cryptoPrice)
+
+  const savedGame = game(t, { save: advancedSave() })
+  const old = savedGame.s.runtime.g
+  old.opts.hodl = true
+  old.server.bcoinPrice = 12345
+  old.resPool.get('blackcoin').value = 2
+  old.resPool.get('relic').value = 7
+  const hodlSave = savedGame.s.runtime.exportSave()
+
+  const loaded = game(t, { save: hodlSave })
+  const g = loaded.s.runtime.g
+  assert.equal(g.opts.hodl, false)
+  assert.equal(g.resPool.get('blackcoin').value, 0)
+  assert.equal(g.resPool.get('relic').value, 7 + 2 * 12345)
+  assert.equal(g.calendar.getCryptoPrice(), g.calendar.cryptoPrice)
+  assert.equal(g._parseLSSaveData(loaded.s.runtime.readSave()).game.opts.hodl, false)
+
+  const zero = game(t, { save: advancedSave() })
+  const relic = zero.s.runtime.g.resPool.get('relic').value
+  zero.s.runtime.g.opts.hodl = true
+  zero.s.runtime.g.resPool.get('blackcoin').value = 0
+  const zeroSave = zero.s.runtime.exportSave()
+  const zeroLoaded = game(t, { save: zeroSave })
+  assert.equal(zeroLoaded.s.runtime.g.opts.hodl, false)
+  assert.equal(zeroLoaded.s.runtime.g.settings.get('hodl'), false)
+  assert.equal(zeroLoaded.s.runtime.g.resPool.get('relic').value, relic)
+  assert.equal(zeroLoaded.s.runtime.g._parseLSSaveData(zeroLoaded.s.runtime.readSave()).game.opts.hodl, false)
+
+  const { s, send } = game(t, { save: advancedSave() })
+  send('import', { confirmed: true, save: hodlSave })
+  assert.equal(s.runtime.g.opts.hodl, false)
+  assert.equal(s.runtime.g.resPool.get('blackcoin').value, 0)
+  assert.equal(s.runtime.g.resPool.get('relic').value, 7 + 2 * 12345)
+  assert.equal(s.runtime.g.calendar.getCryptoPrice(), s.runtime.g.calendar.cryptoPrice)
+  assert.equal(s.runtime.g._parseLSSaveData(s.runtime.readSave()).game.opts.hodl, false)
 })
 
 test('import tolerates Base64 whitespace and preserves pause, old messages and gift balance', integration, t => {

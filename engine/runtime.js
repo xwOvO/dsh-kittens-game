@@ -197,6 +197,15 @@ export function boot(source, { save, language = 'zh', startup = true, bulletins 
   }
   g.setUI(ui)
   g.telemetry.version = source.version.version
+  // No network here: use the simulated market and cash out a HODL stash at
+  // its old price through the Web's own option handler.
+  function useSimulatedBcoinMarket() {
+    if (!g.opts.hodl) return
+    // Skip the zero sale message that the option's handler would add on a new game.
+    if (g.resPool.get('blackcoin').value > 0) g.settings.set('hodl', false)
+    else g.opts.hodl = false
+    g.save()
+  }
   if (save !== undefined) {
     const candidateText = boundedSave(save)
     if (!candidateText.trim()) throw new Error('存档为空或过大')
@@ -223,6 +232,7 @@ export function boot(source, { save, language = 'zh', startup = true, bulletins 
     if (!storage[saveKey]) throw new Error(decoded ? '存档结构不完整或来自更新的引擎' : '无法解码原版存档')
   }
   if (g.load() === false || g.currentSaveIsBroken) throw new Error('原版引擎无法载入存档 · ' + (signals.lastError ?? ''))
+  useSimulatedBcoinMarket()
   g.unlockedSchemes = [...new Set([...ui.defaultSchemes, ...g.unlockedSchemes])]
   if (!g.unlockedSchemes.includes(g.colorScheme) || !ui.allSchemes.includes(g.colorScheme)) g.colorScheme = 'default'
   if (startup) g.updateKarma()
@@ -376,6 +386,7 @@ export function boot(source, { save, language = 'zh', startup = true, bulletins 
       let failure
       g._loadSaveJson(data, error => { failure = error })
       if (failure || g.currentSaveIsBroken) throw new Error('原版引擎无法导入存档 · ' + (failure || signals.lastError || ''))
+      useSimulatedBcoinMarket()
     },
     readSave: () => storage[saveKey],
     resumeAfterPrompt,
