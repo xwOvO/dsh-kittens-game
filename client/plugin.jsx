@@ -75,8 +75,8 @@ export function apply(ctx) {
     } catch (error) {
       if (!abort.signal.aborted) throw error
       const reading = command.op === 'state'
-      throw Object.assign(new Error(reading ? '连接超时，正在重新同步游戏' :
-        '没有收到操作结果，请在游戏同步后核对；这次操作不会自动重发'), { retrying:reading })
+      throw Object.assign(new Error(reading ? '连接超时，正在同步游戏' :
+        '没收到操作结果，请同步后核对；不会自动重发'), { retrying:reading })
     } finally { clearTimeout(timer) }
   }
   function Panel({ sessionId, actions }) {

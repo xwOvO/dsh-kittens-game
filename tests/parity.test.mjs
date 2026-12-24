@@ -1210,10 +1210,10 @@ test('importing with Village rendered clears an obsolete trait, but not a locked
   const g = early.runtime.g
   Object.assign(g.bld.get('hut'),{val:3,on:3,unlocked:true})
   g.ironWill = false
+  // Modern saves reconstruct a kitten from its seed, not its mutable trait.
+  g.village.sim.generateKittenSeed=()=>0
   g.village.sim.addKitten()
-  const kitten=g.village.sim.kittens[0]
-  kitten.trait=kitten.traits.find(trait=>trait.name==='none')
-  g.village.updateTraits()
+  assert.notEqual(g.village.sim.kittens[0].trait.name,'scientist')
   const earlySave = early.runtime.exportSave()
   const view={tab:'Village',trait:'scientist',job:'engineer'}
   send('view',{view})

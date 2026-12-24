@@ -354,9 +354,10 @@ export function boot(source, { save, language = 'zh', startup = true, bulletins 
 
     g, ctx, signals, language, source, adapter, t: ctx.$I, messages: lang.messages,
     get activeView() { return activeView },
-    selectView(view, reopen = false, fullRender = false) {
+    selectView(view, reopen = false, fullRender = false, trackPane = reopen || fullRender) {
       const tab = g.tabs.find(t => t.tabId === view.tab && t.visible)?.tabId ?? 'Bonfire'
-      adapter.observePane(view.pane,tab,reopen)
+      // Only an explicit view event can attach a pane to a different tab.
+      if (trackPane) adapter.observePane(view.pane,tab,reopen)
       const next = { tab }
       if (tab === 'Village') {
         next.sort = ['favorite','color','variety'].includes(view.sort) ? view.sort : 'exp'

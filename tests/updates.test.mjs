@@ -220,3 +220,28 @@ test('rendered Time anchors and their original eligibility are independent in se
   a(left,{op:'act',id,quantity:reopened.quantity,selection:reopened.selection})
   assert.equal(g.calendar.year,year+10)
 })
+
+test('same-pane late commands cannot activate or reclaim a more recently navigated view', integration, t => {
+  const {s,frames,window} = setup(t,advancedSave())
+  const a=window(), {g}=s.runtime
+  const time={tab:'Time',pane:'A'}, religion={tab:'Religion',pane:'A'}
+  g.isPaused=true
+  g.opts.showNonApplicableButtons=false
+  g.resPool.get('tears').value=g.resPool.get('sorrow').value=0
+  g.resPool.get('manpower').value=1000
+  a(time)
+  a(time,{op:'view',reopen:true,seq:1})
+  a(religion,{op:'view',reopen:true,seq:4})
+  a(time,{op:'act',id:'hunt',seq:2})
+  assert.ok(g.resPool.get('manpower').value<100)
+  assert.equal(s.runtime.activeView.tab,'Religion')
+  a(time,{op:'view',reopen:true,seq:3})
+  assert.equal(s.runtime.activeView.tab,'Religion')
+  g.resPool.get('tears').value=50000
+  frames.advance()
+  const link=a(religion).state.sections.flatMap(section=>section.items)
+    .find(item=>item.id==='religion:refineBtn').links.find(link=>link.id.endsWith('fiveLink0'))
+  assert.equal(link.selection,false)
+  a(religion,{op:'act',id:link.id,quantity:link.quantity,selection:link.selection,seq:5})
+  assert.equal(g.resPool.get('tears').value,50000)
+})

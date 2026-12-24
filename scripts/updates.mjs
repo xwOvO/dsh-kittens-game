@@ -15,10 +15,10 @@ const gather = '[data-action=gather]'
 const stock = '[data-resource=catnip] td:nth-child(2)'
 const errors = []
 let browser, host, held, loseAck = false, slowHover = false, slowBatchReply = false, sent = 0
-function holdNext(match, {served = false} = {}) {
+function holdNext(match, {served = false, late = false} = {}) {
   let arrive, release
   const ready = new Promise(resolve=>{arrive=resolve})
-  held = {match,served,arrive,wait:new Promise(resolve=>{release=resolve})}
+  held = {match,served,late,arrive,wait:new Promise(resolve=>{release=resolve})}
   return {arrived:()=>Promise.race([ready,delay(2000).then(()=>{throw new Error('Did not intercept action')})]),release}
 }
 async function open() {
@@ -50,8 +50,13 @@ async function open() {
         const gate = held
         held = null
         const response = gate.served ? await route.fetch() : null
-        gate.arrive(response)
+        // The browser can time out before the request reaches the Worker.
+        // Later deliver that exact envelope once to the isolated HTTP host.
+        const deliver = () => fetch(req.url(),{method:'POST',body:req.postData(),
+          headers:{'content-type':'application/json',origin:host.origin}})
+        gate.arrive(gate.late ? deliver : response)
         await gate.wait
+        if (gate.late) return route.abort().catch(()=>{})
         if (response) {
           try { await route.fulfill({response}) }
           catch { /* A timed-out browser may already have canceled its route. */ }
@@ -364,6 +369,70 @@ try {
   await page.locator('.kg-enqueue button').click()
   await slot(page).last().locator('span').filter({hasText:solarLabel}).waitFor()
   console.log('Verified old staged purchase, sale and enqueue do not target the new building; current actions work')
+
+  const refinery=new Session(source,{save:advancedSave()})
+  let refinerySave
+  try {
+    const {g}=refinery.runtime
+    g.opts.enableRedshift=false
+    g.opts.showNonApplicableButtons=false
+    g.resPool.get('tears').value=g.resPool.get('sorrow').value=0
+    g.resPool.get('unicorns').value=1250000
+    g.resPool.get('manpower').value=1000
+    refinerySave=refinery.record().save
+  } finally { refinery.runtime.dispose() }
+  const selectTab=async (p,id)=>{
+    await p.locator('[data-tab='+id+']').click()
+    await p.locator('[data-tab='+id+'][aria-pressed=true]').waitFor()
+  }
+  const refine='religion:refineBtn/fiveLink0'
+  const clickBatch=async expected=>{
+    const responding=page.waitForResponse(res=>res.request().method()==='POST' &&
+      res.request().postDataJSON()?.payload?.id===refine)
+    await page.locator('[data-link="'+refine+'"]').click()
+    const result=await responding
+    assert.equal(result.request().postDataJSON().payload.selection,expected)
+    assert.ok((await result.json()).result.ok)
+  }
+  const tears=async()=> (await host.agent.inspect('Religion')).resources.find(r=>r.id==='tears').value
+  await page.locator('.kg-log nav button').first().click()
+  await page.clock.install()
+  for (const kind of ['act','view']) {
+    await page.locator('.kg-menu button').nth(1).click()
+    await page.locator('.kg-modal .kg-standard').nth(1).click()
+    await page.locator('textarea[aria-label=import]').fill(refinerySave)
+    await page.locator('.kg-modal input[type=checkbox]').check()
+    await page.locator('.kg-modal .kg-standard').click()
+    await page.locator('.kg-modal').waitFor({state:'detached'})
+    await pause.filter({hasText:'恢复'}).waitFor()
+    await selectTab(page,kind==='act'?'Time':'Bonfire')
+    const older=holdNext((cmd,p)=>p===page && cmd.op===kind &&
+      (kind==='act'?cmd.id==='hunt':cmd.view.tab==='Time'),{late:true})
+    try {
+      await page.locator(kind==='act'?'[data-pin=hunt]':'[data-tab=Time]').click()
+      const deliver=await older.arrived()
+      await page.clock.fastForward(8500)
+      await page.locator('.kg-error').filter({hasText:'不会自动重发'}).waitFor()
+      await selectTab(page,'Religion')
+      await selectTab(other,'Religion')
+      assert.ok((await (await deliver()).json()).result.ok)
+      if (kind==='act') {
+        const huntResult=await host.agent.inspect('Religion')
+        assert.ok(huntResult.resources.find(r=>r.id==='manpower').value<100,'the delayed Sidebar hunt still executes')
+      }
+      await other.locator('[data-link="religion:sacrificeBtn/allLink0"]').click()
+      await page.locator('[data-link="'+refine+'"]').waitFor()
+      const before=await tears()
+      assert.equal(before,50000)
+      await clickBatch(false)
+      assert.equal(await tears(),before)
+      await selectTab(page,'Bonfire')
+      await selectTab(page,'Religion')
+      await clickBatch(true)
+      assert.equal(await tears(),before-50000)
+    } finally { older.release() }
+  }
+  console.log('Verified overdue actions and navigation cannot replace the newer pane’s rendered batch; a fresh reopen still works')
 
   for (const p of [page,other]) assert.equal(await p.locator('.kg-error').count(),0)
   assert.deepEqual(errors,[])

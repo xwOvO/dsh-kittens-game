@@ -62,6 +62,7 @@ export function useSession(request) {
   const [failure, setFailure] = useState(null)
   const [view, setView] = useState(restoreView)
   const [pane] = useState(() => crypto.getRandomValues(new Uint32Array(2)).join("-"))
+  const seq = useRef(0)
   const viewRef = useRef(view)
   const generation = useRef()
   const pageGeneration = useRef()
@@ -83,7 +84,7 @@ export function useSession(request) {
   }, [])
   const send = useCallback((cmd = { op: 'state' }) => {
     const read = cmd.op === 'state'
-    const command = { ...cmd, pane, view: viewRef.current, generation: generation.current, pageGeneration:pageGeneration.current }
+    const command = { ...cmd, pane, seq:++seq.current, view: viewRef.current, generation: generation.current, pageGeneration:pageGeneration.current }
     if (!read && clicks.current) {
       command.clicks = clicks.current
       // Only the event still dispatching belongs *after* this handler.

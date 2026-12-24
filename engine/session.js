@@ -111,6 +111,7 @@ export class Session {
     this.proposal = null
     this.backlog = 0
     this.quantities = new Map()
+    this.navigation = new Map()
     this.runtime.signals.saved = false
   }
 
@@ -271,6 +272,19 @@ export class Session {
     return { pending: true, expires: this.proposal.expires }
   }
 
+  currentView(cmd,view,navigation = false) {
+    const pane = paneKey(view.pane)
+    if (!pane || cmd.seq === undefined) return true
+    requireState(Number.isSafeInteger(cmd.seq) && cmd.seq > 0)
+    if (cmd.seq <= (this.navigation.get(pane) ?? 0)) return false
+    if (navigation) {
+      this.navigation.delete(pane)
+      this.navigation.set(pane,cmd.seq)
+      if (this.navigation.size > 32) this.navigation.delete(this.navigation.keys().next().value)
+    }
+    return true
+  }
+
   act(cmd, view) {
     const { actions, state } = snapshot(this.runtime, view)
     requireState(state.tab === view.tab || !view.tab)
@@ -288,7 +302,9 @@ export class Session {
       // upgrade/downgrade link already includes its stage in its own ID.
       requireStage(this.runtime.g,building.slice('buildings:'.length),cmd.stage)
     }
-    if (view.tab) this.runtime.selectView(view)
+    // A delayed click can still be valid, but it must not activate the
+    // tab the player has since left or affect its successor's link models.
+    if (view.tab && this.currentView(cmd,view)) this.runtime.selectView(view)
     const result = run(input(cmd))
     // A blocked policy only logs a message upstream; it does not fail the click.
     const cappedTears = cmd.id === 'religion:refineBtn' && result?.reason === 'already-bought'
@@ -319,7 +335,8 @@ export class Session {
     // UI-only clicks must not invalidate proposals or execute gameplay.
     if (op === 'clicks') { countClicks(); return }
     if (op === 'view') {
-      if (!signals.prompt && rt.selectView(view, cmd.reopen === true, cmd.reopen === 'options')) {
+      if (!signals.prompt && this.currentView(cmd,view,true) &&
+          rt.selectView(view,cmd.reopen === true,cmd.reopen === 'options',true)) {
         if (rt.activeView.tab === 'Village') {
           this.revision++
           this.proposal = null
