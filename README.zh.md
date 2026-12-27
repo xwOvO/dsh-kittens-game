@@ -11,11 +11,7 @@
 - [npm](https://www.npmjs.com/package/dsh-kittens-game) 包名　`dsh-kittens-game`
 - GitHub 地址　`https://github.com/xwOvO/dsh-kittens-game`
 
-也可在创造模式下让 Agent 安装。DSH Web 用户可在终端运行以下命令。
-
-```sh
-dsh plugin --profile web add dsh-kittens-game
-```
+也可在创造模式下让 Agent 安装。
 
 ## 首次启动
 

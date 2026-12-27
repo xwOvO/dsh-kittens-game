@@ -11,11 +11,7 @@ In DSH, open **Plugins → Add plugin → Install a third-party plugin**. Enter 
 - [npm](https://www.npmjs.com/package/dsh-kittens-game) package — `dsh-kittens-game`
 - GitHub URL — `https://github.com/xwOvO/dsh-kittens-game`
 
-You can also ask an agent in Creator mode to install it. For DSH Web, run this command in a terminal.
-
-```sh
-dsh plugin --profile web add dsh-kittens-game
-```
+You can also ask an agent in Creator mode to install it.
 
 ## First launch
 
