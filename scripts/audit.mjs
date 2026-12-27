@@ -3,14 +3,16 @@ import { execFileSync } from 'node:child_process'
 import { existsSync, lstatSync, readFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { npmPack } from './platform.mjs'
+import { readConfig } from '../host/supabase.js'
 
 // Keep an independent list so a broad glob in package.json or .gitignore
 // cannot quietly add a checkout, test save, host credential or screenshot.
 const bundle = 'dist/client.js'
 const release = [
   'LICENSE', 'README.md', 'README.zh.md', 'package.json', bundle, 'index.js', 'icon.svg', 'cordis.patch.yml',
-  'locale/en.json', 'locale/zh.json',
-  'host/service.js', 'host/storage.js', 'host/upstream.js', 'host/worker.js', 'host/updates.js',
+  'CLOUD.md', 'supabase.sql', 'locale/en.json', 'locale/zh.json',
+  'host/cloud.js', 'host/service.js', 'host/storage.js', 'host/supabase.js', 'host/supabase.json',
+  'host/upstream.js', 'host/worker.js', 'host/updates.js',
   'engine/source.js', 'engine/runtime.js', 'engine/definitions.js', 'engine/adapter.js', 'engine/catalog.js',
   'engine/census.js', 'engine/details.js', 'engine/snapshot.js', 'engine/session.js'
 ]
@@ -18,24 +20,26 @@ const project = [
   ...release.filter(file => file !== bundle), '.github/workflows/ci.yml', '.github/workflows/publish.yml',
   '.gitattributes', '.gitignore',
   'package-lock.json', 'CONTRIBUTING.md',
-  'client/Controls.jsx', 'client/GamePanel.jsx', 'client/Records.jsx', 'client/navigation.js', 'client/palette.js', 'client/patch.js',
-  'client/plugin.jsx', 'client/style.css', 'client/theme.js', 'client/useSession.js',
-  'scripts/actions.mjs', 'scripts/audit.mjs', 'scripts/browser.mjs', 'scripts/build.mjs', 'scripts/dev.mjs',
+  'client/Cloud.jsx', 'client/Controls.jsx', 'client/GamePanel.jsx', 'client/Records.jsx', 'client/navigation.js',
+  'client/palette.js', 'client/patch.js', 'client/plugin.jsx', 'client/style.css', 'client/theme.js', 'client/useSession.js',
+  'scripts/actions.mjs', 'scripts/audit.mjs', 'scripts/browser.mjs', 'scripts/build.mjs', 'scripts/cloud.mjs', 'scripts/dev.mjs',
   'scripts/dsh-smoke.mjs', 'scripts/harness.mjs', 'scripts/parity.mjs', 'scripts/interaction-parity.mjs', 'scripts/platform.mjs',
   'scripts/profile.mjs', 'scripts/source.mjs', 'scripts/theme-checks.mjs', 'scripts/updates.mjs', 'scripts/visual.mjs',
-  'tests/compat.test.mjs', 'tests/dsh-fixtures.mjs', 'tests/engine.test.mjs', 'tests/host.test.mjs', 'tests/offline-worker.mjs',
+  'tests/cloud.test.mjs', 'tests/cloud-db.test.mjs', 'tests/cloud-fixture.mjs', 'tests/compat.test.mjs',
+  'tests/dsh-fixtures.mjs', 'tests/engine.test.mjs', 'tests/host.test.mjs', 'tests/offline-worker.mjs',
   'tests/parity.test.mjs', 'tests/performance.test.mjs', 'tests/platform.test.mjs', 'tests/protocol.test.mjs',
   'tests/reference.mjs', 'tests/rpc.test.mjs', 'tests/simulated-session.mjs', 'tests/source.mjs',
   'tests/storage.test.mjs', 'tests/theme.test.mjs', 'tests/updates.test.mjs'
 ]
 const read = file => readFileSync(file, 'utf8')
+readConfig() // The shipped configuration may only hold a project URL and publishable key.
 function inspect(name, contents) {
   const paths = [process.cwd(), homedir()].filter(path => path.length > 3)
   const local = paths.some(path => contents.includes(path) || contents.includes(path.replaceAll('\\', '/')))
   const personal = /\/(?:Users|home|var\/folders)\/[^/\s]+\/|[a-z]:[\\/]+Users[\\/]+[^\\/\s]+[\\/]/i
   assert.ok(!local && !personal.test(contents), 'Local path in ' + name)
   assert.ok(!/\0|[A-Za-z0-9+/]{1000,}/.test(contents), 'Possible binary or embedded save in ' + name)
-  assert.ok(!/-----BEGIN (?:[A-Z]+ )?PRIVATE KEY-----|(?:gh[pousr]_|github_pat_|npm_|sk-)[\w-]{25,}/.test(contents),
+  assert.ok(!/-----BEGIN (?:[A-Z]+ )?PRIVATE KEY-----|(?:gh[pousr]_|github_pat_|npm_|sk-|sb_secret_|sbp_)[\w-]{25,}/.test(contents),
     'Possible private key or access token in ' + name)
 }
 for (const name of [...project, bundle]) {
@@ -68,7 +72,7 @@ if (existsSync('.git')) {
     inspect('Git index ' + name, execFileSync('git', ['show', ':' + name], {encoding:'utf8'}))
   }
   const local = [bundle, 'node_modules/.package-lock.json', '.local/harness/profiles/web/package.json',
-    'game.js', 'kittens', 'engine/game.js', 'client/.env', 'scripts/.npmrc', 'host/current.json',
+    'game.js', 'kittens', 'engine/game.js', 'client/.env', 'scripts/.npmrc', 'host/current.json', 'supabase.json',
     'tests/current.json', 'locale/screenshots/game.png', info.filename]
   const ignored = git(['check-ignore', '-z', '--no-index', '--stdin'], local.join('\0') + '\0')
   assert.deepEqual(ignored, local.sort(), 'Check .gitignore')

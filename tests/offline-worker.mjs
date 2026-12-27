@@ -16,7 +16,12 @@ export function offlineWorker({dir, source}) {
 
 if (workerData?.offlineFixture) {
   const {entry,bulletinLog} = workerData.offlineFixture
+  let cloud
   globalThis.fetch = async (url, options) => {
+    if (typeof url === 'string' && url.startsWith('https://test-saves.supabase.co/')) {
+      cloud ??= import('./cloud-fixture.mjs').then(m => m.fakeSupabase())
+      return (await cloud)(url,options)
+    }
     if (url !== 'https://kittensgame.com/web/server.json' || options?.method !== 'GET') {
       throw new Error('No network access in this fixture')
     }

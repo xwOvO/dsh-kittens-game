@@ -66,7 +66,7 @@ export function apply(ctx) {
     // The Connection's unary call accepts a signal but does not have a
     // deadline of its own. A lost reply must not hold the panel's queue forever.
     const abort = new AbortController()
-    const long = ['language','import','export'].includes(command.op)
+    const long = ['language','import','export','cloud'].includes(command.op)
     const timer = setTimeout(() => abort.abort(), !command.generation ? 120_000 : long ? 45_000 : 8_000)
     try {
       const result = await ctx.connection.rpc.call('/api', 'kittens/run', command, abort.signal)

@@ -13,6 +13,7 @@ This is an unofficial DSH plugin. It adds a **kittens** tab beside Conversation 
 - **A game tab beside the conversation** — in the same row as Conversation and Trajectory. Press <kbd>&#96;</kbd> on its own to return to the current conversation. Your draft stays intact.
 - **Original three-column layout** — resources and quick crafting on the left, actions in the middle, calendar, log, and queue on the right. Supports small windows, Chinese and English, the DSH theme, and the original light theme.
 - **Local saves** — import saves exported from the original game. A backup is kept before an import, reset, or engine update.
+- **Optional cloud saves** — after [Supabase setup](./CLOUD.md), sign in with GitHub from the toolbar. Each account has three slots with ten versions each. Save and load manually or enable backups every 15 minutes.
 - **Simulated blackcoin market** — uses the game's simulated price and never fetches the network HODL rate. An existing or imported save with HODL enabled sells its blackcoins at the old price, following the original option's rule, then switches to the simulated market.
 - **Keeps running when you switch away** — while the host is running, production and autosave continue when you switch back to the conversation or minimize the window. They pause when the computer sleeps or the host exits. When you return, the [original offline progress rules](https://github.com/nuclear-unicorn/kittensgame/blob/d67497d5bf9306720825f9f255a687abbbdee59b/js/time.js#L233-L312) apply. Offline progress is off by default in new games. To turn it on, go to Options → More options, enable it, and save.
 - **Optional Agent proposals** — other trusted host plugins can read the game state and suggest actions. Each action runs once, only after you confirm it. Background automation is off by default.
@@ -31,6 +32,8 @@ Choose either installation method.
 ## Saves and data
 
 The original web page and the plugin keep progress separately. To continue from your original game, export its save, then import the text or file from the plugin's Options, check "Replace the plugin save after making a backup", and confirm. When exporting, you can also copy the text or download a file.
+
+Cloud saves are unconfigured by default. Signing in lists your saves. Creating or saving a slot uploads your progress to the configured Supabase project. Restoring creates a local backup first. Sign in and enable automatic backups again after restarting DSH. See the [setup guide in Chinese](./CLOUD.md).
 
 ## Contributing
 

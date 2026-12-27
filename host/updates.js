@@ -32,7 +32,7 @@ function changes(prev, next) {
 
 // Six reusable views and six recent frames leave room for three panes whose
 // reads straddle ticks, even when hover changes one of the views.
-export function createUpdates(session) {
+export function createUpdates(session, cloud) {
   const views = new Map()
   const recent = new Map()
   let serial = 0, epoch = 0, generation = session.generation
@@ -65,6 +65,7 @@ export function createUpdates(session) {
       let frame = last
       if (last?.epoch !== epoch) {
         const state = session.state(view)
+        if (cloud) state.cloud = cloud.state()
         const delta = last && changes(last.state, state)
         frame = last && !delta ? {...last,epoch} : {
           epoch, state, delta, previous:last?.cursor, cursor:generation + '.' + (++serial)

@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState, useContext, useCallback, useMemo } from 'react'
 import { Game, Commands, External, Links, Log, Main, Prices, Resources, Tooltip, TooltipReader } from './Controls.jsx'
+import { Cloud } from './Cloud.jsx'
 import { modifiers, useSession } from './useSession.js'
 import { useGameKeys, usePreference, webControlKeys } from './navigation.js'
 import { paletteCSS, ThemePalette, useHostPalette } from './theme.js'
@@ -41,7 +42,7 @@ function Pollution({ icon, notice, reading, hover }) {
     data-alert={seen.unread ? 'danger' : undefined} {...hover('toolbar:pollution')}>☁︎ {icon.value}</span>
 }
 
-function Header({ open }) {
+function Header({ open, cloud }) {
   const { state, view, send, hover } = useContext(Game)
   const { happiness, energy, energyAlert, pollution, pollutionNotice, sorrow, sorrowMax } = state.toolbar
   const l = state.labels
@@ -58,14 +59,17 @@ function Header({ open }) {
     <div className="kg-name">Kittens Game <small>by <External href={home}>bloodrizer</External>
       <External href={home+'alpha'}>α</External><External href={home+'beta'}>β</External><External href={home+'web'}>ML</External></small>
     </div>
-    <div className="kg-summary">
-      {pollutionNotice && <Pollution key={state.generation} icon={pollution} notice={pollutionNotice}
-        reading={view.focus === 'toolbar:pollution'} hover={hover}/>}
-      {happiness && <span tabIndex={0} data-mood="" {...hover('toolbar:happiness')}><i aria-hidden="true"/> {happiness}</span>}
-      {energy && <span tabIndex={0} data-alert={energyAlert} {...hover('toolbar:energy')}>⚡︎ {energy}</span>}
-      {sorrow && <span className={sorrowMax ? 'kg-stars' : ''} title={l['resources.sorrow.full']}>{sorrow}</span>}
-      {state.calendar.ironWillEvent && <b data-event-alert="" title={l['calendar.msg.event']} aria-live="polite">[EVENT!]</b>}
-      <span role="status">{saved && l[state.saveKind === 'auto' ? 'ui.autosave.tooltip' : 'ui.save.tooltip']}</span>
+    <div className="kg-tools">
+      <div className="kg-summary">
+        {pollutionNotice && <Pollution key={state.generation} icon={pollution} notice={pollutionNotice}
+          reading={view.focus === 'toolbar:pollution'} hover={hover}/>}
+        {happiness && <span tabIndex={0} data-mood="" {...hover('toolbar:happiness')}><i aria-hidden="true"/> {happiness}</span>}
+        {energy && <span tabIndex={0} data-alert={energyAlert} {...hover('toolbar:energy')}>⚡︎ {energy}</span>}
+        {sorrow && <span className={sorrowMax ? 'kg-stars' : ''} title={l['resources.sorrow.full']}>{sorrow}</span>}
+        {state.calendar.ironWillEvent && <b data-event-alert="" title={l['calendar.msg.event']} aria-live="polite">[EVENT!]</b>}
+        <span role="status">{saved && l[state.saveKind === 'auto' ? 'ui.autosave.tooltip' : 'ui.save.tooltip']}</span>
+      </div>
+      {state.cloud && <Cloud shown={cloud} open={open}/>}
     </div>
     <div className="kg-menu" data-web-keys="link"><Links>
       <button onClick={() => send({ op: 'save' })}>{l['menu.save']}</button>
@@ -422,7 +426,7 @@ export function GamePanel({ request }) {
       onMouseMoveCapture={e => { pointer.current = [e.clientX,e.clientY] }}
       onClickCapture={state && !state.prompt ? session.countClick : undefined}>
       {!state ? <Connecting/> : <>
-        <Header open={dialog}/>
+        <Header open={dialog} cloud={modal === 'cloud' && !state.prompt}/>
         <div className="kg-board" data-centered={centered} onScrollCapture={scrollBoard}>
           <Resources/><React.Fragment key={state.pageGeneration}><Main/><Log centered={centered} center={center}/></React.Fragment>
         </div>
@@ -437,7 +441,7 @@ export function GamePanel({ request }) {
           visualOnly close={endReader}><TooltipReader id={target.id}/></Modal>}
         {state.prompt ? <Prompt key={state.prompt.id}/> :
           modal === 'options' ? <Options theme={activeTheme} setHostTheme={setHostTheme} close={() => dialog('')} cancel={() => dialog('', false)}/> :
-          modal && <Modal title={modal === 'app' ? state.labels['menu.getTheApp'] : 'Kittens Game'} close={() => dialog('')}>
+          modal && modal !== 'cloud' && <Modal title={modal === 'app' ? state.labels['menu.getTheApp'] : 'Kittens Game'} close={() => dialog('')}>
             {modal === 'app' ? <Links>
               <External href="https://play.google.com/store/apps/details?id=com.nuclearunicorn.kittensgame">Android</External>
               <External href="https://itunes.apple.com/us/app/kittens-game/id1198099725">iOS</External>

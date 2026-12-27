@@ -5,6 +5,8 @@ import { setChecked } from './definitions.js'
 import { resourceDetail, craftDetail, calendarDetail, pollutionNotice, toolbarDetail } from './details.js'
 
 const labels = [
+  'menu.kgnet','ui.kgnet.login','ui.kgnet.online','ui.kgnet.logout','ui.kgnet.sync',
+  'ui.kgnet.save.current','ui.kgnet.save.save','ui.kgnet.save.load',
   'menu.save','menu.reset','menu.wipe','menu.getTheApp','menu.options','ui.save.tooltip','ui.autosave.tooltip',
   'ui.log.link','ui.queue.link','ui.clear.log','ui.log.filters.block','ui.pause','ui.unpause','ui.undo',
   'ui.close','ui.option.language','ui.option.language.apply','ui.option.notation','ui.option.scheme','ui.option.export.button',

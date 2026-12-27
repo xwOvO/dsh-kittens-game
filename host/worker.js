@@ -3,10 +3,11 @@ import { Session } from '../engine/session.js'
 import { storeAt } from './storage.js'
 import { checkUpstreamVersion, commit, createBulletins, prepareLanguage, prepareSource, resolveSource, sourceDirectory } from './upstream.js'
 import { createUpdates } from './updates.js'
+import { createCloud } from './cloud.js'
 
 const store = storeAt(workerData.dir)
 const shutdown = new AbortController()
-let timer, session, fatal, updates, starting, versionCheck, sourceRoot
+let timer, session, fatal, updates, starting, versionCheck, sourceRoot, cloud
 let lastVersionCheck = 0
 const languageDownloads = new Map()
 
@@ -58,10 +59,12 @@ async function start() {
     shutdown.signal.throwIfAborted()
     session = new Session(source, record, (record, previous) => store.commit(record, previous),
       createBulletins(store,shutdown.signal))
-    updates = createUpdates(session)
+    cloud = createCloud({session,dir:workerData.dir,signal:shutdown.signal,changed:() => updates.advance()})
+    updates = createUpdates(session, cloud)
     timer = setInterval(() => {
       try {
         session.tick()
+        cloud.tick()
         updateNotice()
         updates.advance()
       } catch (error) {
@@ -102,6 +105,13 @@ parentPort.on('message', async ({ seq, op, payload }) => {
     let value
     switch (op) {
       case 'request':
+        if (payload.op === 'cloud') {
+          if (payload.clicks) session.execute({...payload,op:'clicks'})
+          const extra = await cloud.run(payload)
+          shutdown.signal.throwIfAborted()
+          value = {...updates.request({...payload,op:'state'}),...extra}
+          break
+        }
         if (payload.op === 'language' && payload.generation === session.generation && !session.runtime.signals.prompt) {
           await ensureLanguage(payload.language)
           shutdown.signal.throwIfAborted()

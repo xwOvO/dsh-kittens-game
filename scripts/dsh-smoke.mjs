@@ -243,6 +243,7 @@ export async function smoke(dsh,env) {
   const browser = await launchBrowser()
   const field = '[data-action="buildings:field"]'
   const bulletinPreference = join(home,'dsh-kittens-game','bulletin-preference.json')
+  writeFileSync(join(home,'dsh-kittens-game','supabase.json'),JSON.stringify({url:'',publishableKey:''}))
   const bulletinReads = () => readFileSync(join(home,'test-bulletin-reads'),'utf8')
   try {
     await withPanel(dsh,env,browser,async (page,{tab,open,game}) => {
@@ -260,6 +261,10 @@ export async function smoke(dsh,env) {
       const editor = page.locator('[data-composer-seat] [contenteditable=true]').first()
       await editor.fill('draft for B')
       await game()
+      await page.locator('.kg-cloud-button').click()
+      await page.locator('.kg-cloud').filter({hasText:'尚未配置 Supabase'}).waitFor()
+      await page.keyboard.press('Escape')
+      await page.locator('.kg-cloud').waitFor({state:'detached'})
       await concurrentGather(page)
       await page.locator(field+'[aria-disabled=false]').click()
       await page.mouse.move(90,300)

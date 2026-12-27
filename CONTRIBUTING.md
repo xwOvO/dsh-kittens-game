@@ -14,6 +14,8 @@
 
 ### 面板通信
 
+云存档由 `host/cloud.js` 协调，`host/supabase.js` 管理 GitHub PKCE 登录和 Supabase 请求。共享快照只包含状态和存档元数据。测试使用临时目录、模拟的 Auth 和 PostgREST 传输以及内存 PostgreSQL，运行时无新增依赖。用 `node --test tests/cloud*.test.mjs` 运行专项测试，`npm run test:browser` 还会运行云存档浏览器流程。配置步骤见 [CLOUD.md](./CLOUD.md)。
+
 面板向 `kittens/run` 发送请求，第一次传入 `after: ''`，以后使用上次成功应用的 `cursor`。响应始终带游标，并按需附带完整状态 `state` 或差量 `delta`。只有游标时沿用对应快照。操作失败后，下一次读取会请求完整状态。导出文本只交给发起导出的窗口，不写入共享缓存。
 
 ### 原版游戏来源
