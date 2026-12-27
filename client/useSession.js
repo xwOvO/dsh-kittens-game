@@ -6,7 +6,7 @@ import { receiveFrame } from './patch.js'
 // panel remembers and synchronizes the same durable view.
 const VIEW_FIELDS = {
   tab: 'string', sort: 'string', job: 'string', trait: 'string', queueType: 'string',
-  census: 'number', queue: 'boolean'
+  census: 'number', queue: 'boolean', queueItem: 'string', group: 'string'
 }
 const viewStorageKey = 'dsh-kittens-game.view'
 const viewListeners = new Set()
@@ -30,7 +30,7 @@ function restoreView() {
   const view = defaultView()
   try {
     Object.assign(view, viewFields(JSON.parse(localStorage.getItem(viewStorageKey))))
-  } catch { /* Storage can be disabled by the host; keep the view for this mount only. */ }
+  } catch { Object.assign(view, sharedView) }
   return view
 }
 function rememberView(view) {
@@ -56,7 +56,7 @@ if (typeof window !== 'undefined' && typeof window.addEventListener === 'functio
   })
 }
 
-// One in-flight operation per panel. Never retry a mutation after transport failure.
+// Game commands are ordered per panel. Never retry a mutation after transport failure.
 export function useSession(request) {
   const [state, setState] = useState(null)
   const [failure, setFailure] = useState(null)
@@ -84,6 +84,7 @@ export function useSession(request) {
   }, [])
   const send = useCallback((cmd = { op: 'state' }) => {
     const read = cmd.op === 'state'
+    const cloud = cmd.op === 'cloud'
     const command = { ...cmd, pane, seq:++seq.current, view: viewRef.current, generation: generation.current, pageGeneration:pageGeneration.current }
     if (!read && clicks.current) {
       command.clicks = clicks.current
@@ -93,7 +94,7 @@ export function useSession(request) {
       clicks.current = 0
       clickEvent.current = null
     }
-    pending.current++
+    if (!cloud) pending.current++
     const execute = async () => {
       try {
         if (read && (!mounted.current || command.view !== viewRef.current)) return
@@ -106,6 +107,12 @@ export function useSession(request) {
         const previous = frame.current
         command.after = previous?.cursor || ''
         const reply = await request(command)
+        if (cloud) {
+          // A slow cloud reply may predate many local actions or a new save.
+          // Only consume its operation result. Read the current game in order.
+          if (mounted.current) await send()
+          return reply
+        }
         const received = receiveFrame(previous, reply)
         const next = received.state
         generation.current = next.generation
@@ -132,22 +139,27 @@ export function useSession(request) {
         return cmd.op === 'export' ? {...reply, exportName:next.options?.exportName} : reply
       } catch (err) {
         // Recover with a full read. Never resend the failed operation.
-        frame.current = null
+        if (!cloud) frame.current = null
         if (mounted.current) setFailure({ message: err.message || String(err), setup: err.setup, retrying:err.retrying })
-      } finally { pending.current-- }
+      } finally { if (!cloud) pending.current-- }
     }
-    return queue.current = queue.current.then(execute)
+    // Start cloud work after prior clicks, without blocking play or polling.
+    // The Worker checks the local revision again before applying a download.
+    const result = queue.current.then(execute)
+    if (!cloud) queue.current = result
+    return result
   }, [request,pane])
   const announced = useRef(false)
   useEffect(() => {
     if (state && !announced.current) {
       announced.current = true
-      send({op:'view', reopen:true})
+      // Attach this pane without re-rendering the already active Village.
+      send({op:'view'})
     }
   }, [state, send])
   const changeView = useCallback((patch, closeOptions) => {
     const previous = viewRef.current
-    const reopen = closeOptions ? 'options' : Object.hasOwn(patch, 'tab')
+    const reopen = closeOptions ? 'options' : Object.hasOwn(patch, 'tab') || Object.hasOwn(patch, 'group')
     const navigation = reopen || ['sort','job','trait','census'].some(k =>
       Object.hasOwn(patch, k) && previous[k] !== patch[k])
     if (!navigation && Object.keys(patch).every(k => previous[k] === patch[k])) return
@@ -173,7 +185,7 @@ export function useSession(request) {
     if (next.tab !== previous.tab) { next.focus = ''; next.totals = false }
     viewRef.current = next
     setView(next)
-    send(navigation ? {op:'view', reopen:true} : undefined)
+    send(navigation ? {op:'view'} : undefined)
   }, [send])
   useEffect(() => {
     mounted.current = true

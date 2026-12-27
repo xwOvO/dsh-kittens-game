@@ -216,7 +216,7 @@ export function boot(source, { save, language = 'zh', startup = true, bulletins,
     update() { refreshView(); adapter?.updateBatchAnchors(false) },
     // ui.load swaps back to Bonfire when the loaded save hides the current tab.
     load() {
-      adapter?.clearBatchAnchors()
+      adapter?.clearRenderedControls()
       if (!g.tabs.some(tab => tab.tabId === activeView.tab && tab.visible)) {
         activeView = { tab: g.tabs[0]?.tabId ?? 'Bonfire' }
       }

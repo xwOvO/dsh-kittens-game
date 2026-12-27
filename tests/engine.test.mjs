@@ -376,17 +376,39 @@ test('reset and wipe require explicit answers and keep recoverable backups', int
     let response = send(op)
     assert.ok(response.prompt)
     assert.throws(() => send('act', {id:'gather'}))
+    const before = s.runtime.g.ticks
+    tick(4)
     send('answer', {id:response.prompt.id, accept:false})
     assert.equal(s.generation, generation)
+    assert.equal(s.runtime.g.ticks, before + 4, 'cancel resumes the same game')
     response = send(op)
     for (let i = 0; response.prompt && i < 3; i++) {
+      tick(12)
       response = send('answer', {id:response.prompt.id, accept:true})
     }
     assert.notEqual(s.generation, generation)
+    assert.equal(s.runtime.g.ticks,0)
+    assert.equal(s.runtime.g.calendar.day,0)
     assert.equal(s.runtime.g.resPool.get('catnip').value, 0)
     assert.equal(s.runtime.g.opts.hodl, true)
     assert.equal(game(t, backup).s.runtime.g.resPool.get('catnip').value, 5)
   }
+})
+
+test('waiting to reset cannot starve the kittens carried into a new run', integration, t => {
+  const {s,send,tick} = game(t,{save:advancedSave()})
+  const {g} = s.runtime
+  g.opts.enableRedshift = false
+  g.resPool.get('catnip').value = 235 / g.getEffect('resStasisRatio')
+  const {prompt} = send('reset')
+  tick(25)
+  send('answer',{id:prompt.id,accept:true})
+  const next = s.runtime.g
+  assert.equal(next.village.getKittens(),20)
+  assert.equal(next.resPool.get('catnip').value,235)
+  tick(10)
+  assert.equal(next.ticks,10)
+  assert.equal(next.resPool.get('catnip').value,65)
 })
 
 test('agent inventory and prices agree with the panel without sharing presentation data', integration, t => {
@@ -454,6 +476,23 @@ test('both compressed local saves and exported saves restore advanced progress',
     const copy = game(t,record)
     assert.equal(copy.s.runtime.g.village.getKittens(),expected)
   }
+})
+
+test('carried blackcoin controls are scoped to the rendered trade panel and save', integration, t => {
+  const {s,send} = game(t,{save:advancedSave()})
+  const {g} = s.runtime
+  const view = {tab:'Trade'}
+  const canBuy = state => state.sections.some(section=>section.items.some(i=>i.id==='buyBcoin:leviathans'))
+  g.science.get('blackchain').researched=false
+  g.diplomacy.get('leviathans').unlocked=true
+  g.resPool.get('blackcoin').value=0
+  const empty = s.runtime.exportSave()
+  assert.equal(canBuy(send('view',{view})),false)
+  g.resPool.get('blackcoin').value=3
+  assert.equal(canBuy(send('view',{view,reopen:true})),true)
+  assert.equal(canBuy(send('act',{view,id:'sellBcoin:leviathans'})),true)
+  assert.equal(canBuy(send('import',{view,save:empty,confirmed:true})),false)
+  assert.throws(()=>send('act',{view,id:'buyBcoin:leviathans'}))
 })
 
 test('HODL follows Web defaults, preserves imported holdings and settles only on a change', integration, t => {

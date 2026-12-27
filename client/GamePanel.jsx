@@ -88,14 +88,19 @@ function Header({ open, cloud }) {
   </header>
 }
 
-function Modal({ title, close, cancel = close, visualOnly, children }) {
+function Modal({ title, close, cancel = close, visualOnly, textInput, children }) {
   const { state, error, clearError } = useContext(Game)
   const ref = useRef(null)
   useEffect(() => {
     const dialog = ref.current
     dialog.showModal()
+    // React's autoFocus runs while the dialog is still closed.
+    if (textInput?.current) {
+      textInput.current.focus()
+      textInput.current.select()
+    }
     return () => dialog.close()
-  }, [])
+  }, [textInput])
   const dismiss = fn => {
     if (visualOnly) ref.current?.close()
     fn()
@@ -188,6 +193,9 @@ function Options({ theme, setHostTheme, close, cancel }) {
           <span className="kg-tooltip" role="tooltip">{f.tip}</span></>}
       </div>)}</div>
   }
+  // Keep the draft in this component while an in-game confirmation takes
+  // over the dialog. Never send the import until the user submits it.
+  if (state.prompt) return null
   const isImport = mode === 'import'
   if (mode) return <Modal title={l['ui.option.' + mode + '.button']} close={() => setMode('')}>
     {isImport && <p>{l['ui.option.import.warning']}</p>}
@@ -261,10 +269,11 @@ function Prompt() {
   const { state, send } = useContext(Game)
   const p = state.prompt
   const [text, setText] = useState(p.input ? p.text : '')
+  const input = useRef(null)
   const answer = accept => send({op:'answer', id:p.id, accept, text})
   const en = !chinese(state.language)
-  return <Modal title={p.title || 'Kittens Game'} close={() => answer(false)}>
-    {p.input ? <input value={text} autoFocus onKeyDown={e => {
+  return <Modal title={p.title || 'Kittens Game'} close={() => answer(false)} textInput={input}>
+    {p.input ? <input ref={input} value={text} onKeyDown={e => {
       if (e.key === 'Enter' && !e.nativeEvent.isComposing && !e.repeat) answer(true)
     }} onChange={e => setText(e.target.value)}/> : <p>{p.text}</p>}
     <div className="kg-actions">
@@ -443,9 +452,9 @@ export function GamePanel({ request }) {
         {!modal && <Tooltip target={target} host={host}/>}
         {!modal && !state.prompt && target?.reader && <Modal title={chinese(state.language) ? '完整说明' : 'Full details'}
           visualOnly close={endReader}><TooltipReader id={target.id}/></Modal>}
+        {modal === 'options' && <Options theme={activeTheme} setHostTheme={setHostTheme} close={() => dialog('')} cancel={() => dialog('', false)}/>}
         {state.prompt ? <Prompt key={state.prompt.id}/> :
-          modal === 'options' ? <Options theme={activeTheme} setHostTheme={setHostTheme} close={() => dialog('')} cancel={() => dialog('', false)}/> :
-          modal && modal !== 'cloud' && <Modal title={modal === 'app' ? state.labels['menu.getTheApp'] : 'Kittens Game'} close={() => dialog('')}>
+          modal && modal !== 'cloud' && modal !== 'options' && <Modal title={modal === 'app' ? state.labels['menu.getTheApp'] : 'Kittens Game'} close={() => dialog('')}>
             {modal === 'app' ? <Links>
               <External href="https://play.google.com/store/apps/details?id=com.nuclearunicorn.kittensgame">Android</External>
               <External href="https://itunes.apple.com/us/app/kittens-game/id1198099725">iOS</External>

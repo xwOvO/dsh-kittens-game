@@ -39,7 +39,13 @@ function tipData(state, id) {
 
 export function TooltipReader({ id }) {
   const { state } = useContext(Game)
-  const data = tipData(state,id)
+  let data = tipData(state,id)
+  // A resource with no production has no breakdown, even after a full read.
+  if (!data && id.startsWith('resource:')) {
+    const name = id.slice('resource:'.length)
+    const row = state.main.find(r => r.id === name) || state.crafts.find(r => r.id === name)
+    if (row) data = {detail:{title:row.label, summary:row.display + (row.cap ? ' / ' + row.cap : ''), lines:[]}}
+  }
   const en = !['zh','zht'].includes(state.language)
   return data ? <div className="kg-tip-reader"><TipContent {...data} en={en}/></div> :
     <p role="status">{en ? 'Loading details…' : '正在加载说明……'}</p>
@@ -264,8 +270,8 @@ const ActionButton = memo(function ActionButton({ item }) {
   const { act, hover, readDetails, changeView, en } = useContext(Commands)
   function activate(event) {
     if (item.enabled) act(item.id, event, intent(item))
-    // Clicking even a disabled stackable building re-renders the Bonfire.
-    else if (item.id.startsWith('buildings:')) changeView({tab:'Bonfire'})
+    // Web rebuilds the tab even when a stackable purchase is unavailable.
+    else if (item.refreshTab) changeView({tab:item.refreshTab})
   }
   return <div data-activity={item.activity} data-small={item.small} className={'kg-action' + (item.enabled ? '' : ' kg-disabled') + (item.limited ? ' kg-limited' : '')}>
     <button className="kg-buy" aria-disabled={!item.enabled} aria-pressed={item.checked ?? item.selected} data-action={item.id} {...hover(item.id,true)}
@@ -360,9 +366,17 @@ export function Main() {
   return <Panel tab={state.tab} tabs={state.tabs} sections={state.sections} groups={state.groups} labels={state.labels}/>
 }
 
+// Only a remount of this same game page and tab should resume its scroll.
+let lastFrame
 const Panel = memo(function Panel(state) {
-  const { selectTab, act } = useContext(Commands)
-  const { send } = useContext(Game)
+  const { selectTab, act, changeView } = useContext(Commands)
+  const { view, state:{pageGeneration} } = useContext(Game)
+  const frame = useRef(null)
+  useLayoutEffect(() => {
+    const node = frame.current
+    if (lastFrame && lastFrame.page === pageGeneration && lastFrame.tab === state.tab) node.scrollTop = lastFrame.top
+    return () => { lastFrame = {page:pageGeneration,tab:state.tab,top:node.scrollTop} }
+  },[pageGeneration,state.tab])
   const [closed, setClosed] = usePreference('panels', {})
   const toggle = React.useCallback((sections, collapse) => {
     if (state.tab === 'Trade') {
@@ -380,8 +394,7 @@ const Panel = memo(function Panel(state) {
     setClosed(next)
   }, [closed, setClosed, state.tab, act])
   const allRaces = collapse => act(collapse ? 'trade:collapseAll' : 'trade:expandAll')
-  const [filter, setFilter] = useState('all')
-  const group = state.groups.some(g => g.id === filter) ? filter : 'all'
+  const group = state.groups.some(g => g.id === view.group) ? view.group : 'all'
   return <div className="kg-middle">
     <nav className="kg-tabs" data-web-keys="link" aria-label="游戏">
       <Links wrap>{state.tabs.map(tab =>
@@ -393,7 +406,7 @@ const Panel = memo(function Panel(state) {
             <>{tab.label.slice(0,-tab.warning.length)} <b className="kg-negative">{tab.warning}</b></> : tab.label}
         </button>)}</Links>
     </nav>
-    <div key={state.tab} className="kg-frame">
+    <div key={state.tab} ref={frame} className="kg-frame">
       {state.tab === 'Trade' && <div className="kg-expand" data-web-keys="link">
         <button onClick={() => allRaces(false)}>{state.labels['common.expand.all']}</button>
         <button onClick={() => allRaces(true)}>{state.labels['common.collapse.all']}</button>
@@ -401,10 +414,7 @@ const Panel = memo(function Panel(state) {
       {!!state.groups.length && <nav className="kg-groups" data-web-keys="link">
         <span className="kg-help" tabIndex={0} title={state.labels['mid.buildings.tip']}>?</span>
         <Links wrap separator=" · ">{state.groups.map(g =>
-          <button key={g.id} aria-pressed={g.id === group} onClick={() => {
-            setFilter(g.id)
-            send({ op:'view', reopen:true })
-          }}>{g.label}</button>)}</Links>
+          <button key={g.id} aria-pressed={g.id === group} onClick={() => changeView({group:g.id})}>{g.label}</button>)}</Links>
       </nav>}
       {state.sections.map(section => section.id !== 'loadouts' && <Section tab={state.tab} section={section} group={group} key={section.id}
         labels={state.labels} collapsed={state.tab === 'Trade' ? !!section.collapsed : closed[state.tab+'/'+section.id] ?? !!section.collapsed} toggle={toggle}
@@ -537,18 +547,18 @@ export function Resources() {
   </aside>
 }
 
-function Queue({ selected, setSelected }) {
-  const { state, changeView, send, hover } = useContext(Game)
+function Queue() {
+  const { state, view, changeView, send, hover } = useContext(Game)
   const q = state.queue
-  const index = selected < q.options.length ? selected : 0
+  const index = Math.max(0,q.options.findIndex(o => o.id === view.queueItem))
   const option = q.options[index]
   const enqueue = e => send({ op:'queue', change:'add', type:q.source, id:option?.id, stage:option?.stage, ...modifiers(e) })
   return <div className="kg-queue">
     <div className="kg-enqueue">
-    <select value={q.source} onChange={e => { setSelected(0); changeView({ queueType: e.target.value }) }} aria-label="类型">
+    <select value={q.source} onChange={e => changeView({ queueType:e.target.value, queueItem:'' })} aria-label="类型">
       {q.sources.map(s => <option key={s.id} value={s.id}>{s.label}</option>)}
     </select>
-    <select value={option ? index : ''} onChange={e => setSelected(Number(e.target.value))} aria-label="项目">
+    <select value={option ? index : ''} onChange={e => changeView({queueItem:q.options[e.target.value]?.id || ''})} aria-label="项目">
       {!option && <option value="">-</option>}
       {q.options.map((o,i) => <option key={o.id} value={i}>{o.label}</option>)}
     </select>
@@ -604,7 +614,6 @@ export function Log({ centered, center }) {
   const { state, send, act, changeView, view, hover } = useContext(Game)
   const palette = useContext(ThemePalette)
   const [filters, setFilters] = useState(false)
-  const [selected, setSelected] = useState(0)
   const l = state.labels
   const cal = state.calendar
   return <aside className="kg-log">
@@ -621,7 +630,7 @@ export function Log({ centered, center }) {
     </nav>
     <div className="kg-observe">{cal.observe && <button data-iron-will={cal.ironWillEvent || undefined}
       title={cal.ironWillEvent ? l['calendar.msg.event'] : undefined} onClick={() => act('observe')}>{l['navbar.observe']}</button>}</div>
-    {view.queue && state.queue?.items ? <Queue selected={selected} setSelected={setSelected}/> : <div className="kg-log-panel">
+    {view.queue && state.queue?.items ? <Queue/> : <div className="kg-log-panel">
       <div className="kg-intro" data-april-fools={!!state.aprilFools}>{state.aprilFools || l['console.intro']}</div>
       <div className="kg-log-links" data-web-keys="link">
         <button onClick={() => send({ op:'clear' })}>{l['ui.clear.log']}</button>

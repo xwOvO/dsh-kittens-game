@@ -148,6 +148,9 @@ export class Session {
     }
     this.runtime.dispose()
     this.runtime = next
+    // A Web reload discards the old Worker's queued ticks. Cancelling a
+    // prompt or continuing on the same page still drains them as usual.
+    this.backlog = 0
     this.generation = randomUUID()
     this.pageGeneration = this.generation
     this.proposal = null

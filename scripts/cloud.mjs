@@ -53,10 +53,31 @@ try {
   assert.equal(await catnip(),1)
   await panel.getByRole('checkbox').click()
   await panel.locator('input:checked').waitFor()
-  await page.keyboard.press('Escape')
-  await panel.waitFor({state:'hidden'})
-  await page.locator('[data-action=gather]').click()
+  // Delay a real refresh reply until a later local action has rendered.
+  // The cloud result must neither block that click nor replay the older game.
+  const held = Promise.withResolvers()
+  const refresh = page.waitForResponse(r => r.url().endsWith('/api/kittens/run') &&
+    r.request().postDataJSON().payload.action === 'refresh')
+  await page.route('**/api/kittens/run',async route=>{
+    if (route.request().postDataJSON().payload.action !== 'refresh') return route.fallback()
+    const response=await route.fetch()
+    await held.promise
+    await route.fulfill({response})
+  })
+  const stock = page.locator('[data-resource=catnip] .kg-res-name button')
+  try {
+    await click('同步云存档')
+    await panel.locator('fieldset:disabled').waitFor()
+    await page.keyboard.press('Escape')
+    await panel.waitFor({state:'hidden'})
+    await page.locator('[data-action=gather]').click()
+    await page.waitForFunction(()=>document.querySelector('[data-resource=catnip] .kg-res-name button')?.title.includes('2 /'))
+    assert.equal(await catnip(),2)
+  } finally { held.resolve() }
+  await refresh
   await open()
+  await panel.locator('fieldset:enabled').waitFor()
+  assert.match(await stock.getAttribute('title'),/2 \//)
   await click('↑ 保存')
   await click('取消')
   await click('↑ 保存')

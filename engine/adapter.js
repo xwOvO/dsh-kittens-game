@@ -177,6 +177,17 @@ export function createAdapter(ctx, g, config, viewRandom = fn => fn()) {
       return [craft.name,{assignCraftLinks,unassignCraftLinks}]
     }))
   }
+  // Web reuses the elders panel until it rebuilds the list of trade partners.
+  // Keep its actual exchange controls when a sale empties a carried balance.
+  let exchange
+  function rememberExchange() {
+    const races = g.diplomacy.races.filter(r => r.unlocked)
+    if (exchange && (races.length !== exchange.count || !races.includes(exchange.race))) exchange = undefined
+    if (exchange || !g.diplomacy.get('leviathans').unlocked ||
+        g.science.get('blackchain').researched || !g.resPool.get('blackcoin').value) return
+    const panel = declarations(g.diplomacyTab).racePanels.find(p => p.buyBcoin)
+    if (panel) exchange = {count:races.length, race:panel.race, buyBcoin:panel.buyBcoin, sellBcoin:panel.sellBcoin}
+  }
   // An ordinary Web update changes visibility but doesn't replace a link
   // closure, except for a changed dynamic title. DSH panes enter their tabs
   // independently, even though their stock and clock are shared.
@@ -246,7 +257,10 @@ export function createAdapter(ctx, g, config, viewRandom = fn => fn()) {
     },
     maxReserved, fractured,
     observePane, updateBatchAnchors,
-    clearBatchAnchors() { for (const pane of panes.values()) pane.anchors = {} },
+    clearRenderedControls() {
+      exchange = undefined
+      for (const pane of panes.values()) pane.anchors = {}
+    },
     batchIntent(id,key,entry,model,pane,quantity) {
       const anchor = panes.get(paneKey(pane))?.anchors[id]?.[key]
       return anchor?.title === entry.title ? {quantity:anchor.quantity,selection:anchor.enabled}
@@ -260,6 +274,7 @@ export function createAdapter(ctx, g, config, viewRandom = fn => fn()) {
     },
     badgeAppearance: k => appearance(k, fractured() ? k.fakeColor : k.color, fractured() ? k.fakeVariety : k.variety),
     updateView(view, rebuild, refreshed, censusOnly = false) {
+      if (view.tab === 'Trade' && rebuild) rememberExchange()
       // A second DSH pane can still be showing Bonfire. Newly unlocked or
       // restaged rows need membership even when another tab caused the render,
       // but the affordability of its already-rendered rows stays frozen.
@@ -365,6 +380,10 @@ export function createAdapter(ctx, g, config, viewRandom = fn => fn()) {
         required(panel.tradeBtn && terms.length, 'Trade.' + panel.race.name)
         let quote
         if (panel.feedBtn) {
+          if (!panel.buyBcoin && exchange?.race === panel.race && exchange.count === tab.racePanels.length) {
+            panel.buyBcoin = exchange.buyBcoin
+            panel.sellBcoin = exchange.sellBcoin
+          }
           const info = required(text(tab.leviathansInfo), 'Trade.leviathansInfo').split(/\n\s*/)
           terms.unshift(...info)
           if (g.science.get('antimatter').researched) quote = { line: info.length - 1, value: String(g.calendar.getCryptoPrice()) }
@@ -555,6 +574,8 @@ export function describe(runtime, actions, id, button, view, quote) {
     id, label: opts.loadout ? opts.name : plain(m.name), enabled: !!m.enabled, limited: !!m.resourceIsLimited,
     togglable: !!m.togglable, links: [], prices: []
   }
+  const stackable = c instanceof ctx.com.nuclearunicorn.game.ui.BuildingStackableBtnController
+  if (!item.enabled && stackable) item.refreshTab = view.tab || 'Bonfire'
   if (id === 'time:0') item.checked = !!g.time.isAccelerated
   if (id.startsWith('autoPinnedButton:')) item.checked = !!opts.race.autoPinned
   if (id.startsWith('challenge:') && id !== 'challenge:ironWill') item.checked = !!m.metadata.pending
@@ -592,7 +613,7 @@ export function describe(runtime, actions, id, button, view, quote) {
       // The original stackable *button* (not the purchase controller) forces
       // a full render after a click. For buy-all it runs after the blocking
       // confirm returns, on cancel too. Don't change passive filter membership.
-      if (c instanceof ctx.com.nuclearunicorn.game.ui.BuildingStackableBtnController) {
+      if (stackable) {
         if (prompt) prompt.after.push(() => g.render())
         else g.render()
       }

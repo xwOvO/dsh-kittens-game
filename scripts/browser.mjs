@@ -72,6 +72,9 @@ try {
   assert.equal((await saved.json()).result.ok,true)
   for (let i=0; i<14; i++) await click(action('gather'))
   await find(action('buildings:field')+'[aria-disabled=false]').waitFor()
+  await find('[data-resource=catnip] .kg-res-name button').click({button:'right'})
+  await find('.kg-tip-reader .kg-pair').filter({hasText:'14 / 5000'}).waitFor()
+  await page.keyboard.press('Escape')
   await find(action('buildings:field')).hover()
   await find('[role=tooltip] .kg-pair').first().waitFor()
   await find(action('buildings:field')).press('Space')
@@ -137,6 +140,7 @@ try {
   const pinnedSave = new Session(source,{save:advancedSave()})
   try {
     pinnedSave.runtime.g.diplomacy.get('zebras').pinned=true
+    pinnedSave.runtime.g.prestige.getPerk('engeneering').researched=true
     await importText(pinnedSave.runtime.exportSave())
   } finally { pinnedSave.runtime.dispose() }
   await find('.kg-modal').waitFor({state:'hidden'})
@@ -225,6 +229,13 @@ try {
   }
   const censusHeading = '[data-section=census] .kg-heading'
   await selectView('Village',() => click('[data-tab=Village]'))
+  await click(action('loadout:new'))
+  await find('[data-link$="/editLinks/save"]').last().hover()
+  await find('[data-link$="/editLinks/rename"]').last().click()
+  await find('dialog[open] input:focus').waitFor()
+  await page.keyboard.type('Farm crew')
+  await page.keyboard.press('Enter')
+  await find('.kg-loadouts .kg-buy').filter({hasText:'Farm crew'}).waitFor()
   await selectView('Village',() => find('.kg-census [data-filter=sort]').selectOption('favorite'),'favorite')
   const viewChanges = []
   const recordView = req => {
@@ -268,6 +279,21 @@ try {
   } finally { await peer.close() }
   await selectView('Bonfire',() => click('[data-tab=Bonfire]'))
   await find('[data-tab=Bonfire][aria-pressed=true]').waitFor()
+  const group = find('.kg-groups').getByRole('button',{name:'可使用',exact:true})
+  await selectView('Bonfire',() => group.click())
+  await find('.kg-log nav button').nth(1).click()
+  const item = find('.kg-enqueue select').nth(1)
+  await item.selectOption({label:'小屋'})
+  const position = await find('.kg-frame').evaluate(el=>{el.scrollTop=150;return el.scrollTop})
+  assert.ok(position > 0)
+  await page.keyboard.press('Backquote')
+  await page.getByText('kittens',{exact:true}).click()
+  await item.waitFor()
+  assert.equal(await group.getAttribute('aria-pressed'),'true')
+  assert.equal(await item.locator('option:checked').innerText(),'小屋')
+  assert.equal(await find('.kg-frame').evaluate(el=>el.scrollTop),position)
+  await find('.kg-log nav button').first().click()
+  await selectView('Bonfire',() => find('.kg-groups button').first().click())
   const mine = p => p.locator(action('buildings:mine'))
   const side = (p,id) => p.locator('[data-link="buildings:mine/'+id+'"]')
   const more = (p,id) => side(p,id).locator('..').locator('.kg-more-toggle')

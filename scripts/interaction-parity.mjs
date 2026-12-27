@@ -14,7 +14,10 @@ assert.ok(source, 'A full pinned Web checkout is required')
 const bundle = (await build({stdin:{contents:`
   import React from 'react';import {createRoot} from 'react-dom/client';
   import {GamePanel} from './client/GamePanel.jsx';
-  createRoot(document.querySelector('main')).render(React.createElement(GamePanel,{request:window.bridge}));
+  const root = createRoot(document.querySelector('main'))
+  let mount = 0
+  window.remount = () => root.render(React.createElement(GamePanel,{key:++mount,request:window.bridge}))
+  window.remount()
 `,resolveDir:process.cwd()},loader:{'.css':'text'},write:false,bundle:true,platform:'browser',define:{'process.env.NODE_ENV':'"production"'}})).outputFiles[0].text
 const browser = await launchBrowser()
 const errors = []
@@ -249,7 +252,7 @@ async function lateQuantities({g,web,ui,same,tab,delayAct}) {
   console.log('Web and React agree: a delayed 20/50% caravan uses the shown count, or trades nothing when that count is no longer affordable.')
 }
 
-async function retainedLinks({g,web,ui,same,both,tab,commands}, mode) {
+async function retainedLinks({g,web,ui,same,both,tab,commands}, mode, disabledClick) {
   const religion = mode==='tears'
   const heat = mode==='heat'
   const frame = religion?'Religion':'Time'
@@ -315,7 +318,20 @@ async function retainedLinks({g,web,ui,same,both,tab,commands}, mode) {
   assert.equal((await webLink()).enabled,true,'current main control can afford one')
   assert.deepEqual(await click(),before,'retained old link does nothing even though it is visible')
   assert.equal(commands.findLast(cmd=>cmd.id===id).selection,false)
-  await tab(frame)
+  if (disabledClick) {
+    const name=await web.evaluate(religion=>{
+      const group= religion ? game.religionTab.zgUpgradeButtons : game.timeTab.cfPanel.children[0].children
+      const b=group.find(b=>b.opts.id && b.model.visible && !b.model.enabled && b.domNode.getBoundingClientRect().height)
+      b.domNode.id='unaffordable'
+      return (religion?'zigguratUpgrades:':'chronoforge:')+b.opts.id
+    },religion)
+    await web.locator('#unaffordable .btnTitle').click()
+    const previous=commands.length
+    // Players can click a greyed-out stackable button. Playwright normally
+    // waits for an aria-disabled control to become enabled first.
+    await ui.locator('[data-action="'+name+'"][aria-disabled=true]').click({force:true})
+    await until(()=>commands.slice(previous).some(c=>c.op==='view' && c.reopen))
+  } else await tab(frame)
   const fresh=await click()
   assert.equal(commands.findLast(cmd=>cmd.id===id).selection,true)
   if (religion) {
@@ -337,7 +353,33 @@ async function retainedLinks({g,web,ui,same,both,tab,commands}, mode) {
     assert.equal(after[0][3],after[1][3])
     assert.equal(await ui.locator('.kg-error').count(),0)
   } else assert.equal(fresh[0],before[0]+(heat?2:5))
-  console.log('Web and React agree on '+mode+' original batch eligibility, including fresh reopen.')
+  console.log('Web and React agree on '+mode+' batch eligibility after '+(disabledClick?'a disabled click.':'reopening the tab.'))
+}
+
+async function carriedCoins({g,web,ui,same,tab}) {
+  await same(g=>{
+    g.isPaused=true
+    g.science.get('blackchain').researched=false
+    g.opts.hodl=false
+    g.calendar.cryptoPrice=1000
+    g.resPool.get('blackcoin').value=3
+    g.resPool.get('relic').value=0
+    Object.assign(g.diplomacy.get('leviathans'),{unlocked:true,collapsed:false})
+    return true
+  })
+  const trade=async (key,amount)=>{
+    await web.evaluate(key=>game.diplomacyTab.racePanels.find(p=>p.feedBtn)[key].domNode.click(),key)
+    await ui.locator('[data-action="'+key+':leviathans"]').click()
+    await until(()=>g.resPool.get('blackcoin').value===amount)
+    await same(g=>[g.resPool.get('blackcoin').value,g.resPool.get('relic').value])
+  }
+  await tab('Trade')
+  await trade('sellBcoin',0)
+  await same(g=>{g.tick();return true})
+  await tab('Bonfire')
+  await tab('Trade')
+  await trade('buyBcoin',3)
+  console.log('Web and React retain the buyback controls after selling the last carried blackcoin.')
 }
 
 async function hodlMarket({g,web,ui,same,tab}) {
@@ -398,7 +440,14 @@ async function hodlMarket({g,web,ui,same,tab}) {
   console.log('Web and React agree on HODL option placement, blackcoin quote, purchase and both switch settlements.')
 }
 
-async function optionKeys({g,web,ui,same,tab}) {
+async function remountVillage(ui,commands) {
+  const start=commands.length
+  await ui.evaluate(()=>window.remount())
+  await until(()=>commands.slice(start).some(c=>c.op==='view'))
+  await ui.locator('[data-tab=Village][aria-pressed=true]').waitFor()
+}
+
+async function optionKeys({g,web,ui,same,tab,commands}) {
   const options=()=>ui.getByRole('button',{name:'选项',exact:true}).click()
   const read=g=>[g.village.sim.kittens.at(-1).name,g.village.leader?.name,g.village.leader?.rank]
   await tab('Village')
@@ -409,6 +458,8 @@ async function optionKeys({g,web,ui,same,tab}) {
   await ui.locator('[data-control$="/promoteLeader"]').click()
   await until(()=>g.village.leader.rank===16)
   assert.deepEqual(await same(read),['Micha','Oscar',16])
+  await remountVillage(ui,commands)
+  assert.deepEqual(await same(read),['Micha','Oscar',16],'returning from chat must not sort the live herd')
   await web.locator('#options-link').click();await options()
   await ui.locator('dialog[open]').waitFor()
   await web.keyboard.press('Digit2');await ui.keyboard.press('Digit2')
@@ -439,6 +490,8 @@ async function optionRng({g,web,ui,same,tab,commands}) {
       return true
     })
     await tab('Village')
+    await remountVillage(ui,commands)
+    await same(g=>[optionDraws,g.village.leader?.randTimer??null])
     await web.locator('#options-link').click();await options()
     await ui.locator('dialog[open]').waitFor()
     await same(g=>{for(let i=0;i<3;i++)g.tick();return true})
@@ -495,6 +548,12 @@ async function queueConfirm({s,g,web,ui,same,frames}, mode, answers) {
     await web.locator('.queue-container button').first().click();await ui.locator('.kg-enqueue button').click()
     await until(()=>g.time.queue.queueLength()===index+1)
   }
+  const draft = mode==='normal' && !answers[0] ? s.runtime.checkpoint() : ''
+  if (draft) {
+    await ui.getByRole('button',{name:'选项',exact:true}).click()
+    await ui.locator('.kg-modal .kg-standard').nth(1).click()
+    await ui.locator('textarea[aria-label=import]').fill(draft)
+  }
   if (mode==='redshift'||nested) await same(g=>{g.time.timestamp=Date.now()-5*2000;return true})
   await web.evaluate(source=>{
     const read = Function('return '+source)()
@@ -510,7 +569,7 @@ async function queueConfirm({s,g,web,ui,same,frames}, mode, answers) {
   const webTick=web.evaluate(()=>{game.tick(); return game.beforeQueueConfirm})
   await until(()=>native.length)
   s.tick();frames.advance()
-  const dialog=ui.locator('.kg-modal')
+  const dialog=ui.locator('.kg-modal').filter({has:ui.getByRole('button',{name:'取消',exact:true})})
   for (const [i,accept] of answers.entries()) {
     await until(()=>native.length>i)
     const prompt = s.runtime.signals.prompt
@@ -522,6 +581,11 @@ async function queueConfirm({s,g,web,ui,same,frames}, mode, answers) {
     await until(()=>s.runtime.signals.prompt!==prompt)
   }
   await dialog.waitFor({state:'hidden'})
+  if (draft) {
+    const field=ui.locator('textarea[aria-label=import]')
+    assert.equal(await field.inputValue(),draft)
+    assert.equal(await ui.locator('.kg-modal .kg-standard').isDisabled(),true)
+  }
   assert.deepEqual(held,await webTick,'each pending state must stop at the same mid-tick boundary')
   const outcome=await same(read)
   const huts=nested && answers[0] ? 2 : Number(answers.includes(true))
@@ -532,7 +596,10 @@ async function queueConfirm({s,g,web,ui,same,frames}, mode, answers) {
 
 try {
   await pair(advancedSave(),lateQuantities)
-  for (const mode of ['heat','crystals','tears']) await pair(advancedSave(),pages=>retainedLinks(pages,mode))
+  for (const mode of ['heat','crystals','tears']) for (const disabled of [false,true]) {
+    await pair(advancedSave(),pages=>retainedLinks(pages,mode,disabled))
+  }
+  await pair(advancedSave(),carriedCoins)
   await pair(advancedSave(),hodlMarket)
   await pair(advancedSave(),optionKeys)
   await pair(advancedSave(),optionRng)
