@@ -123,8 +123,26 @@ async function player(t) {
   await run('push',{revision:0,label:'Main'})
   assert.equal(cloud.state().current,1)
   assert.ok(!JSON.stringify(cloud.state()).includes(payload))
-  return {session,api,cloud,run,uploads}
+  return {session,api,cloud,run,uploads,login}
 }
+
+test('switching accounts clears slots and automatic backups and rejects old panel commands', async t => {
+  const {api,cloud,run,uploads,login} = await player(t)
+  const actor = cloud.state().actor
+  await run('auto',{enabled:true})
+  assert.equal(cloud.state().auto,true)
+  await run('logout')
+  api.name = 'Second player'
+  login(null)
+  await setImmediate()
+  const state = cloud.state()
+  assert.ok(state.actor && state.actor !== actor)
+  assert.deepEqual(state.slots,[])
+  assert.equal(state.current,undefined)
+  assert.equal(state.auto,false)
+  assert.equal((await run('push',{actor,revision:0,label:'Old panel'})).problem,'changed')
+  assert.equal(uploads.length,1)
+})
 
 test('manual writes and loads require confirmation, valid account and generation', async t => {
   const {cloud,run,session,uploads} = await player(t)

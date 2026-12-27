@@ -32,7 +32,7 @@ const project = [
   'tests/storage.test.mjs', 'tests/theme.test.mjs', 'tests/updates.test.mjs'
 ]
 const read = file => readFileSync(file, 'utf8')
-readConfig() // The shipped configuration may only hold a project URL and publishable key.
+assert.ok(readConfig(), 'The package must include a Supabase URL and publishable key')
 function inspect(name, contents) {
   const paths = [process.cwd(), homedir()].filter(path => path.length > 3)
   const local = paths.some(path => contents.includes(path) || contents.includes(path.replaceAll('\\', '/')))
