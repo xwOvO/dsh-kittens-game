@@ -6,7 +6,7 @@ import { receiveFrame } from './patch.js'
 // panel remembers and synchronizes the same durable view.
 const VIEW_FIELDS = {
   tab: 'string', sort: 'string', job: 'string', trait: 'string', queueType: 'string',
-  census: 'number', queue: 'boolean', queueItem: 'string', group: 'string'
+  census: 'number', queue: 'boolean', queueIndex: 'number', group: 'string'
 }
 const viewStorageKey = 'dsh-kittens-game.view'
 const viewListeners = new Set()
