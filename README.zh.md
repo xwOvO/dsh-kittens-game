@@ -6,13 +6,16 @@
 
 ## 安装
 
-在 DSH 中打开「插件 → 添加插件 → 安装第三方插件」，填入以下地址并启用插件。
+在 DSH 中打开「插件 → 添加插件 → 安装第三方插件」，输入包名或仓库地址，安装后启用。
 
-```text
-https://github.com/xwOvO/dsh-kittens-game
+- [npm](https://www.npmjs.com/package/dsh-kittens-game) 包名　`dsh-kittens-game`
+- GitHub 地址　`https://github.com/xwOvO/dsh-kittens-game`
+
+也可在创造模式下让 Agent 安装。DSH Web 用户可在终端运行以下命令。
+
+```sh
+dsh plugin --profile web add dsh-kittens-game
 ```
-
-也可以在创造模式下让 Agent 用该地址安装。
 
 ## 首次启动
 

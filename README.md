@@ -6,13 +6,16 @@ An unofficial [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness
 
 ## Installation
 
-In DSH, open **Plugins → Add plugin → Install a third-party plugin**, enter the URL below, and enable the plugin.
+In DSH, open **Plugins → Add plugin → Install a third-party plugin**. Enter either value and enable the plugin.
 
-```text
-https://github.com/xwOvO/dsh-kittens-game
+- [npm](https://www.npmjs.com/package/dsh-kittens-game) package — `dsh-kittens-game`
+- GitHub URL — `https://github.com/xwOvO/dsh-kittens-game`
+
+You can also ask an agent in Creator mode to install it. For DSH Web, run this command in a terminal.
+
+```sh
+dsh plugin --profile web add dsh-kittens-game
 ```
-
-You can also ask an agent in Creator mode to install it using this URL.
 
 ## First launch
 
