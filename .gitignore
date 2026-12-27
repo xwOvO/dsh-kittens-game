@@ -45,6 +45,7 @@
 
 !/host/
 !/host/cloud.js
+!/host/market.js
 !/host/service.js
 !/host/storage.js
 !/host/supabase.js
@@ -83,6 +84,7 @@
 !/tests/dsh-fixtures.mjs
 !/tests/engine.test.mjs
 !/tests/host.test.mjs
+!/tests/market.test.mjs
 !/tests/offline-worker.mjs
 !/tests/parity.test.mjs
 !/tests/performance.test.mjs

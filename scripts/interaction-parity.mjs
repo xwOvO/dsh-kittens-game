@@ -340,6 +340,64 @@ async function retainedLinks({g,web,ui,same,both,tab,commands}, mode) {
   console.log('Web and React agree on '+mode+' original batch eligibility, including fresh reopen.')
 }
 
+async function hodlMarket({g,web,ui,same,tab}) {
+  // Use the same cached quote in both offline pages and click the rendered
+  // controls. A different live feed must not change the UI or settlement.
+  await same(g => {
+    g.calendar.cryptoPrice = 975
+    g.server.bcoinPrice = 3210.12345
+    g.resPool.get('blackcoin').value = 2
+    g.resPool.get('relic').value = 7
+    g.science.get('antimatter').researched = true
+    return g.opts.hodl
+  })
+  const balances = g => [g.opts.hodl,g.calendar.getCryptoPrice(),g.resPool.get('blackcoin').value,g.resPool.get('relic').value]
+  const toggle = async value => {
+    await web.locator('#options-link').click()
+    if (!await web.locator('#hodlL').isVisible()) await web.locator('#optionMore').click()
+    await ui.getByRole('button',{name:'选项',exact:true}).click()
+    await ui.locator('.kg-modal summary').click()
+    const original = web.locator('#booleanOptionsExtra #hodlI')
+    const extra = ui.locator('.kg-modal details .kg-flags')
+    const label = await web.locator('#hodlL').innerText()
+    const checkbox = extra.getByRole('checkbox',{name:label,exact:true})
+    assert.equal(await checkbox.isChecked(),await original.isChecked())
+    assert.equal(await checkbox.isChecked(),!value)
+    assert.equal(await extra.locator('label').last().innerText(),label)
+    assert.equal((await extra.locator('.kg-help').innerText()).trim(),(await web.locator('#hodlL + span').innerText()).trim())
+    assert.ok(await extra.evaluate(el=>!!el.nextElementSibling.querySelector('input[type=number]')))
+    await web.locator('#hodlL + span').hover()
+    await extra.locator('.kg-help').hover()
+    assert.equal(await extra.getByRole('tooltip').innerText(),await web.locator('#tooltip .option-tooltip').innerText())
+    await web.locator('#hodlL').click()
+    await extra.getByText(label,{exact:true}).click()
+    await until(()=>g.opts.hodl===value)
+    await web.keyboard.press('Escape')
+    await ui.keyboard.press('Escape')
+    await ui.locator('dialog[open]').waitFor({state:'hidden'})
+    return same(balances)
+  }
+  assert.deepEqual(await toggle(true),[true,3210.12345,0,1957])
+  await tab('Trade')
+  const quote = await web.evaluate(()=>{
+    game.ui.update()
+    const price = game.diplomacyTab.leviathansInfo.querySelector('span[title]')
+    return [price.title,price.textContent]
+  })
+  const row = ui.locator('[data-section=leviathans] .kg-terms [title]')
+  assert.equal(await row.getAttribute('title'),quote[0])
+  assert.ok((await row.innerText()).endsWith(quote[1]))
+  await web.evaluate(()=>game.diplomacyTab.racePanels.find(p=>p.feedBtn).buyBcoin.domNode.click())
+  await ui.locator('[data-action="buyBcoin:leviathans"]').click()
+  await until(()=>g.resPool.get('relic').value===0)
+  await same(balances)
+  const result = await toggle(false)
+  assert.equal(result[1],975)
+  assert.equal(result[2],0)
+  assert.ok(Math.abs(result[3]-1957)<1e-9)
+  console.log('Web and React agree on HODL option placement, blackcoin quote, purchase and both switch settlements.')
+}
+
 async function optionKeys({g,web,ui,same,tab}) {
   const options=()=>ui.getByRole('button',{name:'选项',exact:true}).click()
   const read=g=>[g.village.sim.kittens.at(-1).name,g.village.leader?.name,g.village.leader?.rank]
@@ -475,6 +533,7 @@ async function queueConfirm({s,g,web,ui,same,frames}, mode, answers) {
 try {
   await pair(advancedSave(),lateQuantities)
   for (const mode of ['heat','crystals','tears']) await pair(advancedSave(),pages=>retainedLinks(pages,mode))
+  await pair(advancedSave(),hodlMarket)
   await pair(advancedSave(),optionKeys)
   await pair(advancedSave(),optionRng)
   for (const [mode,answers] of [['normal',[true]],['normal',[false]],['accelerated',[true]],['accelerated2',[true]],

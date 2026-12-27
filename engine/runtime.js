@@ -74,7 +74,34 @@ function installPrimitives() {
   })
 }
 
-export function boot(source, { save, language = 'zh', startup = true, bulletins } = {}) {
+// Adapt just the pinned Web request at our jQuery boundary. The original
+// timer, fetchBcoinPrice callback, quote cache and save code all run as-is.
+function installMarket(ctx, g, readGold) {
+  const offline = ctx.$.ajax
+  const url = 'https://api.coingecko.com/api/v3/simple/price?ids=bitcoin&vs_currencies=usd'
+  let pending
+  ctx.$.ajax = options => {
+    if (!readGold || !g.opts.hodl || options?.type !== 'GET' || options.url !== url) return offline()
+    if (pending) return pending.request
+    const cancel = new AbortController()
+    const request = readGold(cancel.signal).then(price => {
+      if (cancel.signal.aborted || !g.opts.hodl || price == null) return null
+      return { bitcoin: { usd: price } }
+    }).finally(() => {
+      if (pending?.cancel === cancel) pending = undefined
+    })
+    request.done = fn => { request.then(data => { if (data) fn(data) }); return request }
+    request.fail = fn => { request.then(data => { if (!data) fn() }); return request }
+    pending = { cancel, request }
+    return request
+  }
+  return () => {
+    pending?.cancel.abort()
+    pending = undefined
+  }
+}
+
+export function boot(source, { save, language = 'zh', startup = true, bulletins, readGold } = {}) {
   if (!isLanguage(language)) throw new Error('不支持此语言')
   const timers = new Set()
   const stop = id => { timers.delete(id); clearTimeout(id) }
@@ -103,11 +130,14 @@ export function boot(source, { save, language = 'zh', startup = true, bulletins 
     return JSON.parse(source.contents.get(path) || additional.get(path) || '{}')
   }
   lang.messages = Object.assign(messages('en'), messages(language), messages('crowdin/' + language))
+  // The Japanese hint explicitly names the currency behind the Web feed.
+  if (language === 'ja') lang.messages['ui.option.hodl.tip'] = '金のスポット価格（XAU/USD）を使用'
   // Web's native confirm ignores the title. Both dictionaries leave it empty.
   lang.messages['sell.all.confirmation.title'] ||= ['zh', 'zht'].includes(language) ? '全部出售' : 'Sell all'
   for (const file of ['core.js', ...managers, 'game.js']) run(file)
 
   const g = ctx.game = ctx.gamePage = new ctx.com.nuclearunicorn.game.ui.GamePage()
+  const cancelQuote = installMarket(ctx, g, readGold)
   // Refresh on the engine's own clock. A failed fetch is unknown, not an
   // empty bulletin, and preserves the previous successful response.
   let bulletinEpoch = 0
@@ -197,15 +227,6 @@ export function boot(source, { save, language = 'zh', startup = true, bulletins 
   }
   g.setUI(ui)
   g.telemetry.version = source.version.version
-  // No network here: use the simulated market and cash out a HODL stash at
-  // its old price through the Web's own option handler.
-  function useSimulatedBcoinMarket() {
-    if (!g.opts.hodl) return
-    // Skip the zero sale message that the option's handler would add on a new game.
-    if (g.resPool.get('blackcoin').value > 0) g.settings.set('hodl', false)
-    else g.opts.hodl = false
-    g.save()
-  }
   if (save !== undefined) {
     const candidateText = boundedSave(save)
     if (!candidateText.trim()) throw new Error('存档为空或过大')
@@ -232,7 +253,6 @@ export function boot(source, { save, language = 'zh', startup = true, bulletins 
     if (!storage[saveKey]) throw new Error(decoded ? '存档结构不完整或来自更新的引擎' : '无法解码原版存档')
   }
   if (g.load() === false || g.currentSaveIsBroken) throw new Error('原版引擎无法载入存档 · ' + (signals.lastError ?? ''))
-  useSimulatedBcoinMarket()
   g.unlockedSchemes = [...new Set([...ui.defaultSchemes, ...g.unlockedSchemes])]
   if (!g.unlockedSchemes.includes(g.colorScheme) || !ui.allSchemes.includes(g.colorScheme)) g.colorScheme = 'default'
   if (startup) g.updateKarma()
@@ -352,7 +372,7 @@ export function boot(source, { save, language = 'zh', startup = true, bulletins 
   censusPanel.needsRefresh = false
   return {
 
-    g, ctx, signals, language, source, adapter, t: ctx.$I, messages: lang.messages,
+    g, ctx, signals, language, source, adapter, cancelQuote, t: ctx.$I, messages: lang.messages,
     get activeView() { return activeView },
     selectView(view, reopen = false, fullRender = false, trackPane = reopen || fullRender) {
       const tab = g.tabs.find(t => t.tabId === view.tab && t.visible)?.tabId ?? 'Bonfire'
@@ -384,10 +404,10 @@ export function boot(source, { save, language = 'zh', startup = true, bulletins 
       return data.startsWith('{') ? g.compressLZData(data) : data
     },
     loadImport(data) {
+      cancelQuote()
       let failure
       g._loadSaveJson(data, error => { failure = error })
       if (failure || g.currentSaveIsBroken) throw new Error('原版引擎无法导入存档 · ' + (failure || signals.lastError || ''))
-      useSimulatedBcoinMarket()
     },
     readSave: () => storage[saveKey],
     resumeAfterPrompt,
@@ -421,6 +441,6 @@ export function boot(source, { save, language = 'zh', startup = true, bulletins 
       }
     },
     exportSave() { return g.compressLZData(JSON.stringify(g.save())) },
-    dispose() { bulletinEpoch++; for (const id of timers) stop(id) }
+    dispose() { bulletinEpoch++; cancelQuote(); for (const id of timers) stop(id) }
   }
 }

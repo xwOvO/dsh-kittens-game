@@ -22,6 +22,10 @@ if (workerData?.offlineFixture) {
       cloud ??= import('./cloud-fixture.mjs').then(m => m.fakeSupabase())
       return (await cloud)(url,options)
     }
+    if (url === 'https://api.gold-api.com/price/XAU' && options?.method === 'GET') {
+      options.signal.throwIfAborted()
+      return Response.json({symbol:'XAU',currency:'USD',price:3210.12345})
+    }
     if (url !== 'https://kittensgame.com/web/server.json' || options?.method !== 'GET') {
       throw new Error('No network access in this fixture')
     }

@@ -11,7 +11,7 @@ const bundle = 'dist/client.js'
 const release = [
   'LICENSE', 'README.md', 'README.zh.md', 'package.json', bundle, 'index.js', 'icon.svg', 'cordis.patch.yml',
   'CLOUD.md', 'supabase.sql', 'locale/en.json', 'locale/zh.json',
-  'host/cloud.js', 'host/service.js', 'host/storage.js', 'host/supabase.js', 'host/supabase.json',
+  'host/cloud.js', 'host/market.js', 'host/service.js', 'host/storage.js', 'host/supabase.js', 'host/supabase.json',
   'host/upstream.js', 'host/worker.js', 'host/updates.js',
   'engine/source.js', 'engine/runtime.js', 'engine/definitions.js', 'engine/adapter.js', 'engine/catalog.js',
   'engine/census.js', 'engine/details.js', 'engine/snapshot.js', 'engine/session.js'
@@ -26,7 +26,7 @@ const project = [
   'scripts/dsh-smoke.mjs', 'scripts/harness.mjs', 'scripts/parity.mjs', 'scripts/interaction-parity.mjs', 'scripts/platform.mjs',
   'scripts/profile.mjs', 'scripts/source.mjs', 'scripts/theme-checks.mjs', 'scripts/updates.mjs', 'scripts/visual.mjs',
   'tests/cloud.test.mjs', 'tests/cloud-db.test.mjs', 'tests/cloud-fixture.mjs', 'tests/compat.test.mjs',
-  'tests/dsh-fixtures.mjs', 'tests/engine.test.mjs', 'tests/host.test.mjs', 'tests/offline-worker.mjs',
+  'tests/dsh-fixtures.mjs', 'tests/engine.test.mjs', 'tests/host.test.mjs', 'tests/market.test.mjs', 'tests/offline-worker.mjs',
   'tests/parity.test.mjs', 'tests/performance.test.mjs', 'tests/platform.test.mjs', 'tests/protocol.test.mjs',
   'tests/reference.mjs', 'tests/rpc.test.mjs', 'tests/simulated-session.mjs', 'tests/source.mjs',
   'tests/storage.test.mjs', 'tests/theme.test.mjs', 'tests/updates.test.mjs'

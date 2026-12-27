@@ -642,7 +642,12 @@
 .kg-root .kg-settings .kg-scheme { order:1; }
 .kg-root .kg-settings select { max-width:100%; }
 .kg-root .kg-relock { text-decoration:underline; }
-.kg-root .kg-flags label { display:block; cursor:pointer; }
+.kg-root .kg-flags label { cursor:pointer; }
+.kg-root .kg-flags .kg-tooltip { display:none; max-width:250px; }
+.kg-root .kg-flags .kg-help:is(:hover,:focus) + .kg-tooltip { display:inline-block; }
+@container kg (max-width: 540px) {
+  .kg-root .kg-flags .kg-tooltip { inset-inline-end:12px; transform:translateY(-100%); }
+}
 .kg-root .kg-flags input[type=checkbox] { appearance:none; width:18px; height:16px; text-align:center; margin:0 7px 0 1px; cursor:pointer; }
 .kg-root .kg-flags input[type=checkbox]::before { content:"·"; font:16px/16px sans-serif; }
 .kg-root .kg-flags input[type=checkbox]:checked::before { content:"v"; font:12px/16px sans-serif; }

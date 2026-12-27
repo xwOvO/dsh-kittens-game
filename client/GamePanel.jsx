@@ -182,7 +182,11 @@ function Options({ theme, setHostTheme, close, cancel }) {
   }
   function flags(extra) {
     return <div className="kg-flags">{opts.flags.filter(f => f.extra === extra).map(f =>
-      <label key={f.id} title={f.tip}><input type="checkbox" checked={f.checked} onChange={e => update(f.id, e.target.checked)}/>{f.label}</label>)}</div>
+      <div key={f.id}>
+        <label><input type="checkbox" checked={f.checked} onChange={e => update(f.id, e.target.checked)}/>{f.label}</label>
+        {f.tip && <> <span className="kg-help" tabIndex={0} aria-label={f.tip}>(?)</span>
+          <span className="kg-tooltip" role="tooltip">{f.tip}</span></>}
+      </div>)}</div>
   }
   const isImport = mode === 'import'
   if (mode) return <Modal title={l['ui.option.' + mode + '.button']} close={() => setMode('')}>
@@ -232,14 +236,14 @@ function Options({ theme, setHostTheme, close, cancel }) {
       {loadingLanguage && <div role="status">{en ? 'Preparing language…' : '正在准备语言……'}</div>}
       {flags(false)}
       <details><summary>{l['ui.option.more']}</summary>
+        {flags(true)}
+        <div><label><BatchSize value={opts.batchSize} change={n => update('batchSize',n)}/> {l['ui.option.batch.size']}</label></div>
+        <div><button className="kg-relock" onClick={() => update('relockSchemes',true)}>{l['ui.option.scheme.relock']}</button></div>
         {typeof opts.onlineBulletin === 'boolean' && <label>
           <input type="checkbox" checked={opts.onlineBulletin} onChange={e => update('onlineBulletin',e.target.checked)}/>
           {en ? 'Sync the official bulletin for the Silent Hills badge (anonymous read from kittensgame.com)'
             : '同步官网公告，用于判定 Silent Hills 徽章（匿名读取 kittensgame.com）'}
         </label>}
-        <label>{l['ui.option.batch.size']} <BatchSize value={opts.batchSize} change={n => update('batchSize',n)}/></label>
-        {flags(true)}
-        <button className="kg-relock" onClick={() => update('relockSchemes',true)}>{l['ui.option.scheme.relock']}</button>
         <p className="kg-muted">{en ? 'The plugin runs in a background Worker. Game telemetry is disabled.' :
           '插件使用独立后台线程运行，游戏遥测已关闭。'}</p>
       </details>

@@ -4,6 +4,7 @@ import { storeAt } from './storage.js'
 import { checkUpstreamVersion, commit, createBulletins, prepareLanguage, prepareSource, resolveSource, sourceDirectory } from './upstream.js'
 import { createUpdates } from './updates.js'
 import { createCloud } from './cloud.js'
+import { readGoldPrice } from './market.js'
 
 const store = storeAt(workerData.dir)
 const shutdown = new AbortController()
@@ -58,7 +59,7 @@ async function start() {
     })
     shutdown.signal.throwIfAborted()
     session = new Session(source, record, (record, previous) => store.commit(record, previous),
-      createBulletins(store,shutdown.signal))
+      createBulletins(store,shutdown.signal), signal => readGoldPrice(AbortSignal.any([shutdown.signal, signal])))
     cloud = createCloud({session,dir:workerData.dir,signal:shutdown.signal,changed:() => updates.advance()})
     updates = createUpdates(session, cloud)
     timer = setInterval(() => {

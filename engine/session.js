@@ -88,16 +88,18 @@ function option(runtime, cmd) {
   } else {
     requireState(typeof cmd.value === 'boolean' && settings(runtime).some(s => s.id === cmd.id))
     g.settings.set(cmd.id, cmd.value)
+    if (cmd.id === 'hodl' && !cmd.value) runtime.cancelQuote()
   }
   g.updateOptionsUI()
 }
 
 export class Session {
-  constructor(source, record, persist = () => {}, bulletins) {
+  constructor(source, record, persist = () => {}, bulletins, readGold) {
     this.bulletins = bulletins
+    this.readGold = readGold
     this.source = source
     this.persist = persist
-    this.runtime = boot(source, {save: record?.save, language: record?.language, bulletins})
+    this.runtime = boot(source, {save: record?.save, language: record?.language, bulletins, readGold})
     try {
       validatePanels(this.runtime)
     } catch (error) {
@@ -132,7 +134,7 @@ export class Session {
 
   // Only switch to a replacement after it has loaded, validated and saved.
   replace(save, language, { previous } = {}) {
-    const next = boot(this.source, { save, language, bulletins:this.bulletins })
+    const next = boot(this.source, { save, language, bulletins:this.bulletins, readGold:this.readGold })
     try {
       validatePanels(next)
       const record = this.record(next, next.readSave() ?? next.serialize())
@@ -154,7 +156,7 @@ export class Session {
 
   importSave(save) {
     const rt = this.runtime
-    const next = boot(this.source, { save, language:rt.language, startup:false, bulletins:this.bulletins })
+    const next = boot(this.source, { save, language:rt.language, startup:false, bulletins:this.bulletins, readGold:this.readGold })
     let record
     try {
       validatePanels(next)

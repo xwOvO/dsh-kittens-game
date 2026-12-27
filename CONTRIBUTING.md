@@ -24,6 +24,8 @@
 
 新增语言首次选用时由宿主从固定提交下载并校验，语言字典使用独立指纹，原有引擎指纹保持稳定。主题数据与解锁沿用引擎，配色由插件 CSS 绘制。版本提示只读取官网 Web 的版本和构建号，引擎继续由固定提交提供。
 
+HODL 沿用原版选项、计时器、交易控制器和存档字段。`engine/runtime.js` 在插件的 `$.ajax` 适配层识别固定版本的报价请求，交给 `host/market.js` 匿名读取 XAU/USD。宿主只访问固定的 Gold API 地址，校验品种、币种和价格后把数值交给原版回调。关闭 HODL、导入和销毁实例时会取消旧请求。升级引擎时请复核请求匹配规则、报价格式和选项顺序。离线测试通过 `tests/offline-worker.mjs` 注入固定报价。
+
 公告保持离线。若当前使用的游戏源码目录已有可选的 `server.json`，按原版刷新时机读取其中的文字。只有有效的空字符串 `motdContent: ""` 才满足 Silent Hills 的公告条件；缺少文件、格式无效或读取失败都不会被当成空公告。插件不下载此文件，也不据此查询官网实时公告。
 
 更新版本时，请保持 `host/upstream.js` 的提交号、CI 的 `KITTENS_COMMIT` 和两份 README 的链接一致，并核对官网部署中与该源码相符的 Web 构建号。将可信版本的完整源码解压到 `kittens/`，运行 `npm run source -- status [目录]` 复核指纹，更新引擎及各语言的指纹，再用 `npm run source -- check [目录]` 检查接口与存档。需要长期复用本地开发目录时，运行 `npm run source -- link <目录>` 写入用户数据目录的 `source.json`（只接受通过当前摘要校验的目录）；`npm run source -- unlink` 可以取消。`npm pack` 生成的 `.tgz` 插件包可供未安装 Git 的用户直接安装。

@@ -18,7 +18,7 @@ const labels = [
   'left.trade','calendar.msg.event','ui.option.scheme.tip','ui.option.scheme.relock','ui.option.more',
   'ui.option.batch.size','ui.option.export.simple.file','ui.option.export.full.file'
 ]
-const settingExcluded = new Set(['useWorkers', 'disableTelemetry', 'hodl', 'ksEnabled', 'useSwipeNavigation'])
+const settingExcluded = new Set(['useWorkers', 'disableTelemetry', 'ksEnabled', 'useSwipeNavigation'])
 
 export function settings(runtime) {
   const { g } = runtime

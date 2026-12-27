@@ -7,8 +7,8 @@ import { readSource } from '../engine/source.js'
 import { Session } from '../engine/session.js'
 import { root, source, integration, advancedSave } from './source.mjs'
 
-function game(t, record, persist) {
-  const s = new Session(source, record, persist)
+function game(t, record, persist, readGold) {
+  const s = new Session(source, record, persist, undefined, readGold)
   t.after(() => s.runtime.dispose())
   const send = (op, fields) => {
     s.execute({ op, generation:s.generation, ...fields })
@@ -360,7 +360,7 @@ test('imports are validated in isolation, backups keep the previous save and sta
   assert.throws(() => send('act', {id:'gather', generation}), /过期/)
   const en = send('language', {language:'en', view:{options:true}})
   assert.equal(en.language, 'en')
-  assert.equal(s.runtime.g.opts.hodl, false)
+  assert.equal(s.runtime.g.opts.hodl, true)
   assert.equal(en.labels['menu.save'], 'Save')
   assert.ok(en.options.flags.length)
   assert.equal(s.runtime.g.resPool.get('catnip').value, 7)
@@ -384,7 +384,7 @@ test('reset and wipe require explicit answers and keep recoverable backups', int
     }
     assert.notEqual(s.generation, generation)
     assert.equal(s.runtime.g.resPool.get('catnip').value, 0)
-    assert.equal(s.runtime.g.opts.hodl, false)
+    assert.equal(s.runtime.g.opts.hodl, true)
     assert.equal(game(t, backup).s.runtime.g.resPool.get('catnip').value, 5)
   }
 })
@@ -456,45 +456,114 @@ test('both compressed local saves and exported saves restore advanced progress',
   }
 })
 
-test('the offline market replaces HODL and cashes out an imported stash at the old price', integration, t => {
+test('HODL follows Web defaults, preserves imported holdings and settles only on a change', integration, t => {
   const fresh = game(t)
-  assert.equal(fresh.s.runtime.g.opts.hodl, false)
-  assert.equal(fresh.s.runtime.g.calendar.getCryptoPrice(), fresh.s.runtime.g.calendar.cryptoPrice)
-
-  const savedGame = game(t, { save: advancedSave() })
-  const old = savedGame.s.runtime.g
+  const flags = fresh.s.state({options:true}).options.flags
+  assert.deepEqual(Array.from(flags.slice(-2),f => f.id),['compressSaveFile','hodl'])
+  assert.deepEqual(flags.at(-1), {
+    id:'hodl', label:fresh.s.runtime.t('ui.option.hodl'), tip:fresh.s.runtime.t('ui.option.hodl.tip'),
+    extra:true, checked:true
+  })
+  const legacy = game(t, {save:advancedSave()})
+  const old = legacy.s.runtime.g
+  assert.equal(old.opts.hodl,false,'saves predating HODL keep the simulated market')
   old.opts.hodl = true
-  old.server.bcoinPrice = 12345
+  old.server.bcoinPrice = 12345.125
   old.resPool.get('blackcoin').value = 2
   old.resPool.get('relic').value = 7
-  const hodlSave = savedGame.s.runtime.exportSave()
+  const save = legacy.s.runtime.exportSave()
+  const loaded = game(t,{save})
+  fresh.send('import',{confirmed:true,save})
+  for (const {s,send} of [loaded,fresh]) {
+    const {g} = s.runtime
+    const held = () => [g.resPool.get('blackcoin').value,g.resPool.get('relic').value]
+    const toggle = value => send('option',{id:'hodl',value})
+    assert.equal(g.opts.hodl,true)
+    assert.equal(g.calendar.getCryptoPrice(),12345.125)
+    assert.deepEqual(held(),[2,7])
+    toggle(true)
+    assert.deepEqual(held(),[2,7])
+    toggle(false)
+    assert.deepEqual(held(),[0,7 + 2 * 12345.125])
+    assert.equal(g.calendar.getCryptoPrice(),g.calendar.cryptoPrice)
+    g.calendar.cryptoPrice = 975
+    g.resPool.get('blackcoin').value = 3
+    toggle(true)
+    assert.deepEqual(held(),[0,7 + 2 * 12345.125 + 3 * 975])
+    assert.throws(() => toggle('false'))
+  }
+})
 
-  const loaded = game(t, { save: hodlSave })
-  const g = loaded.s.runtime.g
-  assert.equal(g.opts.hodl, false)
-  assert.equal(g.resPool.get('blackcoin').value, 0)
-  assert.equal(g.resPool.get('relic').value, 7 + 2 * 12345)
-  assert.equal(g.calendar.getCryptoPrice(), g.calendar.cryptoPrice)
-  assert.equal(g._parseLSSaveData(loaded.s.runtime.readSave()).game.opts.hodl, false)
+test('only Web HODL requests fetch gold on the original clock, with callbacks and save fallback', integration, async t => {
+  const quote = 3210.12345
+  let calls = 0, price = quote
+  const {s,send,tick} = game(t,undefined,undefined,async () => { calls++; return price })
+  const {g,ctx} = s.runtime
+  assert.equal(Object.hasOwn(g.server,'fetchBcoinPrice'),false)
+  ctx.$.ajax({type:'GET',url:'https://example.invalid/'}).done(assert.fail)
+  assert.equal(calls,0)
+  tick(1)
+  assert.equal(calls,1)
+  const results = []
+  await g.server.fetchBcoinPrice(value => results.push(value))
+  assert.equal(calls,1,'overlapping reads share a request')
+  assert.deepEqual(results,[quote])
+  assert.equal(g.calendar.getCryptoPrice(),quote)
+  const data = g._parseLSSaveData(s.runtime.exportSave())
+  assert.equal(data.server.bcoinPrice,quote)
+  assert.equal(data.game.opts.hodl,true)
 
-  const zero = game(t, { save: advancedSave() })
-  const relic = zero.s.runtime.g.resPool.get('relic').value
-  zero.s.runtime.g.opts.hodl = true
-  zero.s.runtime.g.resPool.get('blackcoin').value = 0
-  const zeroSave = zero.s.runtime.exportSave()
-  const zeroLoaded = game(t, { save: zeroSave })
-  assert.equal(zeroLoaded.s.runtime.g.opts.hodl, false)
-  assert.equal(zeroLoaded.s.runtime.g.settings.get('hodl'), false)
-  assert.equal(zeroLoaded.s.runtime.g.resPool.get('relic').value, relic)
-  assert.equal(zeroLoaded.s.runtime.g._parseLSSaveData(zeroLoaded.s.runtime.readSave()).game.opts.hodl, false)
+  price = null
+  const period = 5 * 60 * g.ticksPerSecond
+  const advance = count => { for (let i=0;i<count;i++) g.timer.update() }
+  advance(period-1)
+  assert.equal(calls,1)
+  advance(1)
+  assert.equal(calls,2)
+  await g.server.fetchBcoinPrice(value => results.push(value))
+  assert.deepEqual(results,[quote])
+  assert.equal(g.calendar.getCryptoPrice(),quote)
+  send('option',{id:'hodl',value:false})
+  advance(period)
+  assert.equal(calls,2)
+  send('option',{id:'hodl',value:true})
+  assert.equal(calls,2,'turning on HODL does not reset the Web timer')
+  price = 3500
+  advance(period)
+  assert.equal(calls,3)
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(g.calendar.getCryptoPrice(),price)
+})
 
-  const { s, send } = game(t, { save: advancedSave() })
-  send('import', { confirmed: true, save: hodlSave })
-  assert.equal(s.runtime.g.opts.hodl, false)
-  assert.equal(s.runtime.g.resPool.get('blackcoin').value, 0)
-  assert.equal(s.runtime.g.resPool.get('relic').value, 7 + 2 * 12345)
-  assert.equal(s.runtime.g.calendar.getCryptoPrice(), s.runtime.g.calendar.cryptoPrice)
-  assert.equal(s.runtime.g._parseLSSaveData(s.runtime.readSave()).game.opts.hodl, false)
+test('late gold responses cannot overwrite a toggled market, imported save or replacement runtime', integration, async t => {
+  const pending = []
+  const read = signal => new Promise(resolve => pending.push({signal,resolve}))
+  const {s,send} = game(t,undefined,undefined,read)
+  const {g} = s.runtime
+  g.server.bcoinPrice = 12000
+  const save = s.runtime.exportSave()
+  g.server.bcoinPrice = 3600
+  const first = g.server.fetchBcoinPrice()
+  send('option',{id:'hodl',value:false})
+  send('option',{id:'hodl',value:true})
+  const second = g.server.fetchBcoinPrice()
+  send('import',{confirmed:true,save})
+  assert.equal(s.runtime.g,g)
+  const third = g.server.fetchBcoinPrice()
+  send('language',{language:'en'})
+  assert.notEqual(s.runtime.g,g)
+  assert.equal(pending.length,3)
+  for (const {signal,resolve} of pending) {
+    assert.equal(signal.aborted,true)
+    resolve(999)
+  }
+  await Promise.all([first,second,third])
+  assert.equal(g.server.bcoinPrice,12000)
+  assert.equal(s.runtime.g.server.bcoinPrice,12000)
+  const last = s.runtime.g.server.fetchBcoinPrice()
+  pending.at(-1).resolve(3200)
+  await last
+  assert.equal(s.runtime.g.calendar.getCryptoPrice(),3200)
 })
 
 test('import tolerates Base64 whitespace and preserves pause, old messages and gift balance', integration, t => {

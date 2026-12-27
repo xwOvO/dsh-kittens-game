@@ -14,7 +14,7 @@ This is an unofficial DSH plugin. It adds a **kittens** tab beside Conversation 
 - **Original three-column layout** — resources and quick crafting on the left, actions in the middle, calendar, log, and queue on the right. Supports small windows, Chinese and English, the DSH theme, and the original light theme.
 - **Local saves** — import saves exported from the original game. A backup is kept before an import, reset, or engine update.
 - **Optional cloud saves** — after [Supabase setup](./CLOUD.md), sign in with GitHub from the toolbar. Each account has three slots with ten versions each. Save and load manually or enable backups every 15 minutes.
-- **Simulated blackcoin market** — uses the game's simulated price and never fetches the network HODL rate. An existing or imported save with HODL enabled sells its blackcoins at the old price, following the original option's rule, then switches to the simulated market.
+- **Blackcoin market** — toggle HODL mode in Options → More. When enabled, the [Gold API](https://gold-api.com/assets/gold) spot gold price (XAU/USD) sets the relic cost of one blackcoin directly. Turn it off for the original simulated market. New games start with HODL on. Existing saves keep their setting.
 - **Keeps running when you switch away** — while the host is running, production and autosave continue when you switch back to the conversation or minimize the window. They pause when the computer sleeps or the host exits. When you return, the [original offline progress rules](https://github.com/nuclear-unicorn/kittensgame/blob/d67497d5bf9306720825f9f255a687abbbdee59b/js/time.js#L233-L312) apply. Offline progress is off by default in new games. To turn it on, go to Options → More options, enable it, and save.
 - **Optional Agent proposals** — other trusted host plugins can read the game state and suggest actions. Each action runs once, only after you confirm it. Background automation is off by default.
 
@@ -32,6 +32,10 @@ Choose either installation method.
 ## Saves and data
 
 The original web page and the plugin keep progress separately. To continue from your original game, export its save, then import the text or file from the plugin's Options, check "Replace the plugin save after making a backup", and confirm. When exporting, you can also copy the text or download a file.
+
+**Watch for a price change when moving blackcoins between games.** Web HODL tracks Bitcoin and plugin HODL tracks gold. Importing preserves holdings and the saved quote. The first successful refresh can change the price substantially. Toggling HODL sells all blackcoins at the pre-switch price.
+
+With HODL on, the game's own timer requests a quote from `api.gold-api.com` every five minutes at normal speed. Requests are anonymous and carry no save data or API key. If a request fails, the game keeps the last price or its built-in starting value. Turn HODL off and save to disable price requests.
 
 Cloud saves are unconfigured by default. Signing in lists your saves. Creating or saving a slot uploads your progress to the configured Supabase project. Restoring creates a local backup first. Sign in and enable automatic backups again after restarting DSH. See the [setup guide in Chinese](./CLOUD.md).
 

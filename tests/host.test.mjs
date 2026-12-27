@@ -11,7 +11,7 @@ import { checkUpstreamVersion, commit, createBulletins, digest, linkSource, prep
   resolveSource, sourceDirectory, unlinkSource } from '../host/upstream.js'
 import { languageFiles, sourceFiles } from '../engine/source.js'
 import { offlineWorker } from './offline-worker.mjs'
-import { integration, source } from './source.mjs'
+import { advancedSave, integration, source } from './source.mjs'
 
 function folder(t) {
   const dir = mkdtempSync(join(tmpdir(), 'dsh-kittens-game-'))
@@ -206,6 +206,36 @@ test('upstream version notices compare version and revision using only public me
   assert.deepEqual(new Set(requests),new Set([
     'https://kittensgame.com/web/version.json','https://kittensgame.com/web/build.version.json'
   ]))
+})
+
+test('Worker routes the HODL quote to the existing elder trade panel and native save', integration, async t => {
+  const dir = folder(t)
+  const seed = new Session(source,{save:advancedSave()})
+  try {
+    const {g} = seed.runtime
+    g.opts.hodl = true
+    g.server.bcoinPrice = 62000
+    g.science.get('antimatter').researched = true
+    writeFileSync(join(dir,'current.json'), JSON.stringify(seed.record()))
+  } finally { seed.runtime.dispose() }
+  const run = createService({dir,source:source.root,workerFactory:offlineWorker})
+  try {
+    const view = {tab:'Trade',options:true}
+    const price = async () => {
+      const {state} = await rpc(run,{op:'state',view})
+      assert.equal(state.options.flags.find(f => f.id === 'hodl').checked,true)
+      return state.sections.find(p => p.id === 'leviathans').quote.value
+    }
+    let actual = await price()
+    for (let i=0; i<40 && actual === '62000'; i++) {
+      await delay(50)
+      actual = await price()
+    }
+    assert.equal(actual,'3210.12345')
+  } finally { await run.close() }
+  const copy = new Session(source,storeAt(dir).read())
+  try { assert.equal(copy.runtime.g.calendar.getCryptoPrice(),3210.12345) }
+  finally { copy.runtime.dispose() }
 })
 
 test('Worker uses an explicit verified source, retries failed startup and recovers progress on restart', integration, async t => {
