@@ -10,7 +10,7 @@ import { readConfig } from '../host/supabase.js'
 const bundle = 'dist/client.js'
 const release = [
   'LICENSE', 'README.md', 'README.zh.md', 'package.json', bundle, 'index.js', 'icon.svg', 'cordis.patch.yml',
-  'CLOUD.md', 'supabase.sql', 'locale/en.json', 'locale/zh.json',
+  'supabase.sql', 'locale/en.json', 'locale/zh.json',
   'host/cloud.js', 'host/market.js', 'host/service.js', 'host/storage.js', 'host/supabase.js', 'host/supabase.json',
   'host/upstream.js', 'host/worker.js', 'host/updates.js',
   'engine/source.js', 'engine/runtime.js', 'engine/definitions.js', 'engine/adapter.js', 'engine/catalog.js',

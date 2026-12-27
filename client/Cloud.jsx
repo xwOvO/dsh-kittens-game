@@ -164,8 +164,8 @@ export function Cloud({shown,open}) {
       <fieldset disabled={busy}>
         {!configured ? <>{cloud.invalid ? t('Supabase 配置无效。','Invalid Supabase configuration.') :
           t('尚未配置 Supabase。','Supabase is not configured.')}
-          {t('请按插件 CLOUD.md 设置 supabase.json 后重启宿主。本地存档可照常使用。',
-            ' Follow CLOUD.md to set up supabase.json and restart DSH. Local saves remain available.')}</>
+          {t('请在插件数据目录的 supabase.json 中填写项目地址和公开密钥，然后重启 DSH。本地存档可照常使用。',
+            ' Enter the project URL and publishable key in supabase.json in the plugin data directory, then restart DSH. Local saves remain available.')}</>
           : pending ? <div className="kg-cloud-line">{link ? <External href={link}>{t('继续 GitHub 授权','Continue with GitHub')}</External>
             : t('等待 GitHub 授权…','Waiting for GitHub…')}
             <button onClick={() => call('cancel')}>{t('取消登录','Cancel login')}</button></div>

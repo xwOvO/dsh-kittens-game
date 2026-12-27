@@ -24,7 +24,7 @@ npm run dev
 
 游戏规则和存档格式由原版引擎负责。适配改动留在插件中，保持原版源码、类和原型不变。界面通过宿主请求数据和操作，网络请求与凭据由宿主处理。
 
-其他插件可通过 `ctx.kittens.inspect(tab)` 读取状态，用 `ctx.kittens.propose(...)` 提议操作。只有用户确认后才会执行。云存档配置见 [CLOUD.md](./CLOUD.md)。
+其他插件可通过 `ctx.kittens.inspect(tab)` 读取状态，用 `ctx.kittens.propose(...)` 提议操作。只有用户确认后才会执行。
 
 ## 测试
 

@@ -58,7 +58,6 @@
     "host/supabase.js",
     "host/supabase.json",
     "supabase.sql",
-    "CLOUD.md",
     "engine/source.js",
     "engine/runtime.js",
     "engine/definitions.js",

@@ -19,7 +19,9 @@ Open the **kittens** tab. The plugin downloads the game files from the [original
 
 ## Saves
 
-The plugin and the web game keep separate saves. The plugin supports imports, exports, and local backups. For cross-device sync, see [Supabase cloud setup](./CLOUD.md) (Chinese).
+The plugin and the web game keep separate saves. The plugin supports imports, exports, and local backups.
+
+**Optional cloud saves** — With Supabase configured, sign in with GitHub from the toolbar. Choose **Create save** or **↑ Save** to upload progress. On another device, use the same project and account, select **Sync cloud saves** to refresh the list, then **↓ Load**. The plugin backs up local progress before loading.
 
 ## Network access
 
