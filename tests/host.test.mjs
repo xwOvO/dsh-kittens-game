@@ -238,6 +238,32 @@ test('Worker routes the HODL quote to the existing elder trade panel and native 
   finally { copy.runtime.dispose() }
 })
 
+test('a crashed game Worker releases only its own lock and restarts from the last save', integration, async t => {
+  const dir = folder(t)
+  let worker
+  const start = () => createService({dir,source:source.root,workerFactory:data => worker = offlineWorker(data)})
+  const game = start()
+  try {
+    const {generation} = await game.agent.inspect('Bonfire')
+    const first = worker
+    await rpc(game,{op:'act',id:'gather',generation})
+    await rpc(game,{op:'save',generation})
+    const other = start()
+    try { assert.match(await rpc(other,{op:'state'},false),/另一实例/) }
+    finally { await other.close() }
+    assert.ok(existsSync(join(dir,'writer.lock')))
+    await first.terminate()
+    assert.ok(!existsSync(join(dir,'writer.lock')))
+    const next = await game.agent.inspect('Bonfire')
+    assert.notEqual(next.generation,generation)
+    assert.match(await rpc(game,{op:'act',id:'gather',generation},false),/过期/)
+    const exported = await rpc(game,{op:'export',generation:next.generation})
+    const copy = new Session(source,{save:exported.exported})
+    try { assert.equal(copy.runtime.g.resPool.get('catnip').value,1) }
+    finally { copy.runtime.dispose() }
+  } finally { await game.close() }
+})
+
 test('Worker uses an explicit verified source, retries failed startup and recovers progress on restart', integration, async t => {
   const dir = folder(t)
   const create = () => createService({dir, source: source.root, workerFactory:offlineWorker})

@@ -1,5 +1,5 @@
 import { Worker } from 'node:worker_threads'
-import { dataDirectory } from './storage.js'
+import { dataDirectory, releaseExitedWorker } from './storage.js'
 
 export const endpoint = 'kittens/run'
 
@@ -25,7 +25,10 @@ export function createService({ dir = dataDirectory(), source, workerFactory } =
         else item?.resolve(value)
       })
       worker.on('error', fail)
+      const id = worker.threadId // becomes -1 on exit
       worker.on('exit', () => {
+        try { releaseExitedWorker(dir,id) }
+        catch { console.warn('游戏线程退出后无法清理存档锁') }
         worker = null
         fail(new Error('游戏线程已退出'))
       })

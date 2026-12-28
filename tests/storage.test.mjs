@@ -141,6 +141,32 @@ test('a lock left by a dead process is reclaimed while live or malformed locks a
   store.unlock()
 })
 
+test('two DSH hosts recovering the same dead writer cannot both commit', t => {
+  const dir = folder(t)
+  const lock = join(dir,'writer.lock')
+  const dead = spawnSync(process.execPath,['-e','']).pid
+  writeFileSync(lock,String(dead))
+  writeFileSync(lock+'.recover',String(dead)) // Even the previous recovery was interrupted.
+  const first = storeAt(dir), second = storeAt(dir)
+  const probe = process.kill
+  // The second host completes startup between the first host reading the
+  // dead PID and receiving ESRCH. Hold the new lock throughout the test.
+  t.mock.method(process,'kill',(pid,signal) => {
+    second.lock()
+    return probe(pid,signal)
+  },{times:1})
+  try {
+    assert.throws(() => first.lock(), {code:'EEXIST'})
+    first.unlock()
+    assert.deepEqual(readdirSync(dir),['writer.lock'])
+    const record = {save:'progress', digest:'a'.repeat(64), version:'1.0.0', timestamp:1, language:'zh'}
+    second.commit(record)
+    assert.throws(() => first.commit({...record,save:'obsolete'}),/写入权/)
+    assert.deepEqual(second.read(),record)
+  } finally { second.unlock() }
+  assert.deepEqual(readdirSync(dir),['current.json'])
+})
+
 test('the data directory follows DSH_HOME consistently', () => {
   const old = process.env.DSH_HOME
   try {

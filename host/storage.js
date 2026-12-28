@@ -1,6 +1,7 @@
 import { closeSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { homedir } from 'node:os'
+import { threadId } from 'node:worker_threads'
 import { randomUUID } from 'node:crypto'
 import { isLanguage } from '../engine/source.js'
 
@@ -50,26 +51,67 @@ function validateRecord(record) {
   return record
 }
 
+const writer = id => id ? process.pid + ':' + id : String(process.pid)
+
+function owner(file) {
+  try { return readFileSync(file,'utf8') }
+  catch (error) { if (error.code !== 'ENOENT') throw error }
+}
+
+function abandoned(value) {
+  // Earlier versions recorded just the PID. Leave malformed locks alone.
+  const pid = Number(/^(\d+)(?::\d+)?$/.exec(value)?.[1])
+  if (!Number.isSafeInteger(pid) || pid <= 0) return false
+  try { process.kill(pid,0); return false }
+  catch (error) { return error.code === 'ESRCH' }
+}
+
+function takeLock(file) {
+  const prior = retryFileAccess(() => owner(file))
+  if (abandoned(prior)) {
+    // Two hosts can observe the same dead PID. Serialize removal and check
+    // again before unlinking. An interrupted recovery uses the same protocol.
+    const claim = file + '.recover'
+    takeLock(claim)
+    try {
+      if (retryFileAccess(() => owner(file)) === prior) retryFileAccess(() => unlinkSync(file))
+    } finally { retryFileAccess(() => unlinkSync(claim)) }
+  }
+  const handle = openSync(file,'wx',0o600)
+  try { writeFileSync(handle,writer(threadId)) }
+  catch (error) {
+    closeSync(handle)
+    retryFileAccess(() => unlinkSync(file))
+    throw error
+  }
+  closeSync(handle)
+}
+
+// A terminated Worker shares the still-live DSH PID. Only its parent can
+// confirm its exit. A different Worker in the same process may own the file.
+export function releaseExitedWorker(dir,id) {
+  if (!Number.isSafeInteger(id) || id <= 0) return
+  let file = join(dir,'writer.lock')
+  while (existsSync(file)) {
+    if (owner(file) === writer(id)) unlinkSync(file)
+    file += '.recover'
+  }
+}
+
 export function storeAt(dir) {
   mkdirSync(dir, { recursive: true, mode: 0o700 })
   const current = join(dir, 'current.json')
   const lock = join(dir, 'writer.lock')
   let locked = false
+  const ownsLock = () => locked && retryFileAccess(() => owner(lock)) === writer(threadId)
   return {
     lock() {
-      if (existsSync(lock)) {
-        const pid = Number(retryFileAccess(() => readFileSync(lock, 'utf8')))
-        if (Number.isSafeInteger(pid) && pid > 0) {
-          try { process.kill(pid, 0) } catch (error) {
-            if (error.code === 'ESRCH') retryFileAccess(() => unlinkSync(lock))
-          }
-        }
-      }
-      const handle = openSync(lock, 'wx', 0o600)
-      try { writeFileSync(handle, String(process.pid)); locked = true } finally { closeSync(handle) }
+      takeLock(lock)
+      locked = true
     },
     unlock() {
-      if (locked) { retryFileAccess(() => unlinkSync(lock)); locked = false }
+      if (ownsLock()) retryFileAccess(() => unlinkSync(lock))
+      locked = false
     },
     onlineBulletin() {
       const file = join(dir,'bulletin-preference.json')
@@ -83,7 +125,7 @@ export function storeAt(dir) {
       }
     },
     setOnlineBulletin(online) {
-      if (!locked || typeof online !== 'boolean') throw new Error('公告设置无效')
+      if (!ownsLock() || typeof online !== 'boolean') throw new Error('公告设置无效')
       atomic(join(dir,'bulletin-preference.json'),{online})
     },
     read() {
@@ -91,7 +133,7 @@ export function storeAt(dir) {
       return validateRecord(readJSON(current))
     },
     commit(record, previous) {
-      if (!locked) throw new Error('当前实例没有存档写入权')
+      if (!ownsLock()) throw new Error('当前实例没有存档写入权')
       validateRecord(record)
       const old = this.read()
       if (previous) atomic(join(dir, 'before-change.json'), validateRecord(previous))
