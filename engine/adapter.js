@@ -39,7 +39,7 @@ export function createAdapter(ctx, g, config, viewRandom = fn => fn()) {
   required(typeof ctx.ButtonModernHelper?.getSellTooltip === 'function', 'ButtonModernHelper.getSellTooltip')
   required(typeof ctx.EmbassyButtonHelper?.renderResourceChances === 'function', 'EmbassyButtonHelper.renderResourceChances')
   if (g.getFeatureFlag('QUEUE')) {
-    for (const method of ['getQueueElementControllerAndModel', 'getQueueOptions', 'toggleAlphabeticalSort']) {
+    for (const method of ['getQueueElementControllerAndModel', 'getQueueOptions', 'getQueueOptionsUnsorted', 'toggleAlphabeticalSort']) {
       required(typeof g.time.queue?.[method] === 'function', 'Queue.' + method)
     }
   }

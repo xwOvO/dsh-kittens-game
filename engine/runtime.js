@@ -221,7 +221,13 @@ export function boot(source, { save, language = 'zh', startup = true, bulletins,
         activeView = { tab: g.tabs[0]?.tabId ?? 'Bonfire' }
       }
     },
-    updateOptions: noop, renderFilters: noop,
+    updateOptions() {
+      // Both startup and in-page imports rebuild the Web theme selector.
+      // Older saves can lack themes that are now available by default.
+      if (!g.unlockedSchemes.includes(g.colorScheme) || !ui.allSchemes.includes(g.colorScheme)) g.colorScheme = 'default'
+      g.unlockedSchemes = [...new Set([...g.unlockedSchemes, ...ui.defaultSchemes])]
+    },
+    renderFilters: noop,
     notifyLogEvent: noop, renderConsoleLog: noop, displayAutosave: noop, observeCallback: noop,
     observeClear: noop, checkForUpdates() { signals.checkForUpdates = true }, pulse: noop, updateCalendar: noop
   }
@@ -253,8 +259,6 @@ export function boot(source, { save, language = 'zh', startup = true, bulletins,
     if (!storage[saveKey]) throw new Error(decoded ? '存档结构不完整或来自更新的引擎' : '无法解码原版存档')
   }
   if (g.load() === false || g.currentSaveIsBroken) throw new Error('原版引擎无法载入存档 · ' + (signals.lastError ?? ''))
-  g.unlockedSchemes = [...new Set([...ui.defaultSchemes, ...g.unlockedSchemes])]
-  if (!g.unlockedSchemes.includes(g.colorScheme) || !ui.allSchemes.includes(g.colorScheme)) g.colorScheme = 'default'
   if (startup) g.updateKarma()
   g.render()
   const math = runInContext('Math', ctx)
@@ -410,6 +414,40 @@ export function boot(source, { save, language = 'zh', startup = true, bulletins,
       if (failure || g.currentSaveIsBroken) throw new Error('原版引擎无法导入存档 · ' + (failure || signals.lastError || ''))
     },
     readSave: () => storage[saveKey],
+    resetCheckpoint() {
+      // Reset callbacks change the live game (including reserves and pause)
+      // before requesting a reload. Keep a way back if the host can't commit.
+      const save = this.checkpoint()
+      const previous = storage[saveKey]
+      const {isPaused,pauseTimestamp,ticksBeforeSave,undoChange,mobileSaveOnPause} = g
+      const {observeBtn,observeRemainingTime} = g.calendar
+      const {timestamp,queue} = g.time
+      const {alphabeticalSort} = queue
+      const furnace = g.time.getCFU('blastFurnace').isAutomationEnabled
+      const pending = g.challenges.challenges.filter(c=>c.pending)
+      return {save, restore() {
+        const reset = signals.saved
+        signals.reload = signals.saved = false
+        try {
+          g.mobileSaveOnPause = mobileSaveOnPause
+          if (!reset) return // Wipe only deleted the in-memory storage entry.
+          const data = g._parseLSSaveData(save)
+          data.time.timestamp = Date.now() // This is not time spent offline.
+          storage[saveKey] = JSON.stringify(data)
+          if (g.load() === false || g.currentSaveIsBroken) throw new Error('无法恢复重置前的进度')
+          Object.assign(g,{isPaused,pauseTimestamp,ticksBeforeSave,undoChange})
+          Object.assign(g.calendar,{observeBtn,observeRemainingTime})
+          g.time.timestamp = timestamp
+          queue.alphabeticalSort = alphabeticalSort
+          g.time.getCFU('blastFurnace').isAutomationEnabled = furnace
+          for (const challenge of pending) challenge.pending = true
+          g.render()
+        } finally {
+          if (previous === undefined) delete storage[saveKey]
+          else storage[saveKey] = previous
+        }
+      }}
+    },
     resumeAfterPrompt,
     finishTickOnClose() {
       // Don't write half of an update or accept an unanswered purchase on

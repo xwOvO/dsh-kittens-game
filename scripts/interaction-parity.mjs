@@ -595,6 +595,38 @@ async function queueConfirm({s,g,web,ui,same,frames}, mode, answers) {
 }
 
 try {
+  await pair(null,async ({g,web,ui,same}) => {
+    const save = advancedSave()
+    await web.evaluate(save => game._loadSaveJson(save,()=>{}),save)
+    await ui.locator('.kg-menu button').nth(1).click()
+    await ui.locator('.kg-modal .kg-standard').nth(1).click()
+    await ui.locator('textarea[aria-label=import]').fill(save)
+    await ui.locator('.kg-modal input[type=checkbox]').check()
+    await ui.locator('.kg-modal .kg-standard').click()
+    await ui.locator('.kg-tabs button').nth(10).waitFor()
+    assert.deepEqual(await same(g=>g.ui.defaultSchemes.filter(k=>!g.unlockedSchemes.includes(k))),[])
+    await same(g=>{
+      g.isPaused=true
+      g.time.queue.queueItems=[]
+      g.time.queue.alphabeticalSort=false
+      g.ui.update()
+      return true
+    })
+    await web.locator('#queueLink').click()
+    await ui.locator('.kg-log nav button').nth(1).click()
+    // No round trip between choosing a type and pressing Add.
+    const enqueue = root => {
+      const type = root.querySelector('select')
+      type.value='chronoforge'
+      type.dispatchEvent(new Event('change',{bubbles:true}))
+      root.querySelector('button').click()
+    }
+    await web.locator('.queue-container').evaluate(enqueue)
+    await ui.locator('.kg-enqueue').evaluate(enqueue)
+    await until(()=>g.time.queue.queueLength()===1)
+    assert.deepEqual(await same(g=>g.time.queue.queueItems.map(i=>[i.type,i.name])),[['chronoforge','temporalBattery']])
+    console.log('Web and React agree on default themes after live import and immediate queue type change + Add.')
+  })
   await pair(advancedSave(),lateQuantities)
   for (const mode of ['heat','crystals','tears']) for (const disabled of [false,true]) {
     await pair(advancedSave(),pages=>retainedLinks(pages,mode,disabled))

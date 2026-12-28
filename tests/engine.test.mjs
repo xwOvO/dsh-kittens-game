@@ -248,8 +248,8 @@ test('queue validates target and count before removal', integration, t => {
   tick(12)
   const view = {queue:true}
   const q = s.state(view).queue
-  const id = q.options[0].id
-  const result = send('queue', {view, change:'add', type:q.source, id})
+  const [source] = q.sources
+  const result = send('queue', {view, change:'add', type:source.id, id:source.options[0].id})
   assert.equal(result.queue.length, 1)
   const remove = {view, change:'remove', index:0, ...result.queue.items[0]}
   assert.throws(() => send('queue', {...remove,count:22}))
@@ -265,7 +265,7 @@ test('a stage change invalidates an old purchase, sale or new queue item, not th
   Object.assign(g.opts,{noConfirm:true,hideSell:false})
   for (const name of ['catnip','wood','titanium']) Object.assign(g.resPool.get(name),{value:1000,maxValue:1000})
   const old=s.state(view)
-  const option=old.queue.options.find(o=>o.id==='pasture')
+  const option=old.queue.sources[0].options.find(o=>o.id==='pasture')
   const item=old.sections.flatMap(p=>p.items).find(i=>i.id===id)
   assert.equal(option.stage,0)
   assert.equal(item.stage,0)
@@ -281,7 +281,7 @@ test('a stage change invalidates an old purchase, sale or new queue item, not th
   assert.equal(ti.value,1000)
   assert.equal(pasture.val,0)
   assert.equal(g.time.queue.queueLength(),1)
-  const active=s.state(view).queue.options.find(o=>o.id==='pasture')
+  const active=s.state(view).queue.sources[0].options.find(o=>o.id==='pasture')
   assert.equal(active.stage,1)
   assert.equal(queue(active.stage).queue.length,2)
   buy(active.stage)
@@ -345,7 +345,9 @@ test('imports are validated in isolation, backups keep the previous save and sta
   const generation = s.generation
   const exported = s.execute({op:'export',generation})
   const before = writes.length
+  const localRevision = s.revision
   gather(2)
+  assert.throws(() => send('import',{confirmed:true,save:exported,localRevision}), /重新确认/)
   assert.throws(() => send('import', {confirmed:true, save:'{}'}), /存档/)
   assert.throws(() => send('import', {confirmed:true, save:'$badcode!'}), /存档/)
   assert.throws(() => send('import', {save:exported}))
@@ -392,6 +394,71 @@ test('reset and wipe require explicit answers and keep recoverable backups', int
     assert.equal(s.runtime.g.resPool.get('catnip').value, 0)
     assert.equal(s.runtime.g.opts.hodl, true)
     assert.equal(game(t, backup).s.runtime.g.resPool.get('catnip').value, 5)
+  }
+})
+
+test('unavailable storage leaves the clock and export running and retries only fresh progress', integration, t => {
+  const writes = []
+  let blocked = false
+  const {s,send,gather,tick} = game(t,undefined,record => {
+    if (blocked) throw new Error('disk unavailable')
+    writes.push(record)
+  })
+  const {g} = s.runtime
+  gather(2)
+  const {lastSaved} = send('save')
+  blocked = true
+  gather(3)
+  g.ticksBeforeSave = 1
+  tick(4)
+  assert.equal(g.ticks,4)
+  assert.equal(s.state().saveError,s.runtime.t('save.fail'))
+  assert.equal(s.lastSaved,lastSaved)
+  assert.throws(()=>send('save'),/无法保存/)
+  tick(2)
+  const save = s.execute({op:'export',generation:s.generation})
+  assert.equal(game(t,{save}).s.runtime.g.resPool.get('catnip').value,5)
+  assert.equal(writes.length,1)
+  blocked = false
+  gather(1)
+  tick(1)
+  assert.equal(writes.length,1)
+  assert.equal(send('save').saveError,undefined)
+  assert.equal(game(t,writes.at(-1)).s.runtime.g.resPool.get('catnip').value,6)
+})
+
+test('failed resets, wipes and challenge starts cannot replay on a later tick or destroy reserves', integration, t => {
+  for (const op of ['reset','wipe','challenge']) {
+    let blocked = true
+    const {s,send,tick} = game(t,{save:advancedSave()},() => {
+      if (blocked) throw new Error('backup failed')
+    })
+    const {g} = s.runtime
+    const {generation} = s
+    const view = {tab:'Challenges'}
+    if (op === 'challenge') send('act',{id:'challenge:anarchy',checked:true,view})
+    send('pause',{checked:true})
+    g.pauseTimestamp -= 600000
+    g.resPool.get('temporalFlux').value = 0
+    g.time.getCFU('blastFurnace').isAutomationEnabled = true
+    g.time.queue.alphabeticalSort = true
+    const read = () => [g.calendar.year,g.village.getKittens(),g.village.leader?.name,
+      g.time.getVSU('cryochambers').val,g.bld.get('chronosphere').val,g.challenges.reserves.reserveKittens.length,
+      g.challenges.getChallenge('anarchy').pending,g.time.getCFU('blastFurnace').isAutomationEnabled,
+      g.pauseTimestamp,g.isPaused,g.resPool.get('temporalFlux').value,g.time.queue.alphabeticalSort,g.ticksBeforeSave]
+    const before = read()
+    const start = op==='challenge' ? send('act',{id:'challenge:apply',selection:'anarchy',view}) : send(op)
+    const accept = response => send('answer',{id:response.prompt.id,accept:true})
+    const last = op === 'wipe' ? accept(start) : start
+    assert.throws(()=>accept(last),/backup failed/)
+    tick(2)
+    blocked = false
+    tick(2)
+    assert.equal(s.generation,generation)
+    assert.deepEqual(read(),before)
+    assert.equal(s.state().prompt,null)
+    send('save')
+    assert.equal(s.generation,generation)
   }
 })
 

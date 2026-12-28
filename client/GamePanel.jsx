@@ -67,12 +67,13 @@ function Header({ open, cloud }) {
         {energy && <span tabIndex={0} data-alert={energyAlert} {...hover('toolbar:energy')}>⚡︎ {energy}</span>}
         {sorrow && <span className={sorrowMax ? 'kg-stars' : ''} title={l['resources.sorrow.full']}>{sorrow}</span>}
         {state.calendar.ironWillEvent && <b data-event-alert="" title={l['calendar.msg.event']} aria-live="polite">[EVENT!]</b>}
-        <span role="status">{saved && l[state.saveKind === 'auto' ? 'ui.autosave.tooltip' : 'ui.save.tooltip']}</span>
+        <span role="status">{saved && !state.saveError && l[state.saveKind === 'auto' ? 'ui.autosave.tooltip' : 'ui.save.tooltip']}</span>
       </div>
       {state.cloud && <Cloud shown={cloud} open={open}/>}
     </div>
     <div className="kg-menu" data-web-keys="link"><Links>
-      <button onClick={() => send({ op: 'save' })}>{l['menu.save']}</button>
+      <button onClick={() => send({ op: 'save' })} title={state.saveError} className={state.saveError && 'kg-negative'}>
+        {l['menu.save']}{state.saveError && ' ⚠'}</button>
       <button onClick={() => open('options')}>{l['menu.options']}</button>
       <button onClick={() => send({ op: 'reset' })}>{l['menu.reset']}</button>
       <button onClick={() => send({ op: 'wipe' })}>{l['menu.wipe']}</button>
@@ -138,7 +139,10 @@ function Options({ theme, setHostTheme, close, cancel }) {
   const { state, send } = useContext(Game)
   const [mode, setMode] = useState('')
   const [save, setSave] = useState('')
-  const [confirm, setConfirm] = useState(false)
+  const [approval, setApproval] = useState()
+  const confirmed = approval?.generation === state.generation && approval?.revision === state.revision
+  const pendingFile = useRef(null)
+  const [fileState, setFileState] = useState('')
   const [copy, setCopy] = useState('')
   const [filename, setFilename] = useState('')
   const [loadingLanguage, setLoadingLanguage] = useState(false)
@@ -148,6 +152,29 @@ function Options({ theme, setHostTheme, close, cancel }) {
   const l = state.labels
   const en = !chinese(state.language)
   const update = (id,value) => send({op:'option',id,value})
+  function changeDraft(value) {
+    pendingFile.current = null
+    setFileState('')
+    setApproval()
+    setSave(value)
+  }
+  async function readFile(event) {
+    const file = event.target.files?.[0]
+    if (!file) return
+    event.target.value = '' // Allow retrying the same path after a read error.
+    pendingFile.current = file
+    setApproval()
+    setFileState('reading')
+    try {
+      const text = await file.text()
+      if (pendingFile.current === file) changeDraft(text)
+    } catch {
+      if (pendingFile.current === file) {
+        pendingFile.current = null
+        setFileState('error')
+      }
+    }
+  }
   function exportFilename(result) {
     const name = (result.exportName || opts.exportName || 'Kittens Game').replace(/[<>:"/\\|?*\x00-\x1f]/g,'-')
       .slice(0,180).replace(/[. ]+$/g,'')
@@ -197,20 +224,24 @@ function Options({ theme, setHostTheme, close, cancel }) {
   // over the dialog. Never send the import until the user submits it.
   if (state.prompt) return null
   const isImport = mode === 'import'
-  if (mode) return <Modal title={l['ui.option.' + mode + '.button']} close={() => setMode('')}>
+  if (mode) return <Modal title={l['ui.option.' + mode + '.button']} close={() => {
+    changeDraft('')
+    setMode('')
+  }}>
     {isImport && <p>{l['ui.option.import.warning']}</p>}
     <textarea aria-label={mode} autoFocus readOnly={!isImport} value={save} spellCheck={false}
       onFocus={event => { if (!isImport) event.target.select() }}
-      onChange={e => { setSave(e.target.value); setConfirm(false) }}/>
+      onChange={e => changeDraft(e.target.value)}/>
     {isImport ? <>
-      <input type="file" accept=".txt,.json,.sav" onChange={async e => {
-        const file = e.target.files?.[0]
-        if (file) { setSave(await file.text()); setConfirm(false) }
-      }}/>
-      <p><label><input type="checkbox" checked={confirm} onChange={e => setConfirm(e.target.checked)}/>
+      <input type="file" accept=".txt,.json,.sav" onChange={readFile}/>
+      {fileState === 'error' && <p role="alert">{en ? 'Could not read the file. The text above is unchanged.' : '无法读取文件，已保留上方的内容。'}</p>}
+      <p><label><input type="checkbox" disabled={!save.trim() || fileState === 'reading'} checked={confirmed}
+        onChange={e => setApproval(e.target.checked ? {generation:state.generation,revision:state.revision} : undefined)}/>
         {en ? 'Replace the plugin save after making a backup' : '备份并替换插件当前存档'}</label></p>
-      <button className="kg-standard" disabled={!save.trim() || !confirm}
-        onClick={async () => { if (await send({ op:'import', save, confirmed:true })) cancel() }}>{l['ui.option.import.button']}</button>
+      <button className="kg-standard" disabled={!confirmed}
+        onClick={async () => {
+          if (await send({op:'import',save,confirmed:true,localRevision:approval.revision})) cancel()
+        }}>{l['ui.option.import.button']}</button>
     </> : <div className="kg-actions">
       <button className="kg-standard" onClick={async () => {
         try { await navigator.clipboard.writeText(save); setCopy('✓') }

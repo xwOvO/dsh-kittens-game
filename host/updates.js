@@ -50,11 +50,11 @@ export function createUpdates(session, cloud) {
         exported = session.execute({...cmd,view})
       }
       if (session.pageGeneration !== page || cmd.pageGeneration && cmd.pageGeneration !== session.pageGeneration) {
-        view = { locale:view.locale }
+        view = {}
       }
       const key = JSON.stringify([view.tab || 'Bonfire', view.focus || '', !!view.totals,
         view.job || '', view.trait || '', view.sort || '', view.census || 0,
-        !!view.queue, view.queueType || '', view.queue ? view.locale || '' : '', !!view.options,
+        !!view.queue, !!view.options,
         ['Religion','Time','Trade'].includes(view.tab) ? paneKey(view.pane) : ''])
       if (generation !== session.generation) {
         views.clear()

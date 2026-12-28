@@ -185,17 +185,13 @@ function queueState(runtime, view) {
   if (!g.getFeatureFlag('QUEUE')) return null
   if (!view.queue) return { available: true }
   const q = g.time.queue
-  const sources = q.queueSourcesArr.filter(s => q.queueSources[s.name]).map(s => ({ id: s.name, label: plain(s.label) }))
-  const source = sources.find(s => s.id === view.queueType)?.id ?? sources[0]?.id
-  let entries = source ? q.getQueueOptions(source) : []
-  if (source && q.alphabeticalSort && typeof view.locale === 'string' && view.locale.length <= 64) {
-    // The original selector sorts using the browser's locale.
-    let collator
-    try { collator = new Intl.Collator(view.locale) } catch { /* Use the engine locale. */ }
-    if (collator) entries = q.getQueueOptionsUnsorted(source).sort((a,b) => collator.compare(a.label,b.label))
-  }
-  const options = entries.map(o => ({ id:o.name, label:plain(o.label),
-    ...(source === 'buildings' && {stage:buildingStage(g,o.name)}) }))
+  // Keep the two selectors in one frame. Switching types and immediately
+  // pressing Add must never enqueue an item from the previous type.
+  const sources = q.queueSourcesArr.filter(s => q.queueSources[s.name]).map(s => ({
+    id:s.name, label:plain(s.label),
+    options:q.getQueueOptionsUnsorted(s.name).map(o => ({ id:o.name, label:plain(o.label),
+      ...(s.name === 'buildings' && {stage:buildingStage(g,o.name)}) }))
+  }))
   let tip
   const items = q.queueItems.map((entry, index) => {
     if (!entry || typeof entry !== 'object') return { invalid:true, label:'???', focus:'queue:' + index + ':invalid' }
@@ -206,7 +202,7 @@ function queueState(runtime, view) {
     return item
   })
   return {
-    sources, source, options, sorted: !!q.alphabeticalSort, length: q.queueLength(), cap: q.cap,
+    sources, sorted: !!q.alphabeticalSort, length: q.queueLength(), cap: q.cap,
     title: t('queue.length.indicator', [q.queueLength(), q.cap]),
     items, tip
   }

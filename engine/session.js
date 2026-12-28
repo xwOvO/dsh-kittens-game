@@ -126,10 +126,21 @@ export class Session {
 
   save(data, kind = 'auto') {
     const record = this.record(this.runtime, data)
-    this.persist(record)
-    this.lastSaved = record.timestamp
-    this.saveKind = kind
     this.runtime.signals.saved = false
+    try { this.persist(record) }
+    catch (error) {
+      // A failed local write must not stop the clock or prevent exporting
+      // the in-memory game. The next save uses fresh data, never this blob.
+      if (!this.saveError) {
+        this.saveError = this.runtime.t('save.fail')
+        this.runtime.g.msg(this.saveError,'alert')
+      }
+      if (kind === 'manual' || kind === 'close') throw new Error(this.saveError,{cause:error})
+      return
+    }
+    this.saveError = undefined
+    this.lastSaved = record.timestamp
+    this.saveKind = kind === 'auto' ? 'auto' : 'manual'
   }
 
   // Only switch to a replacement after it has loaded, validated and saved.
@@ -139,6 +150,7 @@ export class Session {
       validatePanels(next)
       const record = this.record(next, next.readSave() ?? next.serialize())
       this.persist(record, previous)
+      this.saveError = undefined
       this.lastSaved = record.timestamp
       this.saveKind = 'manual'
       next.signals.saved = false
@@ -198,6 +210,7 @@ export class Session {
       this.runtime = next
     }
     this.lastSaved = record.timestamp
+    this.saveError = undefined
     this.saveKind = 'manual'
     this.runtime.signals.saved = false
     this.generation = randomUUID()
@@ -215,7 +228,7 @@ export class Session {
   advance() {
     const rt = this.runtime
     rt.g.tick()
-    if (rt.signals.reload) this.replace(rt.readSave(), rt.language, { previous: this.beforeReset })
+    if (rt.signals.reload) this.replace(rt.readSave(), rt.language)
     else if (rt.signals.saved) this.save(rt.readSave())
     if (this.proposal && this.proposal.expires <= Date.now()) this.proposal = null
   }
@@ -248,7 +261,8 @@ export class Session {
       }
     }
     return { ...state, generation: this.generation, pageGeneration:this.pageGeneration, revision: this.revision,
-      lastSaved: this.lastSaved, saveKind: this.saveKind, availableUpdate: this.availableUpdate, proposal: this.proposal }
+      lastSaved: this.lastSaved, saveKind: this.saveKind, saveError:this.saveError,
+      availableUpdate: this.availableUpdate, proposal: this.proposal }
   }
 
   // Host-only API. Automation can recommend one ordinary purchase for manual review.
@@ -353,7 +367,7 @@ export class Session {
     requireState(!signals.prompt || op === 'answer', '请先处理确认窗口')
     const resetAction = op === 'reset' || op === 'wipe' ||
       op === 'act' && ['reset:0', 'challenge:apply', 'challenge:ironWill'].includes(cmd.id)
-    let exported
+    let exported, beforeReset
     switch (op) {
       case 'act': this.act(cmd, view); break
       case 'review': {
@@ -377,6 +391,8 @@ export class Session {
       case 'export': exported = rt.exportSave(); break
       case 'import':
         requireState(cmd.confirmed === true && typeof cmd.save === 'string')
+        requireState(cmd.localRevision === undefined || cmd.localRevision === this.revision,
+          '本地进度已变化，请重新确认导入')
         this.importSave(cmd.save)
         break
       case 'language':
@@ -407,10 +423,10 @@ export class Session {
       case 'answer': {
         const prompt = signals.prompt
         requireState(prompt && prompt.id === cmd.id)
-        signals.prompt = null
         if (cmd.accept === true && prompt.backupOnAccept) {
-          this.beforeReset = this.record(rt, rt.checkpoint())
+          beforeReset = rt.resetCheckpoint()
         }
+        signals.prompt = null
         prompt.answer(cmd.accept === true, String(cmd.text || '').slice(0, 128))
         if (signals.prompt && prompt.backupOnAccept) signals.prompt.backupOnAccept = true
         if (!signals.prompt) rt.resumeAfterPrompt()
@@ -425,9 +441,15 @@ export class Session {
       if (!signals.prompt) {
         g.timer.updateScheduledEvents()
       }
-      if (signals.reload) this.replace(rt.readSave(), rt.language, { previous: this.beforeReset })
-      else if (signals.saved) this.save(rt.readSave(), 'manual')
-    this.beforeReset = undefined
+      if (signals.reload) {
+        const previous = beforeReset && this.record(rt,beforeReset.save)
+        try { this.replace(rt.readSave(),rt.language,{previous}) }
+        catch (error) {
+          beforeReset?.restore()
+          this.drainBacklog()
+          throw error
+        }
+      } else if (signals.saved) this.save(rt.readSave(), op === 'export' ? 'export' : 'manual')
     }
     countClicks()
     this.drainBacklog()
@@ -435,6 +457,6 @@ export class Session {
   }
 
   close() {
-    try { this.runtime.finishTickOnClose(); this.save() } finally { this.runtime.dispose() }
+    try { this.runtime.finishTickOnClose(); this.save(undefined,'close') } finally { this.runtime.dispose() }
   }
 }

@@ -550,18 +550,23 @@ export function Resources() {
 function Queue() {
   const { state, view, changeView, send, hover } = useContext(Game)
   const q = state.queue
+  const source = q.sources.find(s => s.id === view.queueType) ?? q.sources[0]
+  const options = useMemo(() => {
+    const list = source?.options ?? []
+    return q.sorted ? [...list].sort((a,b) => a.label.localeCompare(b.label)) : list
+  }, [source,q.sorted])
   // Web keeps the selected position when sorting changes the option order.
-  const index = view.queueIndex < q.options.length ? view.queueIndex : 0
-  const option = q.options[index]
-  const enqueue = e => send({ op:'queue', change:'add', type:q.source, id:option?.id, stage:option?.stage, ...modifiers(e) })
+  const index = view.queueIndex < options.length ? view.queueIndex : 0
+  const option = options[index]
+  const enqueue = e => send({ op:'queue', change:'add', type:source.id, id:option.id, stage:option.stage, ...modifiers(e) })
   return <div className="kg-queue">
     <div className="kg-enqueue">
-    <select value={q.source} onChange={e => changeView({ queueType:e.target.value, queueIndex:0 })} aria-label="类型">
+    <select value={source?.id ?? ''} onChange={e => changeView({ queueType:e.target.value, queueIndex:0 })} aria-label="类型">
       {q.sources.map(s => <option key={s.id} value={s.id}>{s.label}</option>)}
     </select>
     <select value={option ? index : ''} onChange={e => changeView({queueIndex:Number(e.target.value)})} aria-label="项目">
       {!option && <option value="">-</option>}
-      {q.options.map((o,i) => <option key={o.id} value={i}>{o.label}</option>)}
+      {options.map((o,i) => <option key={o.id} value={i}>{o.label}</option>)}
     </select>
     <button disabled={!option || q.length >= q.cap} onClick={enqueue}>{state.labels['queue.add']}</button>
     </div>

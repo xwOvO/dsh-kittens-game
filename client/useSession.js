@@ -11,9 +11,6 @@ const VIEW_FIELDS = {
 const viewStorageKey = 'dsh-kittens-game.view'
 const viewListeners = new Set()
 let sharedView = {}
-function defaultView() {
-  return { locale: Intl.Collator().resolvedOptions().locale }
-}
 function viewFields(stored) {
   const view = {}
   if (!stored || typeof stored !== 'object' || Array.isArray(stored)) return view
@@ -27,7 +24,7 @@ function notifyView(view) {
   for (const listener of [...viewListeners]) listener(view)
 }
 function restoreView() {
-  const view = defaultView()
+  const view = {}
   try {
     Object.assign(view, viewFields(JSON.parse(localStorage.getItem(viewStorageKey))))
   } catch { Object.assign(view, sharedView) }
@@ -115,14 +112,16 @@ export function useSession(request) {
         }
         const received = receiveFrame(previous, reply)
         const next = received.state
-        generation.current = next.generation
         if (mounted.current && command.view === viewRef.current) {
           if (read && received === previous) return reply
+          // A superseded view must not authorize clicks on the old UI to
+          // mutate a replacement save the player hasn't seen yet.
+          generation.current = next.generation
           frame.current = received
           if (pageGeneration.current && pageGeneration.current !== next.pageGeneration) {
             // Reset, wipe and language changes reload the original page.
             // Ordinary imports retain the selected tab, filters and queue.
-            viewRef.current = {locale:command.view.locale}
+            viewRef.current = {}
             setView(viewRef.current)
           } else if (command.view.tab && command.view.tab !== next.tab) {
             viewRef.current = { ...command.view, tab: next.tab, focus: '' }

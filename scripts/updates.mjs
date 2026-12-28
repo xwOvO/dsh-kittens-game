@@ -160,12 +160,53 @@ try {
     Object.assign(g.diplomacy.get('zebras'),{pinned:false,embassyLevel:1})
     lateSave = late.record().save
   } finally { late.runtime.dispose() }
+  // A confirmation in one pane belongs to the save shown in that pane.
+  // Keep its draft, but don't let an old approval overwrite an imported save.
+  await other.locator('.kg-menu button').nth(1).click()
+  await other.locator('.kg-modal .kg-standard').nth(1).click()
+  const draft = other.locator('textarea[aria-label=import]')
+  await draft.fill('unsubmitted draft')
+  const approved = other.locator('.kg-modal input[type=checkbox]')
+  await approved.check()
+  const file = other.locator('.kg-modal input[type=file]')
+  await file.evaluate(input => {
+    const files = new DataTransfer()
+    const unreadable = new File([''],'unavailable.txt')
+    unreadable.text = async () => { throw new DOMException('unavailable','NotReadableError') }
+    files.items.add(unreadable)
+    input.files = files.files
+    input.dispatchEvent(new Event('change',{bubbles:true}))
+  })
+  await other.locator('.kg-modal [role=alert]').waitFor()
+  assert.equal(await draft.inputValue(),'unsubmitted draft')
+  assert.equal(await approved.isChecked(),false)
+  await file.evaluate(input => {
+    const files = new DataTransfer()
+    const slow = new File([''],'slow.txt')
+    slow.text = () => new Promise(resolve => { input.finish = () => resolve('obsolete') })
+    files.items.add(slow)
+    input.files = files.files
+    input.dispatchEvent(new Event('change',{bubbles:true}))
+  })
+  assert.equal(await approved.isDisabled(),true)
+  await draft.fill('newer draft')
+  await file.evaluate(input => input.finish())
+  await approved.check()
   await page.locator('.kg-menu button').nth(1).click()
   await page.locator('.kg-modal .kg-standard').nth(1).click()
-  await page.locator('textarea[aria-label=import]').fill(lateSave)
+  await page.locator('.kg-modal input[type=file]').setInputFiles({
+    name:'late.txt', mimeType:'text/plain', buffer:Buffer.from(lateSave)
+  })
   await page.locator('.kg-modal input[type=checkbox]').check()
   await page.locator('.kg-modal .kg-standard').click()
   await Promise.all([page,other].map(p => p.locator('.kg-tabs button').nth(10).waitFor()))
+  assert.equal(await draft.inputValue(),'newer draft')
+  assert.equal(await approved.isChecked(),false)
+  assert.equal(await other.locator('.kg-modal .kg-standard').isDisabled(),true)
+  await other.keyboard.press('Escape')
+  await other.locator('.kg-flags').first().waitFor()
+  await other.keyboard.press('Escape')
+  await other.locator('.kg-modal').waitFor({state:'detached'})
   await other.locator('.kg-tabs button').nth(7).click()
   await other.locator('[data-action="time:0"]').waitFor()
   const rows = page.locator('.kg-resources tr .kg-res-name button')

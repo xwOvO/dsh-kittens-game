@@ -25,7 +25,7 @@ function setup(t, save) {
       frame = receiveFrame(frame, reply)
       const { state } = frame
       // Compare on the same tick, after serialization like the HTTP client.
-      const actualView = previous?.pageGeneration && previous.pageGeneration !== state.pageGeneration ? {locale:view.locale} : view
+      const actualView = previous?.pageGeneration && previous.pageGeneration !== state.pageGeneration ? {} : view
       assert.deepEqual(state,wire(s.state(actualView)))
       return {reply,state,previous}
     }
