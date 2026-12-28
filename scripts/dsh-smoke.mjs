@@ -10,6 +10,7 @@ import { advancedSave, source } from '../tests/source.mjs'
 import { visualRecord } from '../tests/reference.mjs'
 import { sourceDirectory } from '../host/upstream.js'
 import { Session } from '../engine/session.js'
+import { testConfig } from '../tests/cloud-fixture.mjs'
 import { assertPaint, expectBodyColor, mixedAliases, setAliases } from './theme-checks.mjs'
 
 async function compact(page, suffix = '') {
@@ -47,6 +48,38 @@ async function checkBackground(page) {
   await page.waitForFunction(({catnip,stock}) => Number(document.querySelector(catnip)?.innerText) > stock + 1,
     {catnip,stock}, {timeout:2500})
   console.log('DSH Web renderer frozen 10 s · background catnip',stock+' → '+await page.locator(catnip).first().innerText())
+}
+
+// Exercise the installed client and Worker. Only the hosted auth and
+// PostgREST transport are substituted, using the real SQL in a disposable DB.
+async function cloudBackup(page) {
+  const box = page.locator('.kg-cloud')
+  const toggle = () => page.locator('.kg-cloud-button').click()
+  const click = name => box.getByRole('button',{name,exact:true}).click()
+  await page.context().route(testConfig.url + '/auth/v1/authorize**',async route => {
+    const url = new URL(route.request().url())
+    const callback = new URL(url.searchParams.get('redirect_to'))
+    assert.equal(callback.origin,'http://127.0.0.1:47821')
+    callback.searchParams.set('code','mock-code')
+    const response = await fetch(callback,{redirect:'error'})
+    assert.ok(response.ok)
+    await route.fulfill({body:await response.text()})
+  })
+  await toggle()
+  await click('使用 GitHub 登录')
+  await click('创建存档')
+  await click('确定')
+  await box.getByText(/\[当前\]/).waitFor()
+  await page.keyboard.press('Escape')
+  return async () => {
+    await toggle()
+    await click('↓ 加载')
+    await click('确定')
+    await box.getByText('创建存档').waitFor()
+    await click('登出')
+    await box.getByText('使用 GitHub 登录').waitFor()
+    await page.keyboard.press('Escape')
+  }
 }
 
 async function concurrentGather(page) {
@@ -237,6 +270,8 @@ export async function smoke(dsh,env) {
   mkdirSync(fixture,{recursive:true})
   copyFileSync('tests/dsh-fixtures.mjs',join(fixture,'index.mjs'))
   copyFileSync('tests/offline-worker.mjs',join(fixture,'offline-worker.mjs'))
+  const cloudFixture = new URL('../tests/cloud-fixture.mjs',import.meta.url)
+  writeFileSync(join(fixture,'cloud-fixture.mjs'),'export { fakeSupabase } from '+JSON.stringify(cloudFixture.href))
   writeFileSync(join(fixture,'package.json'),JSON.stringify({name:'dsh-kittens-game-test',version:'0.0.0',type:'module',main:'index.mjs'}))
   writeFileSync(join(home,'test.yml'),'- insert:\n    - id: kittens-test\n      name: dsh-kittens-game-test\n')
   dsh.env.KITTENS_TEST_HOME = home
@@ -315,6 +350,7 @@ export async function smoke(dsh,env) {
     assert.ok(!existsSync(join(env.DSH_HOME,'dsh-kittens-game/writer.lock')))
     assert.ok(existsSync(join(sourceDirectory(join(env.DSH_HOME,'dsh-kittens-game')),'game.js')),
       'the verified source is cached in the user data directory')
+    writeFileSync(join(home,'dsh-kittens-game/supabase.json'),JSON.stringify(testConfig))
     await withPanel(dsh,env,browser,async (page,{open,game,tab}) => {
       const find = sel => page.locator(sel)
       await page.getByRole('tab',{name:'kittens'}).waitFor()
@@ -614,6 +650,7 @@ export async function smoke(dsh,env) {
       await find('[data-tab=Time]').click()
       const date=find('.kg-date')
       await date.filter({hasText:/\b110\b/}).waitFor()
+      const restore = await cloudBackup(page)
       await find('[data-link="chronoforge:1/useAllLink0"]').filter({hasText:'x2'}).click()
       await date.filter({hasText:/\b112\b/}).waitFor()
       assert.equal(await find('.kg-error').count(),0)
@@ -633,6 +670,17 @@ export async function smoke(dsh,env) {
       await solar.filter({hasText:'(1)'}).waitFor()
       assert.equal(await find('.kg-error').count(),0)
       console.log('DSH building stage verified · fresh post-upgrade click purchases one Solar Farm')
+      await restore()
+      await date.filter({hasText:/\b110\b/}).waitFor()
+      for (const [file,year,farms] of [['current.json',110,0],['before-change.json',112,1]]) {
+        const copy = new Session(source,readSave(file))
+        try {
+          assert.equal(copy.runtime.g.calendar.year,year)
+          assert.equal(copy.runtime.g.village.getKittens(),902)
+          assert.equal(copy.runtime.g.bld.get('pasture').val,farms)
+        } finally { copy.runtime.dispose() }
+      }
+      console.log('DSH cloud restore · local SQL and simulated OAuth · year 110 restored, year 112 and Solar Farm recoverable')
     })
     assert.equal(bulletinReads(),'GET\n','the opt-out prevents later reads across the restart and imports')
     console.log('Verified bulletin sync defaults on · one mocked request · opt-out persists after DSH restart and imports')

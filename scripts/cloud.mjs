@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, rmdirSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { launchBrowser } from './platform.mjs'
 import { preview } from './dev.mjs'
+import { Session } from '../engine/session.js'
 import { testConfig } from '../tests/cloud-fixture.mjs'
 import { source } from '../tests/source.mjs'
 
@@ -110,16 +111,31 @@ try {
   await manage()
   await shot('history')
   await panel.locator('tr').filter({hasText:'v1'}).getByRole('button',{name:'↓ 加载'}).click()
+  // Prevent the pre-load backup from being committed on disk. The game
+  // must remain playable and the same history version must still load.
+  const blocker = join(dir,'before-change.json')
+  mkdirSync(blocker)
+  await click('确定')
+  await panel.getByRole('alert').filter({hasText:'已取消加载'}).waitFor()
+  assert.equal(await catnip(),2)
+  rmdirSync(blocker)
   await click('确定')
   await panel.getByText('创建存档').waitFor()
   assert.equal(await catnip(),1)
   assert.equal(await panel.getByRole('checkbox').count(),0)
-  const record = key => JSON.parse(save(key)).save
-  assert.notEqual(record('before-change'),record('current'))
+  const restoredStock = key => {
+    const copy = new Session(source,JSON.parse(save(key)))
+    try { return copy.runtime.g.resPool.get('catnip').value }
+    finally { copy.runtime.dispose() }
+  }
+  assert.equal(restoredStock('before-change'),2)
+  assert.equal(restoredStock('current'),1)
   await panel.getByRole('button',{name:'↓ 加载'}).first().click()
   await click('确定')
   await panel.getByText('Winter [当前]').waitFor()
   assert.equal(await catnip(),2)
+  assert.equal(restoredStock('before-change'),1)
+  assert.equal(restoredStock('current'),2)
   await click('登出')
   await panel.getByText('使用 GitHub 登录').waitFor()
   for (const key of ['before-change','current']) assert.doesNotMatch(save(key),/fixture-access|fixture-refresh|test-saves/)
