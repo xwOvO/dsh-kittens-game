@@ -487,7 +487,9 @@ try {
   await uranium.focus()
   await uranium.click({button:'right'})
   await detail.locator('.kg-pair b').filter({hasText:/uranium/i}).waitFor()
-  assert.ok(await detail.locator('.kg-pair').count() > 8)
+  // The stock label is also present in the immediate fallback. Wait for
+  // the Worker's production breakdown before checking the ninth row.
+  await detail.locator('.kg-pair').nth(8).waitFor()
   await page.keyboard.press('Escape')
   await detail.waitFor({state:'detached'})
   assert.equal(await uranium.evaluate(el=>el===document.activeElement),true)
