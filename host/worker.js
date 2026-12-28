@@ -8,7 +8,7 @@ import { readGoldPrice } from './market.js'
 
 const store = storeAt(workerData.dir)
 const shutdown = new AbortController()
-let timer, session, fatal, updates, starting, versionCheck, sourceRoot, cloud
+let timer, session, fatal, updates, starting, versionCheck, sourceRoot, cloud, firstTick
 let lastVersionCheck = 0
 const languageDownloads = new Map()
 
@@ -60,8 +60,12 @@ async function start() {
     shutdown.signal.throwIfAborted()
     session = new Session(source, record, (record, previous) => store.commit(record, previous),
       createBulletins(store,shutdown.signal), signal => readGoldPrice(AbortSignal.any([shutdown.signal, signal])))
+    session.automation.connect((event,goal) => {
+      if (!shutdown.signal.aborted) parentPort.postMessage({automation:{event,goal}})
+    })
     cloud = createCloud({session,dir:workerData.dir,signal:shutdown.signal,changed:() => updates.advance()})
     updates = createUpdates(session, cloud)
+    firstTick = Promise.withResolvers()
     timer = setInterval(() => {
       try {
         session.tick()
@@ -71,6 +75,11 @@ async function start() {
       } catch (error) {
         clearInterval(timer)
         fatal = error
+      }
+      firstTick.resolve()
+      if (!fatal && !cloud.state().busy && session.automation.goals.length) {
+        try { session.automation.observe() }
+        catch { console.warn('Kittens · 检查委托状态失败，请核对本地存档。') }
       }
     }, 1000 / session.runtime.g.ticksPerSecond)
   } catch (error) {
@@ -87,6 +96,7 @@ parentPort.on('message', async ({ seq, op, payload }) => {
       shutdown.abort()
       if (starting) await starting.catch(() => {})
       clearInterval(timer)
+      firstTick?.resolve()
       await Promise.allSettled([...languageDownloads.values(), versionCheck])
       try {
         if (session && !fatal) session.close()
@@ -105,7 +115,21 @@ parentPort.on('message', async ({ seq, op, payload }) => {
     }
     let value
     switch (op) {
+      case 'automation':
+        // A cold game initializes capacities and offline production on tick 1.
+        await firstTick.promise
+        shutdown.signal.throwIfAborted()
+        if (fatal) throw fatal
+        try { value = session.automation.request(payload,cloud.state().busy) }
+        finally { updates.advance() }
+        break
       case 'request':
+        if (payload.op === 'stopAutomation') {
+          try { session.automation.stop(payload.id,payload.generation) }
+          finally { updates.advance() }
+          value = updates.request({...payload,op:'state'})
+          break
+        }
         if (payload.op === 'cloud') {
           if (payload.clicks) session.execute({...payload,op:'clicks'})
           const extra = await cloud.run(payload)
@@ -129,6 +153,6 @@ parentPort.on('message', async ({ seq, op, payload }) => {
     }
     parentPort.postMessage({ seq, value })
   } catch (error) {
-    parentPort.postMessage({ seq, error: error.message || String(error), setup: error.setup })
+    parentPort.postMessage({ seq, error: error.message || String(error), setup: error.setup, code:error.code })
   }
 })

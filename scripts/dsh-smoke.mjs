@@ -292,9 +292,22 @@ export async function smoke(dsh,env) {
         await page.locator('.kg-root').waitFor({state:'detached'})
       }
       await open('B')
+      if (existsSync(join(home,'test-game-turns'))) console.log('Verified game turn discovery · Standard, PTC and unrelated sessions')
       const editor = page.locator('[data-composer-seat] [contenteditable=true]').first()
       await editor.fill('draft for B')
       await game()
+      if (existsSync(join(home,'test-automation'))) {
+        await page.locator('.kg-root footer').getByRole('button',{name:'Agent 委托 · 1'}).click()
+        const tasks = page.getByRole('dialog',{name:'Agent 委托 · 1'})
+        await tasks.getByText(/猫薄荷 ≥ 200/).waitFor()
+        await tasks.getByRole('button',{name:'取消委托'}).click()
+        await page.getByRole('dialog',{name:'Agent 委托 · 0'}).getByText(/已取消/).waitFor()
+        await page.keyboard.press('Escape')
+        const paused = join(home,'test-paused')
+        for (let i=0;i<100 && !existsSync(paused);i++) await delay(25)
+        assert.ok(existsSync(paused),'The DSH task must pause when cancelled in-game')
+        console.log('Verified Kittens preset isolation · inspect, approve, schedule, status and in-game cancellation')
+      }
       await page.locator('.kg-cloud-button').click()
       await page.locator('.kg-cloud').getByRole('button',{name:'使用 GitHub 登录'}).waitFor()
       await page.keyboard.press('Escape')

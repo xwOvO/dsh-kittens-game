@@ -1,5 +1,7 @@
 .kg-view { display: flex; flex: 1 1 0; min-width: 0; min-height: 0; overflow: hidden; width: 100%; }
 [data-conversation-scroll]:has(.kg-view) > [data-composer-seat] { display: none; }
+/* DSH 0.4 places the chat column's drag handles over the full-width game. */
+[data-conversation-content]:has(.kg-view) [data-width-handle] { pointer-events: none; }
 .kg-root {
   --kg-bg: var(--dsw-alias-bg-base, white);
   --kg-surface: var(--dsw-alias-bg-layer-1, white);

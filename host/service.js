@@ -3,7 +3,7 @@ import { dataDirectory, releaseExitedWorker } from './storage.js'
 
 export const endpoint = 'kittens/run'
 
-export function createService({ dir = dataDirectory(), source, workerFactory } = {}) {
+export function createService({ dir = dataDirectory(), source, workerFactory, onAutomation } = {}) {
   let worker, sequence = 0, closed = false
   const waiting = new Map()
   function fail(error) {
@@ -18,10 +18,14 @@ export function createService({ dir = dataDirectory(), source, workerFactory } =
       worker = workerFactory ? workerFactory({ dir, source }) : new Worker(new URL('./worker.js', import.meta.url), {
         workerData: { dir, source }, execArgv: [], resourceLimits: { maxOldGenerationSizeMb: 256 }
       })
-      worker.on('message', ({ seq, error, value, setup }) => {
+      worker.on('message', ({ seq, error, value, setup, automation, code }) => {
+        if (automation) {
+          if (!closed) onAutomation?.(automation)
+          return
+        }
         const item = waiting.get(seq)
         waiting.delete(seq)
-        if (error) item?.reject(Object.assign(new Error(error), { setup }))
+        if (error) item?.reject(Object.assign(new Error(error), { setup, code }))
         else item?.resolve(value)
       })
       worker.on('error', fail)
@@ -40,6 +44,8 @@ export function createService({ dir = dataDirectory(), source, workerFactory } =
     })
   }
   return {
+    // Only used by the local DSH tool adapter, never provided on ctx.kittens.
+    automation: (command, owner, args, delivery) => send('automation',{command,owner,args,delivery}),
     agent: {
       inspect: tab => send('inspect', tab),
       propose: suggestion => send('propose', suggestion)

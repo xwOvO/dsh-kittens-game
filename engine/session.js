@@ -1,11 +1,12 @@
 import { randomUUID } from 'node:crypto'
 import { boot } from './runtime.js'
 import { catalog } from './catalog.js'
-import { inventory, settings, snapshot } from './snapshot.js'
+import { automationPanel, inventory, settings, snapshot } from './snapshot.js'
 import { isLanguage } from './source.js'
 import { identity } from './census.js'
 import { buildingStage, paneKey } from './adapter.js'
 import { setChecked } from './definitions.js'
+import { Automation } from './automation.js'
 
 function requireState(ok, reason = '操作已过期或当前不可用') {
   if (!ok) throw new Error(reason)
@@ -114,13 +115,15 @@ export class Session {
     this.backlog = 0
     this.quantities = new Map()
     this.navigation = new Map()
+    this.automation = new Automation(this,record)
     this.runtime.signals.saved = false
   }
 
-  record(runtime = this.runtime, data = runtime.serialize()) {
+  record(runtime = this.runtime, data = runtime.serialize(), keepGoals = runtime === this.runtime) {
+    const automation = keepGoals && this.automation.record()
     return {
       timestamp: Date.now(), version: this.source.version.version, digest: this.source.digest,
-      language: runtime.language, save: data
+      language: runtime.language, save: data, ...(automation && { automation })
     }
   }
 
@@ -144,11 +147,11 @@ export class Session {
   }
 
   // Only switch to a replacement after it has loaded, validated and saved.
-  replace(save, language, { previous } = {}) {
+  replace(save, language, { previous, keepGoals = false } = {}) {
     const next = boot(this.source, { save, language, bulletins:this.bulletins, readGold:this.readGold })
     try {
       validatePanels(next)
-      const record = this.record(next, next.readSave() ?? next.serialize())
+      const record = this.record(next, next.readSave() ?? next.serialize(),keepGoals)
       this.persist(record, previous)
       this.saveError = undefined
       this.lastSaved = record.timestamp
@@ -160,6 +163,7 @@ export class Session {
     }
     this.runtime.dispose()
     this.runtime = next
+    if (!keepGoals) this.automation.reset()
     // A Web reload discards the old Worker's queued ticks. Cancelling a
     // prompt or continuing on the same page still drains them as usual.
     this.backlog = 0
@@ -212,6 +216,7 @@ export class Session {
     this.lastSaved = record.timestamp
     this.saveError = undefined
     this.saveKind = 'manual'
+    this.automation.reset()
     this.runtime.signals.saved = false
     this.generation = randomUUID()
     this.proposal = null
@@ -262,19 +267,20 @@ export class Session {
     }
     return { ...state, generation: this.generation, pageGeneration:this.pageGeneration, revision: this.revision,
       lastSaved: this.lastSaved, saveKind: this.saveKind, saveError:this.saveError,
-      availableUpdate: this.availableUpdate, proposal: this.proposal }
+      availableUpdate: this.availableUpdate, proposal: this.proposal,
+      ...(this.automation.goals.length && { automation:automationPanel(this.runtime,this.automation.goals) }) }
   }
 
   // Host-only API. Automation can recommend one ordinary purchase for manual review.
-  inspect(tab) {
+  inspect(tab, permitted = canPropose) {
     const { g } = this.runtime
-    const { page } = catalog(this.runtime, { tab }, canPropose)
+    const { page } = catalog(this.runtime, { tab }, permitted)
     return {
       schema: 1, generation: this.generation, revision: this.revision,
       tab: page.tab, tabs: page.tabs, tick: g.ticks, paused: g.isPaused,
       calendar: { year: g.calendar.year, day: g.calendar.day, season: g.calendar.getCurSeasonTitle() },
       resources: inventory(g),
-      choices: page.sections.flatMap(s => s.items).filter(item => canPropose(item.id))
+      choices: page.sections.flatMap(s => s.items).filter(item => permitted(item.id))
         .map(({ id, label, enabled, prices, stage }) => ({ id, label, enabled, prices, stage }))
     }
   }
@@ -304,7 +310,7 @@ export class Session {
     return true
   }
 
-  act(cmd, view) {
+  act(cmd, view, background = false) {
     const { actions, state } = snapshot(this.runtime, view)
     requireState(state.tab === view.tab || !view.tab)
     const run = actions.get(cmd.id)
@@ -323,7 +329,7 @@ export class Session {
     }
     // A delayed click can still be valid, but it must not activate the
     // tab the player has since left or affect its successor's link models.
-    if (view.tab && this.currentView(cmd,view)) this.runtime.selectView(view)
+    if (!background && view.tab && this.currentView(cmd,view)) this.runtime.selectView(view)
     const result = run(input(cmd))
     // A blocked policy only logs a message upstream; it does not fail the click.
     const cappedTears = cmd.id === 'religion:refineBtn' && result?.reason === 'already-bought'
@@ -332,7 +338,7 @@ export class Session {
 
   // Mutations are independent of the panel cache. Only an explicit export
   // returns data, which must stay out of all shared snapshots.
-  execute(cmd) {
+  execute(cmd, background = false) {
     const { view = {}, op } = cmd
     const rt = this.runtime
     const { g, signals } = rt
@@ -369,7 +375,7 @@ export class Session {
       op === 'act' && ['reset:0', 'challenge:apply', 'challenge:ironWill'].includes(cmd.id)
     let exported, beforeReset
     switch (op) {
-      case 'act': this.act(cmd, view); break
+      case 'act': this.act(cmd, view, background); break
       case 'review': {
         const p = this.proposal
         requireState(p && p.token === cmd.token && p.expires > Date.now())
@@ -397,7 +403,7 @@ export class Session {
         break
       case 'language':
         requireState(isLanguage(cmd.language))
-        if (cmd.language !== rt.language) this.replace(rt.readSave(), cmd.language, { previous:this.record(rt, rt.checkpoint()) })
+        if (cmd.language !== rt.language) this.replace(rt.readSave(), cmd.language, { previous:this.record(rt, rt.checkpoint()), keepGoals:true })
         break
       case 'filter': {
         const filter = g.console.filters[cmd.id]

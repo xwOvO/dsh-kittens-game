@@ -294,3 +294,29 @@ export function snapshot(runtime, view = {}) {
   }
   return { state, actions }
 }
+
+// A small, localized projection. Keep session IDs, scheduling receipts,
+// snapshots and the private Worker protocol out of browser frames.
+const goalLabels = {
+  active:['已授权','Authorized'], completed:['已完成','Completed'], cancelled:['已取消','Cancelled'],
+  missed:['已错过','Missed'], unavailable:['到点时条件不满足','Unavailable at the scheduled time'],
+  budget_exhausted:['已用完操作额度','Action limit reached'],
+  stage_changed:['建筑阶段已变化','Building stage changed'], uncertain:['请先核对存档','Check the save before retrying']
+}
+export function automationPanel({language},goals) {
+  const zh = ['zh','zht'].includes(language)
+  const count = goals.filter(g => g.status === 'active').length
+  const date = time => new Date(time).toLocaleString(zh ? 'zh-CN' : 'en')
+  return {
+    title:(zh ? 'Agent 委托' : 'Agent tasks') + ' · ' + count,
+    cancel:zh ? '取消委托' : 'Cancel',
+    hint:zh ? '投递记录和调度暂停状态请在 DSH 自动化任务中查看。' : 'Check the DSH schedule for delivery and pause status.',
+    rows:goals.map(({id,allow,targetValue,status,used,maxActions,last,at,everyMinutes}) => {
+      const interval = zh ? '每 ' + everyMinutes + ' 分钟' : 'Every ' + everyMinutes + ' min'
+      const title = allow[0].label + (targetValue ? ' ≥ ' + targetValue : '') + ' · ' + goalLabels[status][zh ? 0 : 1]
+      const limit = (zh ? '操作 ' : 'Actions ') + used + ' / ' + maxActions
+      const change = last ? '\n' + date(last.time) + ' · ' + last.label + ' × ' + last.count : ''
+      return {id,status,title,details:(at ? date(at) : interval) + ' · ' + limit + change}
+    })
+  }
+}

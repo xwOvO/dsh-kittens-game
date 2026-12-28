@@ -1,3 +1,29 @@
 - insert:
     - id: kittens
       name: 'dsh-kittens-game'
+    - id: preset-kittens
+      name: '@deepseek-ai/dsh-agent-preset'
+      config:
+        id: kittens
+        name: Kittens Game
+        description: Kittens Game · 游戏状态、操作和定时委托
+        order: 100
+        plugins:
+          - id: tool-registry-native
+            name: '@deepseek-ai/dsh-tool-registry-native'
+            config:
+              allow: [skill, kittens_inspect, kittens_act, kittens_goal]
+          - id: tool-skill
+            name: '@deepseek-ai/dsh-tool-skill'
+          - id: time-context
+            name: '@deepseek-ai/dsh-time-context'
+          - id: kittens-tools
+            name: 'dsh-kittens-game/agent'
+          - id: compaction
+            name: cordis:group
+            group: true
+            isolate:
+              compaction: true
+            config:
+              - id: compaction-basic
+                name: '@deepseek-ai/dsh-compaction-basic'

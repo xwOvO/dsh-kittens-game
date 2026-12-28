@@ -11,7 +11,9 @@ const bundle = 'dist/client.js'
 const release = [
   'LICENSE', 'README.md', 'README.zh.md', 'package.json', bundle, 'index.js', 'icon.svg', 'cordis.patch.yml',
   'supabase.sql', 'locale/en.json', 'locale/zh.json',
+  'skills/kittens-game/SKILL.md',
   'host/cloud.js', 'host/market.js', 'host/service.js', 'host/storage.js', 'host/supabase.js', 'host/supabase.json',
+  'host/schedule.js', 'host/intent.js', 'host/tools.js', 'engine/agent.js', 'engine/automation.js',
   'host/upstream.js', 'host/worker.js', 'host/updates.js',
   'engine/source.js', 'engine/runtime.js', 'engine/definitions.js', 'engine/adapter.js', 'engine/catalog.js',
   'engine/census.js', 'engine/details.js', 'engine/snapshot.js', 'engine/session.js'
@@ -19,12 +21,13 @@ const release = [
 const project = [
   ...release.filter(file => file !== bundle), '.github/workflows/ci.yml', '.github/workflows/publish.yml',
   '.gitattributes', '.gitignore',
-  'package-lock.json', 'CONTRIBUTING.md',
+  'package-lock.json', 'CONTRIBUTING.md', 'docs/dsh-automation.md',
   'client/Cloud.jsx', 'client/Controls.jsx', 'client/GamePanel.jsx', 'client/Records.jsx', 'client/navigation.js',
   'client/palette.js', 'client/patch.js', 'client/plugin.jsx', 'client/style.css', 'client/theme.js', 'client/useSession.js',
   'scripts/actions.mjs', 'scripts/audit.mjs', 'scripts/browser.mjs', 'scripts/build.mjs', 'scripts/cloud.mjs', 'scripts/dev.mjs',
   'scripts/dsh-smoke.mjs', 'scripts/harness.mjs', 'scripts/parity.mjs', 'scripts/interaction-parity.mjs', 'scripts/platform.mjs',
   'scripts/profile.mjs', 'scripts/source.mjs', 'scripts/theme-checks.mjs', 'scripts/updates.mjs', 'scripts/visual.mjs',
+  'tests/automation.test.mjs', 'tests/tools.test.mjs',
   'tests/cloud.test.mjs', 'tests/cloud-db.test.mjs', 'tests/cloud-fixture.mjs', 'tests/compat.test.mjs',
   'tests/dsh-fixtures.mjs', 'tests/engine.test.mjs', 'tests/host.test.mjs', 'tests/market.test.mjs', 'tests/offline-worker.mjs',
   'tests/parity.test.mjs', 'tests/performance.test.mjs', 'tests/platform.test.mjs', 'tests/protocol.test.mjs',

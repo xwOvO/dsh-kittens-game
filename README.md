@@ -17,6 +17,12 @@ You can also ask an agent in Creator mode to install it.
 
 Open the **kittens** tab. The plugin downloads the game files from the [original repository](https://github.com/nuclear-unicorn/kittensgame), verifies them, and runs them from a local cache.
 
+### Ask the agent to play
+
+In supported Standard or PTC sessions, try “Kittens Game, research Calendar” or “In Kittens Game, build one Amphitheatre at 8 pm”. Game tools appear only on matching turns. If DSH misses a request, start a new conversation with the **Kittens Game** preset.
+
+Once approved, scheduled actions use the shared save and return to the original conversation. Keep DSH running. Each wake-up may incur model costs. Check progress or cancel under **Agent tasks** in the game footer.
+
 ## Saves
 
 The plugin and the web game keep separate saves. The plugin supports imports, exports, and local backups.

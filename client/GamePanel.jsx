@@ -314,6 +314,19 @@ function Prompt() {
   </Modal>
 }
 
+function Automation({ close }) {
+  const { state:{automation}, send } = useContext(Game)
+  return <Modal title={automation.title} close={close} visualOnly>
+    {automation.rows.map(goal => <div className="kg-pair" key={goal.id}>
+      <p><strong>{goal.title}</strong><br/>{goal.details}</p>
+      {goal.status === 'active' && <div className="kg-actions">
+        <button className="kg-standard" onClick={() => send({op:'stopAutomation',id:goal.id})}>{automation.cancel}</button>
+      </div>}
+    </div>)}
+    <small>{automation.hint}</small>
+  </Modal>
+}
+
 function Proposal() {
   const { state, send } = useContext(Game)
   const p = state.proposal
@@ -475,6 +488,7 @@ export function GamePanel({ request }) {
           <Resources/><React.Fragment key={state.pageGeneration}><Main/><Log centered={centered} center={center}/></React.Fragment>
         </div>
         <footer><Links>
+          {state.automation && <button data-game-ui-only="" onClick={() => dialog('automation')}>{state.automation.title}</button>}
           <External href="https://wiki.kittensgame.com/">wiki</External>
           <External href="https://discord.gg/2arBf9K">Discord</External>
           <button onClick={() => dialog('credits')}>credits</button>
@@ -485,6 +499,7 @@ export function GamePanel({ request }) {
           visualOnly close={endReader}><TooltipReader id={target.id}/></Modal>}
         {modal === 'options' && <Options theme={activeTheme} setHostTheme={setHostTheme} close={() => dialog('')} cancel={() => dialog('', false)}/>}
         {state.prompt ? <Prompt key={state.prompt.id}/> :
+          modal === 'automation' ? state.automation && <Automation close={() => dialog('')}/> :
           modal && modal !== 'cloud' && modal !== 'options' && <Modal title={modal === 'app' ? state.labels['menu.getTheApp'] : 'Kittens Game'} close={() => dialog('')}>
             {modal === 'app' ? <Links>
               <External href="https://play.google.com/store/apps/details?id=com.nuclearunicorn.kittensgame">Android</External>

@@ -11,6 +11,11 @@
 !/README.md
 !/README.zh.md
 !/CONTRIBUTING.md
+!/docs/
+!/docs/dsh-automation.md
+!/skills/
+!/skills/kittens-game/
+!/skills/kittens-game/SKILL.md
 !/supabase.sql
 !/package.json
 !/package-lock.json
@@ -33,6 +38,8 @@
 
 !/engine/
 !/engine/adapter.js
+!/engine/agent.js
+!/engine/automation.js
 !/engine/catalog.js
 !/engine/census.js
 !/engine/definitions.js
@@ -45,7 +52,10 @@
 !/host/
 !/host/cloud.js
 !/host/market.js
+!/host/intent.js
+!/host/schedule.js
 !/host/service.js
+!/host/tools.js
 !/host/storage.js
 !/host/supabase.js
 !/host/supabase.json
@@ -76,6 +86,7 @@
 !/scripts/visual.mjs
 
 !/tests/
+!/tests/automation.test.mjs
 !/tests/cloud.test.mjs
 !/tests/cloud-db.test.mjs
 !/tests/cloud-fixture.mjs
@@ -95,4 +106,5 @@
 !/tests/source.mjs
 !/tests/storage.test.mjs
 !/tests/theme.test.mjs
+!/tests/tools.test.mjs
 !/tests/updates.test.mjs

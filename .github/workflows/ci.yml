@@ -97,13 +97,14 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # 0.3.x only; every version here passed npm run test:dsh.
+        # Retain the 0.3.x floor and exercise native tools and schedules on 0.4.
         dsh:
           - 0.3.0-alpha.1
           - 0.3.0-rc.1
           - 0.3.0-rc.2
           - 0.3.0-rc.3
           - 0.3.0-rc.4
+          - 0.4.0-rc.1
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
