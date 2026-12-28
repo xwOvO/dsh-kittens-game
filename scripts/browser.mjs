@@ -59,8 +59,9 @@ try {
   // Dispatch in one browser task so a poll cannot flush the first, UI-only
   // click between it and Save. The save handler runs before its own click
   // bubbles to the document counter, but after the first click has bubbled.
-  const savedClicks = page.waitForResponse(r => r.url().endsWith('/api/kittens/run') &&
+  const waitForSave = () => page.waitForResponse(r => r.url().endsWith('/api/kittens/run') &&
     r.request().postDataJSON()?.payload?.op === 'save')
+  const savedClicks = waitForSave()
   await page.evaluate(() => {
     document.querySelector('.kg-root').click()
     document.querySelector('.kg-menu button').click()
@@ -93,7 +94,10 @@ try {
   await find('.kg-log nav button').nth(1).click()
   await find('.kg-queue select').first().waitFor()
   await find('.kg-log nav button').first().click()
-  await find('.kg-menu button').first().click()
+  // The previous save notice may still be visible. Wait for this write to
+  // advance the revision before proposing an action against the saved game.
+  const [response] = await Promise.all([waitForSave(), find('.kg-menu button').first().click()])
+  assert.equal((await response.json()).result.ok,true)
   await find('.kg-summary [role=status]').filter({hasText:/./}).waitFor()
   const state = await host.agent.inspect('Bonfire')
   await host.agent.propose({...state, id:'gather',reason:'test'})
