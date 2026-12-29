@@ -21,11 +21,12 @@ test('the manifest declares a loadable DSH bundle and client entry', () => {
   assert.equal(pkg.dsh.bundle.patch, './cordis.patch.yml')
   assert.match(readFileSync(new URL('../cordis.patch.yml', import.meta.url), 'utf8'),
     new RegExp("name: '" + pkg.name + "'"))
+  assert.doesNotMatch(readFileSync(new URL('../cordis.patch.yml', import.meta.url), 'utf8'), /preset|\/agent/)
   assert.equal(pkg.dsh.client.platform, 'web')
   assert.equal(pkg.dsh.client.immediately, true)
   assert.ok(pkg.dsh.client.inject.includes('@deepseek-ai/dsh-client-connection'))
   assert.deepEqual(pkg.exports, {
-    '.': './index.js', './agent':'./host/tools.js', './client': './dist/client.js', './icon': './icon.svg',
+    '.': './index.js', './client': './dist/client.js', './icon': './icon.svg',
     './locale/*.json': './locale/*.json'
   })
   assert.equal(existsSync(new URL('../dist/client.js', import.meta.url)), true, 'run npm run build first')
@@ -56,7 +57,6 @@ test('DSH host entry registers a restricted service and its disposer unloads it'
   apply({
     effect: (fn, label) => { assert.match(label, /kittens/); cleanup = fn() },
     provide(name, api) {
-      if (name === 'kittensToolset') return assert.deepEqual(Object.keys(api),['mount'])
       assert.equal(name, 'kittens')
       agent = api
     },

@@ -17,11 +17,15 @@ You can also ask an agent in Creator mode to install it.
 
 Open the **kittens** tab. The plugin downloads the game files from the [original repository](https://github.com/nuclear-unicorn/kittensgame), verifies them, and runs them from a local cache.
 
-### Ask the agent to play
+### Schedule game tasks
 
-In supported Standard or PTC sessions, try “Kittens Game, research Calendar” or “In Kittens Game, build one Amphitheatre at 8 pm”. Game tools appear only on matching turns. If DSH misses a request, start a new conversation with the **Kittens Game** preset.
+Open **Agent tasks → New task** in the game footer. Describe your strategy, such as “Keep enough food for winter. Work toward Rocketry when supplies are stable. Stop once researched.” Choose a single time or a recurring interval. Select **Review permissions**, check your text and the scope, then select **Authorize and create**.
 
-Once approved, scheduled actions use the shared save and return to the original conversation. Keep DSH running. Each wake-up may incur model costs. Check progress or cancel under **Agent tasks** in the game footer.
+DSH creates a separate Standard session for each task on its first run. The plugin loads the [game Skill](./skills/kittens-game/SKILL.md) and three game tools only for verified task turns. The model reads your original strategy and live game state. It interprets your preferences and decides when to gather, refine, build, assign free kittens, hunt, research, craft, upgrade or wait. A one-time task runs one turn. Each turn allows up to 20 actions. Recurring tasks stop after at most 200 actions.
+
+Ordinary chats do not load the game Skill or tools. The plugin adds no preset. Manually created DSH schedules cannot authorize play. Strategies are stored locally and shared with the model in the task session at execution time. Keep sensitive information out of your strategy.
+
+Keep DSH running. Each check may use model credits, even while waiting for resources. The action limit does not cap the number of checks. Track progress or cancel under **Agent tasks**. Pause or resume delivery in DSH's automation page. Scheduled play requires scheduling and per-turn tool support, tested on DSH 0.4.0-rc.1.
 
 ## Saves
 

@@ -6,6 +6,7 @@ import { join } from 'node:path'
 import { Session } from '../engine/session.js'
 import { describeAction, researchActions } from '../engine/agent.js'
 import { createService, endpoint } from '../host/service.js'
+import { instruction, notifySchedule } from '../host/schedule.js'
 import { gameTools } from '../host/tools.js'
 import { offlineWorker } from './offline-worker.mjs'
 import { advancedSave, integration, source } from './source.mjs'
@@ -40,6 +41,148 @@ function advanced(t) {
   g.render()
   return {...ctx,theatre,rocket}
 }
+
+const strategy = '先照顾村民，冬天不要急着扩建。\n资源充足时再发展到火箭科技，按实际情况选择路线。'
+const freePlay = {strategy,everyMinutes:10}
+
+test('a free-form strategy exposes live facts and every supported catalog without assigning a target',integration,t => {
+  const {s,a,send,bind} = game(t)
+  s.tick()
+  const goal = bind(freePlay)
+  assert.equal(goal.noticeVersion,4)
+  assert.equal(goal.strategy,strategy)
+  assert.equal(goal.target,undefined)
+  assert.equal(goal.allow,undefined)
+  assert.ok(!instruction(goal).includes('村民'))
+  assert.throws(() => send('inspect',{goalId}),{code:'invalid_delivery'})
+  const receipt = delivery()
+  const inspect = args => send('inspect',{goalId,...args},receipt)
+  const state = inspect()
+  assert.equal(state.goal.round.remaining,20)
+  assert.equal(state.target,undefined)
+  assert.ok(state.choices.some(c => c.id === 'gather' && c.permitted && c.enabled))
+  assert.ok(state.village.jobs)
+  assert.ok(state.calendar.daysPerSeason > 0)
+  const rocket = inspect({target:'tech:rocketry',catalog:'tech'})
+  assert.equal(rocket.catalog['tech:rocketry'],rocket.target.label)
+  assert.ok(rocket.target.description && rocket.target.unlocks.tech.includes('oilProcessing'))
+  assert.ok(rocket.target.unlocksFrom.some(t => t.id === 'tech:electronics'))
+  assert.equal(rocket.target.researched,false)
+  assert.equal(inspect({target:'buildings:field'}).target.effects.catnipPerTickBase,0.125)
+  for (const catalog of ['buildings','upgrades','craft','job']) {
+    const entries = inspect({catalog}).catalog
+    assert.ok(Object.keys(entries).length > 0)
+    assert.ok(Object.keys(entries).every(id => id.startsWith(catalog+':') && id !== 'job:clear'))
+  }
+  assert.throws(() => inspect({catalog:'__proto__'}),{code:'invalid_arguments'})
+  assert.throws(() => inspect({target:'job:clear'}),{code:'unsupported_action'})
+  assert.throws(() => inspect({target:'reset:0'}),{code:'unsupported_action'})
+  assert.equal(s.revision,0)
+  assert.equal(a.goals[0].used,0)
+})
+
+test('verified strategy tools allow multiple choices, refresh the round and report model completion',integration,async t => {
+  const {s,send,bind,events} = game(t)
+  s.tick()
+  const goal = bind(freePlay)
+  const receipt = delivery(Date.now()-5000)
+  const schedule = {view:async () => ({id:scheduleId,target:{kind:'session',sessionId:owner},kind:'every',
+    everySeconds:600,prompt:instruction(goal),status:'active',lastDelivery:{messageId:receipt.messageId,
+      targetSessionId:owner,scheduledAt:new Date(receipt.time).toISOString()}})}
+  const tools = gameTools({get:() => schedule},(command,caller,args,proof) => {
+    assert.equal(caller,owner)
+    return send(command,args,proof)
+  })
+  const exec = {agent:{session:{id:owner,seq:2,readEvents:async () => [
+    {type:'turn/start'},{type:'user/message',data:{id:receipt.messageId,source:{kind:'schedule'}}}
+  ]}},signal:AbortSignal.timeout(2000)}
+  const call = async (name,args = {},error) => {
+    const value = await tools.find(t => t.name === 'kittens_'+name).execute({goalId,...args},exec)
+    if (error) assert.equal(value.code,error)
+    else assert.ok(value.ok,value.code)
+    return value.result
+  }
+  const {snapshot,goal:visible} = await call('inspect')
+  assert.equal(visible.strategy,strategy)
+  assert.equal(visible.scheduleId,undefined)
+  assert.equal(visible.strategyHash,undefined)
+  await call('act',{snapshot,id:'tech:rocketry'},'not_quoted')
+  await call('act',{snapshot,id:'job:clear'},'unsupported_action')
+  const gathered = await call('act',{snapshot,id:'gather',count:15})
+  assert.equal(gathered.count,15)
+  assert.equal(gathered.goal.strategy,undefined)
+  s.tick()
+  const next = await call('inspect',{tab:'Bonfire'})
+  assert.equal(next.goal.round.remaining,5)
+  const built = await call('act',{snapshot:next.snapshot,id:'buildings:field'})
+  assert.equal(built.after,1)
+  assert.equal(built.goal.status,'active')
+  const old = await call('inspect')
+  receipt.time += 1000
+  receipt.messageId = 'next'
+  await call('act',{snapshot:old.snapshot,id:'gather'},'stale_snapshot')
+  const status = await call('goal',{operation:'status'})
+  assert.equal(status.strategy,strategy)
+  assert.equal(status.round.remaining,20)
+  assert.equal((await call('inspect')).goal.round.used,0)
+  const done = await call('goal',{operation:'complete'})
+  assert.equal(done.used,16)
+  assert.equal(done.status,'completed')
+  assert.deepEqual(events,[['pause','completed']])
+  await call('inspect',{},'inactive_goal')
+})
+
+test('single strategy grants one verified turn with any number of actions up to its limit, including none',integration,t => {
+  let now = Date.now()
+  t.mock.method(Date,'now',() => now)
+  const due = now+60000
+  const at = new Date(due).toISOString()
+  const first = game(t), second = game(t)
+  for (const ctx of [first,second]) {
+    ctx.s.tick()
+    const goal = ctx.bind({strategy,at})
+    assert.equal(goal.maxActions,20)
+    assert.throws(() => ctx.send('inspect',{goalId},delivery()),{code:'not_due'})
+  }
+  now = due
+  const proof = delivery()
+  for (const count of [4,2]) {
+    const {snapshot} = first.send('inspect',{goalId},proof)
+    const result = first.send('act',{goalId,snapshot,id:'gather',count},proof)
+    assert.equal(result.count,count)
+    assert.equal(result.goal.status,'active')
+  }
+  assert.equal(first.send('end',{goalId},proof).status,'ended')
+  assert.equal(first.send('get',{goalId}).used,6)
+  assert.equal(second.send('end',{goalId},proof).used,0)
+  assert.equal(second.send('get',{goalId}).status,'ended')
+  assert.throws(() => first.send('inspect',{goalId},proof),{code:'inactive_goal'})
+})
+
+test('strategy saves restore only the approved text, timing and limits, including action receipts',integration,t => {
+  const {s,send,bind} = game(t)
+  s.tick()
+  for (const text of ['','  ','a'.repeat(4001),false,null,'a\x00b']) {
+    assert.throws(() => send('preview',{strategy:text,everyMinutes:5}),{code:'invalid_strategy'})
+  }
+  assert.throws(() => send('preview',{...freePlay,at:new Date(Date.now()+1e5).toISOString()}),{code:'invalid_time'})
+  const goal = bind(freePlay)
+  assert.throws(() => send('preview',freePlay),{code:'goal_exists'})
+  const proof = delivery()
+  const {snapshot} = send('inspect',{goalId},proof)
+  send('act',{goalId,snapshot,id:'gather',count:3},proof)
+  const record = JSON.parse(JSON.stringify(s.record()))
+  const restored = game(t,record).send('get',{goalId})
+  assert.equal(restored.strategy,strategy)
+  assert.equal(instruction(restored),instruction(goal))
+  assert.deepEqual(restored.round.counts,{gather:3})
+  assert.equal(restored.last.count,3)
+  for (const changes of [{strategy:'different'},{everyMinutes:1},{maxActions:500},{target:'gather'},{noticeVersion:3}]) {
+    const broken = structuredClone(record)
+    Object.assign(broken.automation.goals[0],changes)
+    assert.deepEqual(game(t,broken).send('list'),[])
+  }
+})
 
 test('inspect sees hidden technology, missing storage and the real unlock graph without page changes', integration, t => {
   const {s,send} = game(t)
@@ -221,17 +364,22 @@ test('the model sees compact research inspections, correct rate units and full p
   const {s,bind,inspect,act,send} = game(t)
   s.tick()
   const goal = bind({target:'tech:calendar',support:'research',everyMinutes:2,maxActions:50})
-  const tools = gameTools({get:() => undefined},(command,caller,args) => {
+  const receipt = delivery()
+  const schedule = {view:async () => ({id:scheduleId,target:{kind:'session',sessionId:owner},kind:'every',
+    everySeconds:120,prompt:instruction(goal),status:'active',lastDelivery:{messageId:receipt.messageId,
+      targetSessionId:owner,scheduledAt:new Date(receipt.time).toISOString()}})}
+  const tools = gameTools({get:() => schedule},(command,caller,args) => {
     assert.equal(caller,owner)
     return send(command,args)
   })
-  const exec = {agent:{session:{id:owner}},signal:AbortSignal.timeout(1000)}
+  const exec = {agent:{session:{id:owner,seq:2,readEvents:async () => [
+    {type:'turn/start'},{type:'user/message',data:{id:receipt.messageId,source:{kind:'schedule'}}}
+  ]}},signal:AbortSignal.timeout(1000)}
   const call = async (name,args) => {
     const value = await tools.find(t => t.name === 'kittens_'+name).execute(args,exec)
     assert.ok(value.ok,value.code)
     return value.result
   }
-  const receipt = delivery()
   act('gather',receipt,15)
   s.tick()
   act('buildings:field',receipt)
@@ -248,9 +396,6 @@ test('the model sees compact research inspections, correct rate units and full p
   assert.ok(rate > 0)
   assert.equal(compact.resources.find(r => r.id === 'catnip').perSecond,rate*raw.ticksPerSecond)
   assert.ok(JSON.stringify(compact).length < JSON.stringify(raw).length)
-  const [summary] = await call('goal',{operation:'list'})
-  assert.equal(summary.allowedCount,8)
-  assert.equal(summary.allow,undefined)
   const status = await call('goal',{operation:'status',goalId})
   assert.deepEqual(status.allow.map(a => a.id),goal.allow.map(a => a.id))
 })
@@ -584,4 +729,83 @@ test('real Worker starts headless, reopens durable goals, isolates RPC and honor
   assert.equal((await rpc({op:'stopAutomation',id:goalId,generation})).value.state.automation.rows[0].status,'cancelled')
   assert.equal(notices.at(-1).event,'pause')
   await assert.rejects(send('act',{...step,snapshot:fresh.snapshot},delivery()),{code:'inactive_goal'})
+})
+
+test('a panel can authorize a one-shot, restore its reservation cold, and cancel before first delivery', integration, async t => {
+  const dir = mkdtempSync(join(tmpdir(),'kittens-panel-'))
+  let row, paused = false
+  const schedule = {
+    async create({title,prompt,timing,target},actor) {
+      assert.equal(actor,undefined)
+      assert.equal(target.kind,'new_once')
+      assert.equal(timing.kind,'at')
+      row = {id:'dsh-schedule',status:'active',title,prompt,kind:'at',scheduledAt:timing.at,
+        target:{...target,sessionId:'dsh-owner'},updatedAt:'original'}
+      return row
+    },
+    view:async () => row,
+    edit:async change => {
+      assert.deepEqual(change,{id:row.id,action:'update',patch:{active:false},expectedUpdatedAt:'original'})
+      paused = true
+      return {status:'paused'}
+    }
+  }
+  const open = () => createService({dir,source:source.root,workerFactory:offlineWorker,getSchedule:() => schedule,
+    onAutomation:event => notifySchedule(schedule,event)})
+  let service = open()
+  t.after(async () => { await service.close(); rmSync(dir,{recursive:true,force:true}) })
+  const rpc = async (op,args = {}) => {
+    const res = await service.fetch(new Request('http://localhost/api/'+endpoint,{
+      method:'POST',headers:{'content-type':'application/json'},
+      body:JSON.stringify({type:'client-request',method:endpoint,rpcId:'1',payload:{after:'',pane:'pane',op,...args}})
+    }))
+    const {result} = await res.json()
+    assert.ok(result.ok,result.error?.message)
+    return result.value
+  }
+  const {generation,automation} = (await rpc('state')).state
+  assert.deepEqual(automation.rows,[])
+  const {options} = (await rpc('automationOptions',{generation})).delegation
+  assert.deepEqual(options,{maxLength:4000,maxSteps:20,maxActions:200})
+  const at = new Date(Date.now()+3600000).toISOString()
+  const draft = {strategy,at}
+  const {review} = (await rpc('previewAutomation',{generation,draft})).delegation
+  assert.equal(review.strategy,strategy)
+  assert.equal(review.maxActions,20)
+  assert.equal(row,undefined)
+  assert.equal(review.allow,undefined)
+  assert.equal(review.at,at)
+  assert.equal(row,undefined)
+  const submit = {generation,token:review.token,confirmed:true}
+  const created = await rpc('createAutomation',submit)
+  assert.equal(created.delegation.created,true)
+  assert.equal(row.scheduledAt,at)
+  assert.ok(!JSON.stringify(created).includes('dsh-owner'))
+  assert.ok(!JSON.stringify(created).includes('dsh-schedule'))
+  assert.equal((await rpc('createAutomation',submit)).delegation.error,'preview_expired')
+  assert.equal((await rpc('previewAutomation',{generation,draft,pane:'other'})).delegation.error,'goal_exists')
+  const [{id}] = created.state.automation.rows
+  assert.equal(service.bindings()[0].id,id)
+  await service.close()
+  service = open()
+  const [restored] = service.bindings()
+  assert.equal(restored.id,id)
+  assert.equal(row.prompt,instruction(restored))
+  const state = (await rpc('state')).state
+  assert.notEqual(state.generation,generation)
+  assert.equal(state.automation.rows[0].status,'active')
+  await rpc('stopAutomation',{id,generation:state.generation})
+  assert.deepEqual(service.bindings(),[])
+  assert.equal(paused,true)
+})
+
+test('legacy goals remain visible for cancellation without adding a new chat preset', integration, t => {
+  const {s,bind} = game(t)
+  bind(stock)
+  const record = s.record()
+  record.automation.goals[0].noticeVersion = 2
+  const restarted = game(t,record)
+  const panel = restarted.s.state().automation
+  assert.match(panel.rows[0].details,/旧版委托|Legacy task/)
+  assert.equal(restarted.a.stop(goalId,restarted.s.generation).status,'cancelled')
 })

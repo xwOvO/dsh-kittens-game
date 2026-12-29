@@ -14,9 +14,10 @@ assert.ok(source, 'A full pinned Web checkout is required')
 const bundle = (await build({stdin:{contents:`
   import React from 'react';import {createRoot} from 'react-dom/client';
   import {GamePanel} from './client/GamePanel.jsx';
+  import css from './client/style.css';
   const root = createRoot(document.querySelector('main'))
   let mount = 0
-  window.remount = () => root.render(React.createElement(GamePanel,{key:++mount,request:window.bridge}))
+  window.remount = () => root.render(React.createElement(GamePanel,{key:++mount,request:window.bridge,css}))
   window.remount()
 `,resolveDir:process.cwd()},loader:{'.css':'text'},write:false,bundle:true,platform:'browser',define:{'process.env.NODE_ENV':'"production"'}})).outputFiles[0].text
 const browser = await launchBrowser()

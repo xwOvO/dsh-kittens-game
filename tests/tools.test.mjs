@@ -1,31 +1,41 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { GameError } from '../engine/agent.js'
-import { registerGameTools } from '../host/tools.js'
+import { gameTools } from '../host/tools.js'
 import { gameMessage, enableGameTurns } from '../host/intent.js'
-import { createSchedule, deliveryFor, notifySchedule, scheduleState } from '../host/schedule.js'
+import { panelRequests } from '../host/panel.js'
+import { instruction, createSchedule, deliveryFor, notifySchedule, scheduleState } from '../host/schedule.js'
 
 const message = (text,kind='user') => ({source:{kind},content:[{type:'text',text}]})
 
-test('only short explicit game requests or DSH game deliveries trigger discovery', () => {
-  for (const text of ['帮我发展火箭科技','帮我发展历法科技。','请帮我研究农业科技','取消历法委托',
-    'Kittens Game，今晚八点帮我建一座剧院','今晚八点帮我建设一下剧院','20:00帮我建一座剧场',
-    '猫国建设者里帮我收菜','In Kittens Game, research Calendar']) {
-    assert.equal(gameMessage(message(text)),true,text)
+const bound = {noticeVersion:3,id:'goal',target:'tech:calendar',owner:'game',scheduleId:'schedule-1'}
+const reminder = (goal = bound) => 'schedule_id_json: '+JSON.stringify(goal.scheduleId)+
+  '\nreminder_prompt_json: '+JSON.stringify(instruction(goal))
+
+test('chat, manual schedules, altered tasks and copies never activate game discovery', () => {
+  for (const text of ['帮我研究火箭科技','请帮我发展历法科技','今晚八点帮我建一座剧院','查看农业委托',
+    'Kittens Game，帮我研究火箭科技','猫国建设者里帮我收菜','In Kittens Game, research Calendar',
+    reminder(),instruction(bound)]) {
+    for (const source of ['user','assistant','runtime-context','skill-catalog']) {
+      assert.equal(gameMessage(message(text,source),'game',() => [bound]),false,text)
+    }
   }
-  for (const text of ['帮我写一个火箭科技发展计划','帮我研究历法','帮我查火箭科技的新闻',
-    '我的目标是“帮我发展火箭科技”','帮我发展火箭科技，写一篇文章','Kittens Game 是什么',
-    '帮我发展火箭科技\n以下是示例','今晚八点去剧院','今晚八点帮我订剧场的票','Kittens Game 插件开发',
-    'Kittens Game，研究一下插件代码','Kittens Game, build a plugin']) {
-    assert.equal(gameMessage(message(text)),false,text)
-  }
-  for (const source of ['assistant','runtime-context','schedule','skill-catalog']) {
-    assert.equal(gameMessage(message('帮我发展火箭科技',source)),false)
-  }
-  const reminder = 'Kittens goal 00000000-0000-0000-0000-000000000000 (tech:calendar). Call kittens_inspect with this goalId.'
-  assert.equal(gameMessage(message(reminder)),false)
-  assert.equal(gameMessage(message(reminder,'schedule')),true)
-  assert.equal(gameMessage({source:{kind:'user'},content:[{type:'image'}]}),false)
+  assert.equal(gameMessage({source:{kind:'user'},get content() { assert.fail('read chat') }}),false)
+  let reads = 0
+  const match = (text,owner='game') => gameMessage(message(text,'schedule'),owner,() => { reads++; return [bound] })
+  assert.equal(match('Kittens Game，帮我发展火箭科技'),false)
+  assert.equal(match(instruction(bound)),false)
+  assert.equal(match('reminders_json: malformed Kittens goal '),false)
+  assert.equal(reads,0)
+  assert.equal(match(reminder(),'other'),false)
+  assert.equal(match(reminder({...bound,scheduleId:'manual-copy'})),false)
+  assert.equal(match(reminder({...bound,id:'unbound'})),false)
+  assert.equal(match(reminder().replace('calendar','rocketry')),false)
+  assert.equal(match(reminder()+'\nsource_input_json: "observed"'),true)
+  const batch = [{schedule_id:'other',reminder_prompt:instruction(bound)},
+    {schedule_id:bound.scheduleId,reminder_prompt:instruction(bound)}]
+  assert.equal(match('reminders_json: '+JSON.stringify(batch)),true)
+  assert.equal(match('reminders_json: '+JSON.stringify(batch.slice(0,1))),false)
 })
 
 test('on-demand discovery is scoped to the exact turn, respects restrictions and never starts the Worker', () => {
@@ -38,9 +48,9 @@ test('on-demand discovery is scoped to the exact turn, respects restrictions and
     tools:{include:r => { registry = r }, getRegistration:(name,agent) =>
       name === 'skill' ? {} : agent.denied === name ? undefined : registry.get(name,agent)}
   }
-  enableGameTurns(ctx,() => assert.fail('unexpected Worker request'))
+  enableGameTurns(ctx,() => assert.fail('unexpected Worker request'),() => [bound])
   const agent = id => {
-    const a = {session:{id},inbox:{nextTurn:[message('帮我发展历法科技')]},ctx:{preset:'standard',get:name => ({
+    const a = {session:{id},inbox:{nextTurn:[message(reminder(),'schedule')]},ctx:{preset:'standard',get:name => ({
       register:skill => {
         assert.equal(name,'skills')
         assert.equal(skill.name,'kittens-game')
@@ -53,7 +63,7 @@ test('on-demand discovery is scoped to the exact turn, respects restrictions and
   }
   const start = a => hooks['session/event'](a.session,{type:'turn/start'})
   const a = agent('game'), b = agent('ordinary')
-  b.inbox.nextTurn = [message('查询火箭发射时间')]
+  b.inbox.nextTurn = [message('Kittens Game，帮我研究火箭科技')]
   start(a)
   start(b)
   assert.deepEqual([...skills],['game'])
@@ -64,6 +74,10 @@ test('on-demand discovery is scoped to the exact turn, respects restrictions and
   hooks['session/event'](a.session,{type:'turn/end'})
   assert.equal(skills.size,0)
   assert.equal(registry.getAll(a).length,0)
+  a.inbox.nextTurn.push(message('帮我发展火箭科技'))
+  start(a)
+  assert.equal(skills.size,0)
+  a.inbox.nextTurn.pop()
   a.ctx.preset = 'chat'
   start(a)
   assert.equal(skills.size,0)
@@ -87,17 +101,18 @@ test('on-demand discovery is scoped to the exact turn, respects restrictions and
 })
 
 function fixture() {
-  const tools = new Map(), writes = [], approvals = [], edits = [], observations = []
+  const writes = [], edits = [], observations = [], creates = []
   const owner = 'local-session'
   const session = { id:owner, header:{delegationDepth:0}, seq:2, readEvents:async () => events }
   const events = [{type:'turn/start'},{type:'user/message',data:{id:'message',source:{kind:'schedule'}}}]
   const exec = { agent:{session}, callId:'call', signal:new AbortController().signal }
   const schedule = {
     async create({title,prompt,timing,target},caller) {
-      assert.equal(caller,owner)
-      assert.equal(target.sessionId,owner)
+      assert.equal(caller,undefined)
+      assert.deepEqual(target,{kind:'new_once',create:{agentPreset:'standard'}})
+      creates.push(prompt)
       const once = timing.kind === 'at'
-      return schedule.row = { title,prompt,kind:timing.kind,target,id:'task',updatedAt:'v1',
+      return schedule.row = { title,prompt,kind:timing.kind,target:{...target,sessionId:owner},id:'task',updatedAt:'v1',
         everySeconds:timing.every_seconds,scheduledAt:timing.at,status:once ? 'ended' : 'active',
         lastDelivery:{messageId:'message',targetSessionId:owner,scheduledAt:timing.at ?? new Date().toISOString()} }
     },
@@ -105,98 +120,171 @@ function fixture() {
     async edit(change,caller) { assert.equal(caller,owner); edits.push(change); return {status:'paused'} },
     async submit(id,data) { observations.push({id,...data}) }
   }
-  const services = { schedule, approval:{request:async a => { approvals.push(a); return 'allowed-once' }} }
-  const ctx = {tools:{register:tool => tools.set(tool.name,tool)},get:key => services[key]}
-  const spec = {target:'tech:rocketry',allow:[{id:'tech:rocketry',label:'火箭学'}],maxActions:4,
-    everyMinutes:5,reserves:[{id:'science',amount:10}],watch:{id:'blueprint',amount:125}}
-  const goal = {...spec,owner,id:'goal',scheduleId:'task',status:'active'}
+  const services = { schedule }
+  const spec = {noticeVersion:4,generation:'gen',saveId:'local-save',strategy:preview.draft.strategy,
+    strategyHash:'test-digest',maxActions:200,everyMinutes:5}
+  const legacy = {noticeVersion:3,generation:'gen',saveId:'local-save',target:'tech:rocketry',
+    allow:[{id:'tech:rocketry',label:'火箭学'}],maxActions:4,everyMinutes:5,
+    reserves:[{id:'science',amount:10}],watch:{id:'blueprint',amount:125}}
+  const goal = {...legacy,owner,id:'goal',scheduleId:'task',status:'active'}
   const send = async (command,sessionId,args,delivery) => {
+    if (command === 'preview') {
+      assert.equal(sessionId,'panel')
+      return structuredClone(spec)
+    }
     assert.equal(sessionId,owner)
-    if (command === 'preflight') return {label:'Field',id:args.id,count:1,prices:[{id:'catnip',amount:10}]}
     if (command === 'get') return goal
-    if (command === 'preview') return spec
     if (command === 'bind' && services.failBind) throw new GameError('scope_changed')
-    if (command === 'bind' || command === 'act') writes.push({command,args,delivery})
+    if (['bind','act','cancel'].includes(command)) writes.push({command,args,delivery})
     return {command,args}
   }
-  registerGameTools(ctx,send)
+  const tools = new Map(gameTools({get:key => services[key]},send).map(t => [t.name,t]))
+  const panel = panelRequests(() => services.schedule,send)
+  const request = args => panel({pane:'a',generation:'gen',...args})
   const call = (name,args) => tools.get('kittens_'+name).execute(args,exec)
-  return {tools,exec,session,events,services,approvals,goal,call,writes,edits,observations,schedule}
+  return {tools,exec,session,events,services,spec,goal,call,request,creates,writes,edits,observations,schedule}
 }
 
-test('tool boundary rejects untrusted identities, malformed input and missing approval', async () => {
-  const {tools,call,exec,session,services,writes} = fixture()
+test('scheduled tools cannot create goals, execute standalone or enter through a delegated Session', async () => {
+  const {tools,call,exec,session,services,writes,goal,schedule} = fixture()
   assert.deepEqual([...tools.keys()],['kittens_inspect','kittens_act','kittens_goal'])
-  const act = {snapshot:'snap',id:'gather'}
-  assert.ok((await call('inspect',{})).ok)
-  for (const args of [null,{}, {...act,delivery:{}},{...act,goalId:0},{...act,count:1.5},{...act,shift:true}]) {
+  await createSchedule(schedule,goal)
+  const act = {snapshot:'snap',id:'gather',goalId:'goal'}
+  for (const args of [null,{}, {snapshot:'snap',id:'gather'}, {...act,delivery:{}},{...act,goalId:0},
+    {...act,count:1.5},{...act,count:21},{...act,shift:true}]) {
     assert.equal((await call('act',args)).code,'invalid_arguments')
   }
-  assert.equal((await call('goal',{operation:'cancel'})).code,'invalid_arguments')
+  assert.equal((await call('inspect',{})).code,'invalid_arguments')
+  for (const operation of ['list','create','edit']) {
+    assert.equal((await call('goal',{operation,goalId:'goal'})).code,'invalid_arguments')
+  }
+  const inspect = () => call('inspect',{goalId:'goal'})
   session.header.delegationDepth = 1
-  assert.equal((await call('inspect',{})).code,'subagent_session')
+  assert.equal((await inspect()).code,'subagent_session')
   exec.agent.session = {}
-  assert.equal((await call('inspect',{})).code,'missing_session')
+  assert.equal((await inspect()).code,'missing_session')
   session.header.delegationDepth = 0
   exec.agent.session = session
-  services.approval.request = async () => 'rejected'
-  assert.equal((await call('act',act)).code,'approval_denied')
-  delete services.approval
-  assert.equal((await call('act',act)).code,'approval_unavailable')
+  assert.ok((await inspect()).ok)
+  assert.equal((await call('goal',{operation:'complete',goalId:'goal'})).code,'outside_goal')
   delete services.schedule
-  assert.equal((await call('goal',{operation:'create'})).code,'schedule_unavailable')
+  assert.equal((await inspect()).code,'schedule_unavailable')
   assert.deepEqual(writes,[])
 })
 
-test('provider errors and session content stay out of game tool output and schedule prompts', async () => {
-  const {call,services,exec,session,goal,schedule,tools} = fixture()
-  const marker = 'private_test_marker'
-  session.header.metadata = {credential:marker}
-  exec.agent.inbox = {nextTurn:[message(marker)]}
-  const fail = () => { throw Object.assign(new Error(marker),{code:marker}) }
-  const create = {operation:'create',target:goal.target,everyMinutes:5,maxActions:4}
-  const result = await call('goal',create)
-  assert.ok(result.ok)
-  assert.ok(!JSON.stringify([result,schedule.row]).includes(marker))
-  schedule.row = {...await createSchedule(schedule,goal,exec.signal),status:marker}
-  const status = {operation:'status',goalId:goal.id}
-  assert.equal((await call('goal',status)).result.schedule,'unavailable')
-  schedule.view = services.approval.request = fail
-  for (const args of [create,status]) {
-    const error = await call('goal',args)
-    assert.deepEqual(error,{ok:false,code:'game_error'})
-    assert.ok(!JSON.stringify(tools.get('kittens_goal').output.render(args,error)).includes(marker))
+test('a single strategy ends on its verified turn only, and the same session resumes without the skill',async () => {
+  const {exec,goal,schedule,services} = fixture()
+  const {agent} = exec
+  const at = new Date(Date.now()-100).toISOString()
+  Object.assign(goal,{noticeVersion:4,strategy:'等到食物充裕再建造',strategyHash:'test-hash',at})
+  const row = await createSchedule(schedule,goal)
+  let registry, skill
+  const hooks = {}, ended = []
+  const ctx = {
+    get:key => services[key], on:(name,handler) => { hooks[name] = handler },effect:fn => fn(),
+    agents:new Map([[goal.owner,agent]]),agentPresets:{composedPreset:() => 'standard'},
+    tools:{include:r => { registry = r },getRegistration:(name,a) => name === 'skill' ? {} : registry.get(name,a)}
   }
-  exec.signal = AbortSignal.abort(new Error(marker))
-  await assert.rejects(call('goal',create),{name:'AbortError',message:'Aborted'})
+  agent.ctx = {get:() => ({register:s => { skill=s; return () => { skill=undefined } }})}
+  agent.inbox = {nextTurn:[message(reminder(goal),'schedule')]}
+  enableGameTurns(ctx,async (command,owner,args,proof) => {
+    assert.equal(owner,goal.owner)
+    if (command === 'get') return goal
+    if (command === 'end') ended.push({args,proof})
+    return {goal,choices:[]}
+  },() => [goal])
+  const turn = type => hooks['session/event'](agent.session,{type:'turn/'+type})
+  turn('start')
+  assert.ok(skill.content.includes('goal.strategy'))
+  const read = () => registry.get('kittens_inspect',agent).execute({goalId:goal.id},exec)
+  row.status = 'active'
+  assert.equal((await read()).code,'not_due')
+  turn('end')
+  assert.equal(ended.length,0)
+  row.status = 'ended'
+  turn('start')
+  assert.equal((await read()).result.goal.strategy,goal.strategy)
+  assert.equal((await read()).ok,true)
+  turn('end')
+  assert.equal(skill,undefined)
+  assert.deepEqual(ended,[{args:{goalId:goal.id},proof:{scheduleId:goal.scheduleId,time:Date.parse(at),messageId:'message'}}])
+  agent.inbox.nextTurn = [message(reminder(goal))]
+  turn('start')
+  assert.equal(skill,undefined)
+  assert.equal(registry.getAll(agent).length,0)
+  turn('end')
+  assert.equal(ended.length,1)
 })
 
-test('approval identifies actual costs and scopes one task to the caller, cleanup uses edit CAS', async () => {
-  const {call,services,approvals,writes,edits,schedule} = fixture()
-  const act = {snapshot:'snap',id:'buildings:field'}
-  assert.ok((await call('act',act)).ok)
-  assert.match(approvals[0].reason,/10 catnip/)
-  assert.equal(approvals[0].callId,'call')
-  assert.equal(writes[0].command,'act')
-  const create = {operation:'create',target:'tech:rocketry',everyMinutes:5,maxActions:4}
-  assert.ok((await call('goal',create)).ok)
-  assert.match(approvals[1].reason,/tech:rocketry/)
-  assert.match(approvals[1].reason,/science ≥ 10/)
-  assert.equal(writes[1].args.scheduleId,'task')
-  assert.ok(schedule.row.prompt.includes(writes[1].args.goalId))
+const preview = {op:'previewAutomation',draft:{strategy:'食物充足再研究火箭学，保留冬粮。',everyMinutes:5}}
+const confirm = token => ({op:'createAutomation',token,confirmed:true})
+
+test('panel approval is single-use, tied to its pane, save and exact reviewed scope', async () => {
+  const {request,creates,spec,writes,schedule} = fixture()
+  for (const injected of [{owner:'other'},{target:'gather'},{allow:['gather']},{maxActions:1000},{prompt:'custom'}]) {
+    assert.equal((await request({...preview,draft:{...preview.draft,...injected}})).error,'invalid_scope')
+  }
+  const {review} = await request(preview)
+  assert.equal(review.strategy,spec.strategy)
+  assert.equal(review.target,undefined)
+  assert.equal(review.allow,undefined)
+  assert.equal(review.saveId,undefined)
+  assert.equal(review.generation,undefined)
+  for (const change of [{token:'made-up'},{pane:'other'},{confirmed:false},{generation:'other'},{draft:preview.draft}]) {
+    assert.equal((await request({...confirm(review.token),...change})).error,'preview_expired')
+  }
+  assert.equal(creates.length,0)
+  const [first,repeated] = await Promise.all([request(confirm(review.token)),request(confirm(review.token))])
+  assert.equal(first.created,true)
+  assert.equal(repeated.error,'preview_expired')
+  assert.equal(creates.length,1)
+  assert.equal(writes.length,1)
+  assert.equal(writes[0].args.scheduleId,'task')
+  assert.ok(schedule.row.prompt.includes(writes[0].args.goalId))
+  assert.ok(schedule.row.prompt.includes('skill kittens-game'))
+  assert.ok(!JSON.stringify(schedule.row).includes(spec.strategy))
   assert.equal(schedule.row.everySeconds,300)
+  const next = await request(preview)
+  spec.saveId = 'different'
+  assert.equal((await request(confirm(next.review.token))).error,'scope_changed')
+  assert.equal(creates.length,1)
+})
+
+test('a failed bind pauses the new reservation and provider errors do not leak', async () => {
+  const {request,services,edits,schedule,call,exec,session,goal} = fixture()
+  const marker = 'private_test_marker'
+  session.header.metadata = {credential:marker}
   services.failBind = true
-  assert.equal((await call('goal',create)).code,'scope_changed')
+  const create = async () => request(confirm((await request(preview)).review.token))
+  assert.equal((await create()).error,'scope_changed')
   assert.deepEqual(edits,[{id:'task',action:'update',patch:{active:false},expectedUpdatedAt:'v1'}])
+  await createSchedule(schedule,goal)
+  assert.ok(!JSON.stringify(schedule.row).includes(marker))
+  const fail = () => { throw Object.assign(new Error(marker),{code:marker}) }
+  schedule.view = schedule.create = fail
+  assert.deepEqual(await create(),{error:'schedule_failed'})
+  const status = {operation:'status',goalId:goal.id}
+  assert.deepEqual(await call('goal',status),{ok:false,code:'game_error'})
+  exec.signal = AbortSignal.abort(new Error(marker))
+  await assert.rejects(call('goal',status),{name:'AbortError',message:'Aborted'})
+  delete services.schedule
+  assert.equal((await request(preview)).error,'schedule_unavailable')
 })
 
 test('scheduled writes require the actual current turn, receipt, owner, timing and instruction', async () => {
-  const {schedule,goal,exec,events,writes,approvals,call} = fixture()
+  const {schedule,goal,exec,events,writes,call} = fixture()
   const row = await createSchedule(schedule,goal,exec.signal)
   const act = () => call('act',{snapshot:'snap',goalId:'goal',id:'tech:rocketry'})
   events[1].data.source.kind = 'user'
+  assert.equal((await call('inspect',{goalId:'goal'})).code,'scheduled_turn_required')
+  assert.equal((await call('goal',{operation:'cancel',goalId:'goal'})).code,'scheduled_turn_required')
   assert.equal((await act()).code,'scheduled_turn_required')
   events[1].data.source.kind = 'schedule'
+  events.push(...['runtime-context','skill-catalog'].map(kind => ({type:'user/message',data:{id:kind,source:{kind}}})))
+  assert.ok((await call('inspect',{goalId:'goal'})).ok)
+  events.push({type:'user/message',data:{id:'manual',source:{kind:'user'}}})
+  assert.equal((await act()).code,'scheduled_turn_required')
+  events.splice(2)
   events.push({type:'turn/end'},{type:'turn/start'})
   assert.equal((await act()).code,'scheduled_turn_required')
   events.pop()
@@ -221,7 +309,6 @@ test('scheduled writes require the actual current turn, receipt, owner, timing a
   assert.ok((await act()).ok)
   assert.equal(reads,2)
   assert.deepEqual(writes[0].delivery,{scheduleId:'task',time:Date.parse(row.lastDelivery.scheduledAt),messageId:'message'})
-  assert.equal(approvals.length,0)
 })
 
 test('one-shot needs an ended task and original due receipt, observations are best effort', async () => {
@@ -250,12 +337,15 @@ test('one-shot needs an ended task and original due receipt, observations are be
 test('current and prior reminders only match their own version and both activate the game turn', async () => {
   const {goal,schedule,exec} = fixture()
   const id = '11111111-1111-4111-8111-111111111111'
-  const original = {...goal,id}
+  const original = {...goal,id,noticeVersion:undefined}
   const current = {...original,noticeVersion:2}
   const old = await createSchedule(schedule,original,exec.signal)
   const row = await createSchedule(schedule,current,exec.signal)
   assert.ok(row.prompt.length < old.prompt.length)
-  for (const entry of [old,row]) assert.ok(gameMessage(message(entry.prompt,'schedule')))
+  for (const entry of [old,row]) entry.target = {kind:'session',sessionId:goal.owner}
+  for (const version of [original,current,goal]) {
+    assert.ok(gameMessage(message(reminder(version),'schedule'),goal.owner,() => [version]))
+  }
   assert.equal(await scheduleState(schedule,current),'active')
   assert.equal(await scheduleState(schedule,original),'changed')
   schedule.row = old
@@ -263,4 +353,13 @@ test('current and prior reminders only match their own version and both activate
   assert.equal(await scheduleState(schedule,current),'changed')
   schedule.row = {...row,prompt:row.prompt + ' extra instructions'}
   await assert.rejects(deliveryFor(schedule,current,exec),{code:'schedule_changed'})
+})
+
+test('abandoned previews expire even without changes to the save', async t => {
+  const {request,creates} = fixture()
+  const {review} = await request(preview)
+  const later = Date.now()+121000
+  t.mock.method(Date,'now',() => later)
+  assert.equal((await request(confirm(review.token))).error,'preview_expired')
+  assert.deepEqual(creates,[])
 })

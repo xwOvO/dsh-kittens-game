@@ -1,14 +1,25 @@
-import React, { useCallback, useLayoutEffect, useRef, useState } from 'react'
+import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { GamePanel } from './GamePanel.jsx'
 import { useHostPalette } from './theme.js'
 
 export const inject = ['slots', 'connection', 'uiConversation']
 const id = 'kittens'
+let stylesheet
 
 // The chat shortcut also works when an IME reports Backquote as a composition
 // key or sends a middle dot. Editable fields and modified shortcuts retain priority.
 function GameView({ request, back }) {
   const panel = useRef(null)
+  const [css,setCSS] = useState(stylesheet)
+  useEffect(() => {
+    if (css !== undefined) return
+    let mounted = true
+    request({op:'stylesheet',after:''}).then(text => {
+      if (typeof text === 'string' && text) stylesheet = text
+      if (mounted) setCSS(stylesheet || null)
+    }, () => { if (mounted) setCSS(null) })
+    return () => { mounted = false }
+  },[request,css])
   useLayoutEffect(() => {
     const node = panel.current
     const win = node.ownerDocument.defaultView
@@ -29,7 +40,10 @@ function GameView({ request, back }) {
     return () => win.removeEventListener('keydown', onKey, true)
   }, [back])
   return <div ref={panel} className="kg-view" data-conversation-composer-overlay="">
-    <GamePanel request={request}/>
+    {css ? <GamePanel request={request} css={css}/> : css === null ?
+      <button onClick={() => setCSS(undefined)}>{document.documentElement.lang?.startsWith('en') ?
+        'Could not load game styles. Retry' : '游戏样式加载失败，点击重试'}</button> :
+      <span role="status">Kittens Game…</span>}
   </div>
 }
 

@@ -658,6 +658,19 @@
 .kg-root .kg-connect .kg-directory { display: block; padding: 8px 10px; border: 1px solid var(--kg-rule); font-size: 13px; user-select: all; }
 .kg-root .kg-connect a { user-select: text; }
 .kg-root .kg-standard { padding: 4px 14px; border: 1px solid var(--kg-rule); border-radius: 3px; }
+.kg-root .kg-goal { font:14px/1.5 var(--kg-btn-font); }
+.kg-root .kg-goal fieldset { margin:0; padding:0; min-width:0; border:0; }
+.kg-root .kg-modal .kg-strategy textarea { display:block; min-height:6em; margin:6px 0; padding:8px; font:inherit; }
+.kg-root .kg-strategy-text { white-space:pre-wrap; overflow-wrap:anywhere; overflow:auto; max-height:25vh; margin:8px 0 16px; padding:10px; border:1px solid var(--kg-rule); }
+.kg-root .kg-goal .kg-pair p { overflow-wrap:anywhere; min-width:0; }
+.kg-root .kg-goal-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,205px),1fr)); gap:12px 18px; margin:14px 0; }
+.kg-root .kg-goal-grid label { display:grid; gap:4px; align-content:start; }
+.kg-root .kg-goal-grid :is(input,select) { min-width:0; width:100%; height:32px; }
+.kg-root .kg-goal .kg-actions { margin-bottom:0; }
+.kg-root .kg-goal .kg-actions:first-child { margin:0 0 14px; }
+.kg-root .kg-goal .kg-actions button:first-child { border-color:var(--kg-active); }
+.kg-root .kg-goal .kg-pair { align-items:center; flex-wrap:wrap; }
+.kg-root .kg-goal .kg-pair .kg-actions { margin:0 0 6px; }
 .kg-root .kg-modal p { white-space: pre-line; margin-block: 12px; }
 .kg-root .kg-modal textarea { width: 100%; resize: vertical; min-height: 175px; font: 12px/1.5 monospace; }
 .kg-root .kg-error { position: absolute; background: var(--kg-surface); padding: 10px; border: 1px solid var(--kg-danger); bottom: 25px; left: 20px; max-width: 90%; z-index: 10; }

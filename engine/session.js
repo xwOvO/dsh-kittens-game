@@ -268,7 +268,7 @@ export class Session {
     return { ...state, generation: this.generation, pageGeneration:this.pageGeneration, revision: this.revision,
       lastSaved: this.lastSaved, saveKind: this.saveKind, saveError:this.saveError,
       availableUpdate: this.availableUpdate, proposal: this.proposal,
-      ...(this.automation.goals.length && { automation:automationPanel(this.runtime,this.automation.goals) }) }
+      automation:automationPanel(this.runtime,this.automation.goals) }
   }
 
   // Host-only API. Automation can recommend one ordinary purchase for manual review.

@@ -1,6 +1,6 @@
 {
   "name": "dsh-kittens-game",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "private": false,
   "description": "Unofficial DeepSeek Harness plugin for Kittens Game with a native React interface and automatic first-run setup.",
   "license": "MIT",
@@ -24,7 +24,6 @@
   },
   "exports": {
     ".": "./index.js",
-    "./agent": "./host/tools.js",
     "./client": "./dist/client.js",
     "./icon": "./icon.svg",
     "./locale/*.json": "./locale/*.json"
@@ -45,11 +44,13 @@
   "files": [
     "index.js",
     "dist/client.js",
+    "dist/client.css",
     "icon.svg",
     "cordis.patch.yml",
     "skills/kittens-game/SKILL.md",
     "locale/en.json",
     "locale/zh.json",
+    "host/panel.js",
     "host/schedule.js",
     "host/intent.js",
     "host/service.js",

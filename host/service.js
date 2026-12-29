@@ -1,11 +1,13 @@
+import { readFile } from 'node:fs/promises'
 import { Worker } from 'node:worker_threads'
 import { GameError } from '../engine/agent.js'
-import { dataDirectory, releaseExitedWorker } from './storage.js'
+import { panelRequests } from './panel.js'
+import { dataDirectory, releaseExitedWorker, storeAt } from './storage.js'
 
 export const endpoint = 'kittens/run'
 
-export function createService({ dir = dataDirectory(), source, workerFactory, onAutomation } = {}) {
-  let worker, sequence = 0, closed = false
+export function createService({ dir = dataDirectory(), source, workerFactory, onAutomation, getSchedule } = {}) {
+  let css, routes, worker, sequence = 0, closed = false
   const waiting = new Map()
   function fail(error) {
     for (const item of waiting.values()) item.reject(error)
@@ -18,8 +20,10 @@ export function createService({ dir = dataDirectory(), source, workerFactory, on
       // (which can contain provider credentials) nor its Node startup flags.
       const options = { workerData:{dir,source}, env:{}, execArgv:[], resourceLimits:{maxOldGenerationSizeMb:256} }
       worker = workerFactory ? workerFactory(options) : new Worker(new URL('./worker.js', import.meta.url),options)
-      worker.on('message', ({ seq, error, value, setup, automation, code }) => {
+      worker.on('message', ({ seq, error, value, setup, automation, code, bindings }) => {
+        if (bindings) { routes = bindings; return }
         if (automation) {
+          if (automation.event === 'pause') routes = routes?.filter(r => r.id !== automation.goal.id)
           if (!closed) onAutomation?.(automation)
           return
         }
@@ -33,6 +37,7 @@ export function createService({ dir = dataDirectory(), source, workerFactory, on
       worker.on('exit', () => {
         try { releaseExitedWorker(dir,id) }
         catch { console.warn('游戏线程退出后无法清理存档锁') }
+        routes = undefined
         worker = null
         fail(new Error('游戏线程已退出'))
       })
@@ -43,9 +48,20 @@ export function createService({ dir = dataDirectory(), source, workerFactory, on
       worker.postMessage({ seq, op, payload })
     })
   }
+  const automation = (command, owner, args, delivery) => send('automation',{command,owner,args,delivery})
+  const panel = panelRequests(getSchedule,automation)
   return {
-    // Only used by the local DSH tool adapter, never provided on ctx.kittens.
-    automation: (command, owner, args, delivery) => send('automation',{command,owner,args,delivery}),
+    // Never expose these private adapters through ctx.kittens or a raw RPC.
+    automation,
+    bindings() {
+      // A reminder can arrive after a restart, before the first panel opens.
+      // Only a matching schedule envelope reaches this cold-start read.
+      if (!routes) {
+        const goals = storeAt(dir).read()?.automation?.goals
+        routes = Array.isArray(goals) ? goals.filter(g => g?.status === 'active' && !g.pending) : []
+      }
+      return routes
+    },
     agent: {
       inspect: tab => send('inspect', tab),
       propose: suggestion => send('propose', suggestion)
@@ -63,7 +79,16 @@ export function createService({ dir = dataDirectory(), source, workerFactory, on
       }
       let result
       try {
-        result = { ok: true, value: await send('request', body.payload) }
+        const cmd = body.payload
+        if (cmd.op === 'stylesheet') {
+          css ??= await readFile(new URL('../dist/client.css',import.meta.url),'utf8')
+          result = {ok:true,value:css}
+        } else if (['automationOptions','previewAutomation','createAutomation'].includes(cmd.op)) {
+          if (cmd.clicks) await send('request',{...cmd,op:'clicks'})
+          const delegation = await panel(cmd)
+          const frame = await send('request',{...cmd,op:'state'})
+          result = {ok:true,value:{...frame,delegation}}
+        } else result = { ok: true, value: await send('request',cmd) }
       } catch (error) {
         // DSH's Connection envelope validates `error.details` as an object and
         // drops every other failure field. Recovery information must live in

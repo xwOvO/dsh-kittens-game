@@ -395,6 +395,7 @@ async function compareFixture(stage, check) {
       if (!request.url().startsWith(host.origin+'/')) return r.abort()
       if (request.method() !== 'POST') return r.continue()
       const { payload } = request.postDataJSON()
+      if (payload.op === 'stylesheet') return r.continue()
       return r.fulfill({json:{result:{ok:true,value:frames.request(payload)}}})
     })
     await ui.goto(host.origin)

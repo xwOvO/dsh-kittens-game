@@ -24,6 +24,7 @@
 !/cordis.patch.yml
 
 !/client/
+!/client/Automation.jsx
 !/client/Cloud.jsx
 !/client/Controls.jsx
 !/client/GamePanel.jsx
@@ -53,6 +54,7 @@
 !/host/cloud.js
 !/host/market.js
 !/host/intent.js
+!/host/panel.js
 !/host/schedule.js
 !/host/service.js
 !/host/tools.js

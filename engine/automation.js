@@ -1,10 +1,11 @@
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { plain } from './adapter.js'
 import { actionQuote, blocked, check, describeAction, GameError, inspectGame, researchActions, validateAction } from './agent.js'
 
 const maxGoals = 8
 const maxSnapshots = 32
 const maxSteps = 20
+const strategyLimits = {maxLength:4000,maxSteps,maxActions:200}
 const snapshotLifetime = 120_000
 const grace = 15 * 60_000
 
@@ -12,6 +13,34 @@ function resourceLimit(g, rule) {
   check(typeof rule?.id === 'string' && g.resPool.resources.some(r => r.name === rule.id) &&
     Number.isFinite(rule.amount) && rule.amount > 0, 'invalid_resource')
   return { id:rule.id, amount:rule.amount }
+}
+
+function timing({at,everyMinutes},restoring) {
+  if (at !== undefined) {
+    check(typeof at === 'string' && /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,3})?(?:Z|[+-]\d\d:\d\d)$/.test(at)
+      && Date.parse(at) > (restoring ? 0 : Date.now()) && everyMinutes === undefined, 'invalid_time')
+    return {at:new Date(at).toISOString()}
+  }
+  check(Number.isSafeInteger(everyMinutes) && everyMinutes >= 1 && everyMinutes <= 10080, 'invalid_interval')
+  return {everyMinutes}
+}
+
+// The text is the player's strategy, never a DSH command. The reminder binds
+// its exact contents without interpolating user input into the host prompt.
+function strategyScope(args,restoring = false) {
+  const {strategy} = args
+  check(typeof strategy === 'string' && strategy.trim() && strategy.length <= strategyLimits.maxLength &&
+    !/[\x00-\x08\x0B\x0C\x0E-\x1F]/.test(strategy),'invalid_strategy')
+  const schedule = timing(args,restoring)
+  const strategyHash = createHash('sha256').update(JSON.stringify([strategy,schedule])).digest('hex')
+  return {noticeVersion:4,strategy,strategyHash,...schedule,maxActions:schedule.at ? maxSteps : strategyLimits.maxActions}
+}
+
+function verifyDelivery(goal,delivery,now) {
+  check(delivery?.scheduleId === goal.scheduleId && Number.isSafeInteger(delivery.time) &&
+    identifier(delivery.messageId) && delivery.time <= now && delivery.time >= (goal.run?.time ?? 0), 'invalid_delivery')
+  if (goal.at) check(delivery.time === Date.parse(goal.at), 'not_due')
+  if (goal.run?.time === delivery.time) check(goal.run.messageId === delivery.messageId,'duplicate_delivery')
 }
 
 // Materialize the scope before approval. Never accept a caller-supplied label,
@@ -32,13 +61,11 @@ function scope(g, {target, stage, targetValue, support, allow = [], reserves = [
     check(support === 'research' && item.kind === 'tech' && !once && !allow.length, 'invalid_support')
     allow = researchActions(g,item)
   }
+  const schedule = timing({at,everyMinutes},restoring)
   if (once) {
-    check(typeof at === 'string' && /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,3})?(?:Z|[+-]\d\d:\d\d)$/.test(at)
-      && Date.parse(at) > (restoring ? 0 : Date.now()) && everyMinutes === undefined, 'invalid_time')
     check(target !== 'gather', 'single_action_only')
     check(!allow.length && !watch && targetValue === undefined && (maxActions ?? 1) === 1, 'single_action_only')
   } else {
-    check(Number.isSafeInteger(everyMinutes) && everyMinutes >= 1 && everyMinutes <= 10080, 'invalid_interval')
     check(Number.isSafeInteger(maxActions) && maxActions > 0 && maxActions <= 10000, 'invalid_budget')
   }
   if (item.kind === 'tech') check(targetValue === undefined, 'invalid_target_value')
@@ -53,14 +80,19 @@ function scope(g, {target, stage, targetValue, support, allow = [], reserves = [
   const floors = reserves.map(r => resourceLimit(g,r))
   check(new Set(floors.map(r => r.id)).size === floors.length, 'duplicate_reserve')
   return {
-    noticeVersion:2, target, stage:item.stage, targetValue:once || item.kind === 'tech' ? undefined : limit,
+    noticeVersion:3, target, stage:item.stage, targetValue:once || item.kind === 'tech' ? undefined : limit,
     support, allow:actions, reserves:floors,
     maxActions:once ? 1 : maxActions, watch:watch && resourceLimit(g,watch),
-    ...(once ? { at:new Date(at).toISOString() } : { everyMinutes })
+    ...schedule
   }
 }
 
 function status(g, goal, now) {
+  if (goal.noticeVersion === 4) {
+    if (goal.at && now > Date.parse(goal.at) + grace) return goal.used ? 'ended' : 'missed'
+    if (goal.used >= goal.maxActions) return goal.at ? 'ended' : 'budget_exhausted'
+    return
+  }
   const target = describeAction(g,goal.target)
   if (target.stage !== goal.allow[0].stage) return 'stage_changed'
   if (target.kind === 'tech' ? target.value : !goal.at && target.value >= goal.targetValue) return 'completed'
@@ -69,7 +101,8 @@ function status(g, goal, now) {
   if (goal.used >= goal.maxActions) return 'budget_exhausted'
 }
 
-function publicGoal({owner, pending, run, ...goal}) {
+function publicGoal({owner, pending, run, ...goal},delivery) {
+  if (goal.noticeVersion === 4 && delivery && run?.time !== delivery.time) run = {time:delivery.time,used:0}
   if (run) goal.round = {
     time:run.time, used:run.used, limit:maxSteps, remaining:Math.min(maxSteps-run.used,goal.maxActions-goal.used),
     counts:run.counts
@@ -77,7 +110,7 @@ function publicGoal({owner, pending, run, ...goal}) {
   return structuredClone(goal)
 }
 
-const statuses = new Set(['active','completed','cancelled','budget_exhausted','stage_changed','missed','uncertain','unavailable'])
+const statuses = new Set(['active','completed','ended','cancelled','budget_exhausted','stage_changed','missed','uncertain','unavailable'])
 const identifier = id => typeof id === 'string' && id.length > 0 && id.length <= 256
 
 // Rebuild the model-visible receipt from game metadata and scalar results.
@@ -86,7 +119,9 @@ function restoreProgress(g,goal,{run,last,reason}) {
   if (run) {
     const {time,used,messageId} = run
     const counts = {}
-    for (const {id} of goal.allow) {
+    for (const id of Object.keys(run.counts ?? {})) {
+      if (goal.noticeVersion === 4) describeAction(g,id)
+      else if (!goal.allow.some(a => a.id === id)) continue
       const n = run.counts?.[id]
       if (Number.isSafeInteger(n) && n > 0 && n <= used) counts[id] = n
     }
@@ -98,11 +133,46 @@ function restoreProgress(g,goal,{run,last,reason}) {
       Number.isSafeInteger(count) && count > 0 && count <= maxSteps && Number.isSafeInteger(time) &&
       Number.isFinite(before) && Number.isFinite(after),'invalid_goal')
     const action = describeAction(g,id)
-    const label = goal.allow.find(a => a.id === id)?.label ?? action.label
+    const label = goal.allow?.find(a => a.id === id)?.label ?? action.label
     const {spent} = action
     goal.last = {id,snapshot,label,count,before,after,time,...(spent && {spentResource:spent})}
   }
   if (reason === 'unavailable' || reason === 'reserve_limit') goal.reason = reason
+}
+
+function restoredScope(g,row) {
+  if (row.noticeVersion === 4) {
+    const spec = strategyScope(row,true)
+    check(spec.strategyHash === row.strategyHash && spec.maxActions === row.maxActions &&
+      !row.target && !row.support && !row.allow,'invalid_goal')
+    return spec
+  }
+  check([undefined,2,3].includes(row.noticeVersion) && Array.isArray(row.allow) &&
+    row.allow[0]?.id === row.target && Array.isArray(row.reserves),'invalid_goal')
+  const spec = scope(g,{...row,allow:row.support ? [] : row.allow.slice(1).map(a => a.id)},true)
+  // Early research used to require the full research grant. Only
+  // migrate the exact legacy list, retaining the originally approved
+  // stages and narrowing the scope without invalidating its schedule.
+  let allow = row.allow
+  if (row.support === 'research' && allow.length > spec.allow.length) {
+    const legacy = [row.target,...researchActions(g,describeAction(g,row.target),true)]
+    check(legacy.length === allow.length && legacy.every((id,i) => allow[i].id === id),'invalid_goal')
+    allow = spec.allow.map(({id}) => row.allow.find(a => a.id === id))
+  }
+  check(spec.maxActions === row.maxActions && spec.targetValue === row.targetValue && row.stage === row.allow[0].stage &&
+    spec.allow.length === allow.length && allow.every((a,i) => identifier(a.label) && a.id === spec.allow[i].id &&
+      (a.stage === undefined || Number.isSafeInteger(a.stage) && a.stage >= 0)), 'invalid_goal')
+  const {stage} = row
+  const goal = {...spec,stage}
+  // Keep the stages that were approved, even if a building has since changed.
+  goal.allow = spec.allow.map((action,i) => {
+    const {id,stage} = allow[i]
+    if (stage === action.stage) return action
+    const label = describeAction(g,id).meta?.stages?.[stage]?.label
+    check(label,'invalid_goal')
+    return {id,stage,label:plain(label)}
+  })
+  return goal
 }
 
 function restored(g, data) {
@@ -110,36 +180,13 @@ function restored(g, data) {
   const goals = []
   for (const row of data.goals.slice(0,16)) {
     try {
-      check((row.noticeVersion === undefined || row.noticeVersion === 2) &&
-        [row.owner,row.id,row.scheduleId].every(identifier) && statuses.has(row.status) &&
-        !goals.some(goal => goal.id === row.id || goal.scheduleId === row.scheduleId) &&
-        Array.isArray(row.allow) && row.allow[0]?.id === row.target && Array.isArray(row.reserves) &&
-        Number.isSafeInteger(row.used) && row.used >= 0 && row.used <= row.maxActions, 'invalid_goal')
-      const spec = scope(g,{...row,allow:row.support ? [] : row.allow.slice(1).map(a => a.id)},true)
-      // Early research used to require the full research grant. Only
-      // migrate the exact legacy list, retaining the originally approved
-      // stages and narrowing the scope without invalidating its schedule.
-      let allow = row.allow
-      if (row.support === 'research' && allow.length > spec.allow.length) {
-        const legacy = [row.target,...researchActions(g,describeAction(g,row.target),true)]
-        check(legacy.length === allow.length && legacy.every((id,i) => allow[i].id === id),'invalid_goal')
-        allow = spec.allow.map(({id}) => row.allow.find(a => a.id === id))
-      }
-      check(spec.maxActions === row.maxActions && spec.targetValue === row.targetValue && row.stage === row.allow[0].stage &&
-        spec.allow.length === allow.length && allow.every((a,i) => identifier(a.label) && a.id === spec.allow[i].id &&
-          (a.stage === undefined || Number.isSafeInteger(a.stage) && a.stage >= 0)) &&
-        (!row.run || identifier(row.run.messageId) && Number.isSafeInteger(row.run.time) && Number.isSafeInteger(row.run.used) &&
-          row.run.used >= 0 && row.run.used <= maxSteps), 'invalid_goal')
-      const {noticeVersion,owner,id,scheduleId,stage,used} = row
-      const goal = {...spec,noticeVersion,owner,id,scheduleId,stage,used,status:row.pending ? 'uncertain' : row.status}
-      // Keep the stages that were approved, even if a building has since changed.
-      goal.allow = spec.allow.map((action,i) => {
-        const {id,stage} = allow[i]
-        if (stage === action.stage) return action
-        const label = describeAction(g,id).meta?.stages?.[stage]?.label
-        check(label,'invalid_goal')
-        return {id,stage,label:plain(label)}
-      })
+      const {noticeVersion,owner,id,scheduleId,used,run} = row
+      check([owner,id,scheduleId].every(identifier) && statuses.has(row.status) &&
+        !goals.some(goal => goal.id === id || goal.scheduleId === scheduleId) &&
+        Number.isSafeInteger(used) && used >= 0 && used <= row.maxActions &&
+        (!run || identifier(run.messageId) && Number.isSafeInteger(run.time) && Number.isSafeInteger(run.used) &&
+          run.used >= 0 && run.used <= maxSteps && run.used <= used), 'invalid_goal')
+      const goal = {...restoredScope(g,row),noticeVersion,owner,id,scheduleId,used,status:row.pending ? 'uncertain' : row.status}
       if (row.pending) goal.pending = true
       restoreProgress(g,goal,row)
       goals.push(goal)
@@ -226,19 +273,28 @@ export class Automation {
     }
   }
 
-  preview(owner, args) {
+  options(generation) {
+    check(this.session.generation === generation,'scope_changed')
+    return {...strategyLimits}
+  }
+
+  preview(args) {
     const s = this.session
-    check(!this.goals.some(row => row.owner === owner && row.target === args.target && row.status === 'active'),
+    const strategy = Object.hasOwn(args,'strategy')
+    const spec = strategy ? strategyScope(args) : scope(s.runtime.g,args)
+    check(!this.goals.some(row => row.status === 'active' && (strategy ?
+      row.strategy?.trim() === spec.strategy.trim() : row.target === spec.target)),
       'goal_exists')
     check(this.goals.filter(row => row.status === 'active').length < maxGoals, 'too_many_goals')
-    return { ...scope(s.runtime.g,args), saveId:this.saveId, generation:s.generation }
+    return { ...spec, saveId:this.saveId, generation:s.generation }
   }
 
   bind(owner, {spec, scheduleId, goalId}) {
     check(identifier(scheduleId) && identifier(goalId) &&
       !this.goals.some(g => g.id === goalId || g.scheduleId === scheduleId),'invalid_binding')
     const { generation, saveId, ...approved } = spec
-    const current = this.preview(owner,{ ...approved, allow:approved.support ? [] : approved.allow.slice(1).map(a => a.id) })
+    const current = this.preview(approved.noticeVersion === 4 ? approved :
+      { ...approved, allow:approved.support ? [] : approved.allow.slice(1).map(a => a.id) })
     check(saveId === this.saveId && generation === this.session.generation &&
       JSON.stringify(current) === JSON.stringify(spec), 'scope_changed')
     const goal = { ...approved, id:goalId, scheduleId, owner, status:'active', used:0 }
@@ -250,17 +306,21 @@ export class Automation {
     return publicGoal(goal)
   }
 
-  inspect(owner, args, busy) {
+  inspect(owner, args, busy, delivery) {
     const s = this.session
     const goal = args.goalId ? this.find(args.goalId,owner) : undefined
+    if (goal?.noticeVersion === 4) {
+      check(goal.status === 'active','inactive_goal')
+      verifyDelivery(goal,delivery,Date.now())
+    }
     const state = inspectGame(s,args,goal)
     const snapshot = randomUUID()
     const quotes = new Map(state.choices.filter(c => c.enabled && c.permitted !== false).map(c => [c.id,actionQuote(c)]))
     this.quotes.set(snapshot,{ owner, goalId:goal?.id, generation:s.generation, revision:s.revision,
       target:(!args.tab || args.tab === state.target?.tab) ? state.target?.id : undefined,
-      expires:Date.now()+snapshotLifetime, tab:state.tab, quotes })
+      messageId:delivery?.messageId,expires:Date.now()+snapshotLifetime, tab:state.tab, quotes })
     if (this.quotes.size > maxSnapshots) this.quotes.delete(this.quotes.keys().next().value)
-    return { ...state, snapshot, blocked:blocked(s,busy), goal:goal && publicGoal(goal) }
+    return { ...state, snapshot, blocked:blocked(s,busy), goal:goal && publicGoal(goal,delivery) }
   }
 
   context(owner, {snapshot, goalId}, busy) {
@@ -317,9 +377,8 @@ export class Automation {
     const s = this.session
     const now = Date.now()
     if (goal) {
-      check(delivery?.scheduleId === goal.scheduleId && Number.isSafeInteger(delivery.time) &&
-        identifier(delivery.messageId) && delivery.time <= now && delivery.time >= (goal.run?.time ?? 0), 'invalid_delivery')
-      if (goal.at) check(delivery.time === Date.parse(goal.at), 'not_due')
+      verifyDelivery(goal,delivery,now)
+      if (goal.noticeVersion === 4) check(quote.messageId === delivery.messageId,'stale_snapshot')
     }
     try { validateAction(s,quote,id,count,goal) }
     catch (error) {
@@ -334,7 +393,6 @@ export class Automation {
     let limit = count
     if (goal) {
       if (goal.run?.time !== delivery.time) goal.run = { time:delivery.time, messageId:delivery.messageId, used:0 }
-      check(goal.run.messageId === delivery.messageId, 'duplicate_delivery')
       limit = Math.min(count,maxSteps-goal.run.used,goal.maxActions-goal.used)
       check(limit > 0, 'round_limit')
     }
@@ -400,15 +458,25 @@ export class Automation {
       check(!reason,reason)
     }
     switch (command) {
-      case 'list': return this.goals.filter(g => g.owner === owner).map(publicGoal)
-      case 'get': return publicGoal(this.find(args.goalId,owner))
+      case 'list': return this.goals.filter(g => g.owner === owner).map(g => publicGoal(g))
+      case 'get': return publicGoal(this.find(args.goalId,owner),delivery)
+      case 'complete':
+      case 'end': {
+        const goal = this.find(args.goalId,owner)
+        check(goal.noticeVersion === 4 && (command === 'complete' || goal.at),'outside_goal')
+        if (goal.status !== 'active') return publicGoal(goal)
+        verifyDelivery(goal,delivery,Date.now())
+        return this.finish(goal,status(this.session.runtime.g,goal,Date.now()) ??
+          (command === 'complete' ? 'completed' : 'ended'))
+      }
       case 'cancel': {
         const goal = this.find(args.goalId,owner)
         return goal.status === 'active' ? this.finish(goal,'cancelled') : publicGoal(goal)
       }
-      case 'preview': return this.preview(owner,args)
+      case 'options': return this.options(args.generation)
+      case 'preview': return this.preview(args)
       case 'bind': return this.bind(owner,args)
-      case 'inspect': return this.inspect(owner,args,busy)
+      case 'inspect': return this.inspect(owner,args,busy,delivery)
       case 'preflight': return this.preflight(owner,args,busy)
       case 'act': return this.act(owner,args,delivery,busy)
       default: check(false,'unknown_command')

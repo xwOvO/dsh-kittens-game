@@ -42,11 +42,18 @@ try {
   mkdirSync('.local',{recursive:true})
   const directory = sourceDirectory(dir)
   const upstream = 'https://github.com/nuclear-unicorn/kittensgame'
-  await page.route('**/api/kittens/run', route => route.fulfill({json:{
-    result:{ok:false, error:{code:'kittens/request', message:'从 GitHub 下载原版游戏失败',
-      details:{setup:{directory,commit}}}}
-  }}), {times:1})
+  const setupFailure = async route => {
+    if (route.request().postDataJSON().payload.op === 'stylesheet') return route.fallback()
+    await page.unroute('**/api/kittens/run', setupFailure)
+    await route.fulfill({json:{
+      result:{ok:false, error:{code:'kittens/request', message:'从 GitHub 下载原版游戏失败',
+        details:{setup:{directory,commit}}}}
+    }})
+  }
+  await page.route('**/api/kittens/run',setupFailure)
+  await page.route('**/api/kittens/run',route => route.fulfill({json:{result:{ok:false,error:{message:'offline',details:{}}}}}),{times:1})
   await page.goto(host.origin)
+  await page.getByRole('button',{name:'游戏样式加载失败，点击重试'}).click()
   await find('.kg-connect [role=alert]').waitFor()
   assert.equal(await find('.kg-directory').textContent(), directory)
   assert.equal(await page.getByRole('link',{name:'下载原版 ZIP'}).getAttribute('href'), upstream+'/archive/'+commit+'.zip')

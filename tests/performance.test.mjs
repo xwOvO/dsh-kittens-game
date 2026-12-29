@@ -94,7 +94,10 @@ test('the built client bundle stays inside a deterministic size budget', () => {
   const code = readFileSync(new URL('../dist/client.js', import.meta.url))
   const gzip = gzipSync(code)
   assert.ok(code.length < 128 * 1024, 'client bundle is ' + code.length + ' bytes before compression')
-  // Includes the bilingual cloud save panel. Supabase transport stays in the worker.
+  // Both bilingual panels are in JS. Game styles load on first open.
   assert.ok(gzip.length < 37 * 1024, 'client bundle is ' + gzip.length + ' gzip bytes')
   assert.equal(code.includes('sourceMappingURL'), false)
+  const css = readFileSync(new URL('../dist/client.css', import.meta.url))
+  assert.ok(css.includes('.kg-root') && css.length < 45 * 1024)
+  assert.ok(gzipSync(css).length < 10 * 1024)
 })

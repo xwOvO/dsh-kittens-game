@@ -1,6 +1,6 @@
 // Test-only Cordis entry for synthetic, local histories. Nothing wakes a
 // model. This file is excluded from the distributed plugin.
-import { existsSync, mkdirSync, writeFileSync, unlinkSync } from 'node:fs'
+import { existsSync, mkdirSync, writeFileSync, unlinkSync, readFileSync } from 'node:fs'
 import { basename, join, resolve } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { createRequire, syncBuiltinESMExports } from 'node:module'
@@ -43,26 +43,91 @@ export function apply(ctx) {
     return () => { clearInterval(timer); restoreGameWorker() }
   })
   if (existsSync(ready)) return
-  // Approve exactly one synthetic test call inside this temporary profile.
-  // The weekly task is cancelled from the game before it can wake a model.
-  const grant = randomUUID()
-  let pendingTask
-  ctx.on('approval/request',async (request,next) => {
-    if (request.callId === grant && request.toolName === 'kittens_goal') return 'allowed-once'
-    return next()
-  },{prepend:true})
+  const presets = ctx.get('agentPresets'), skills = ctx.get('skills'), registry = ctx.get('tools')
+  const schedule = ctx.get('schedule')
+  let pendingTask, reserved, delivered, ordinary
   ctx.on('schedule/changed',async () => {
     if (!pendingTask) return
-    const row = await ctx.get('schedule').view({id:pendingTask})
+    const row = await schedule.view({id:pendingTask})
     if (row.status === 'paused') writeFileSync(join(home,'test-paused'),'ok')
   })
+  // Only in the disposable fixture: stage a real DSH delivery in the reserved
+  // inbox without waking a model. Replay its turn through the native registry.
+  ctx.on('agent/created',({agent}) => {
+    if (agent.session.id !== reserved) return
+    agent.followup = input => {
+      delivered = input
+      agent.inbox.append('next-turn',input)
+    }
+  },{global:true})
+
+  async function exerciseSchedule() {
+    const record = JSON.parse(readFileSync(join(home,'dsh-kittens-game/current.json'),'utf8'))
+    const {id:goalId,owner,scheduleId,strategy} = record.automation.goals[0]
+    if (strategy !== '先看猫咪能不能过冬。\n食物紧张时只采集猫薄荷，库存稳定后再研究火箭科技。') throw new Error('Strategy changed')
+    reserved = owner
+    pendingTask = scheduleId
+    const row = await schedule.view({id:scheduleId})
+    if (row.prompt.includes('过冬') || row.title.includes('过冬')) throw new Error('Strategy in scheduler input')
+    if (row.target.kind !== 'new_once' || row.target.sessionId !== owner || row.target.create.agentPreset !== 'standard' ||
+      row.everySeconds !== 604800 || ctx.agents.get(owner)) throw new Error('Expected a reserved Standard Session')
+    const receipt = await schedule.run({id:scheduleId})
+    if (!delivered || receipt.lastDelivery?.messageId !== delivered.id ||
+      receipt.target.kind !== 'session' || receipt.target.sessionId !== owner) throw new Error('No verified DSH receipt')
+    const agent = ctx.agents.get(owner)
+    const s = agent.session
+    s.append('turn/start',{turn:1})
+    s.append('step/start',{turn:1,step:1})
+    agent.inbox.clear()
+    s.append('user/message',delivered,{surfaceOp:'append'})
+    // The real loop admits these as user/message events before a tool call.
+    for (const kind of ['runtime-context','skill-catalog']) {
+      s.append('user/message',{id:randomUUID(),role:'user',source:{kind},
+        content:[{type:'text',text:'Test host context'}]},{surfaceOp:'append'})
+    }
+    for (const name of ['kittens_inspect','kittens_act','kittens_goal']) {
+      if (!registry.getRegistration(name,agent)) throw new Error('Scheduled tool missing: '+name)
+      if (registry.getRegistration(name,ordinary)) throw new Error('Ordinary session saw '+name)
+    }
+    if (await skills.get('kittens-game',{scope:ordinary,cwd:home})) throw new Error('Skill leaked to adjacent chat')
+    const call = async (name,args) => {
+      const batch = await registry.execute({agent,signal:AbortSignal.timeout(4000),calls:[{
+        id:randomUUID(),type:'tool_call',name,arguments:JSON.stringify(args)
+      }]})
+      return batch.results[0].result.value
+    }
+    const skill = await call('skill',{name:'kittens-game'})
+    if (!JSON.stringify(skill).includes('goal.strategy')) throw new Error('Game skill not loaded')
+    const inspect = await call('kittens_inspect',{goalId})
+    if (!inspect?.ok || inspect.result.goal.strategy !== strategy || inspect.result.target ||
+        !inspect.result.choices.some(c => c.id === 'gather' && c.permitted)) throw new Error('Inspect failed: '+inspect?.code)
+    const tree = await call('kittens_inspect',{goalId,catalog:'tech',target:'tech:rocketry'})
+    if (tree?.result?.catalog?.['tech:rocketry'] !== '火箭学' || !tree.result.target.unlocksFrom.length) throw new Error('Missing tech data')
+    const act = await call('kittens_act',{goalId,snapshot:inspect.result.snapshot,id:'gather'})
+    if (!act?.ok || act.result.count !== 1 || !act.result.saved) throw new Error('Scheduled gather failed: '+act?.code)
+    s.append('step/end',{turn:1,step:1})
+    s.append('turn/end',{turn:1,reason:{kind:'completed'}})
+    const released = async () => {
+      if (registry.getAll(agent).some(t => t.name.startsWith('kittens_')) ||
+          await skills.get('kittens-game',{scope:agent,cwd:home})) throw new Error('Game skill or tools lingered after delivery')
+    }
+    await released()
+    agent.inbox.append('next-turn',{id:randomUUID(),role:'user',source:{kind:'user'},
+      content:[{type:'text',text:'能给我讲讲火箭原理吗？'}]})
+    s.append('turn/start',{turn:2})
+    await released()
+    agent.inbox.clear()
+    s.append('turn/end',{turn:2,reason:{kind:'completed'}})
+    writeFileSync(join(home,'test-delivery'),'ok')
+  }
+
   async function seed() {
-    // Read registry metadata, never send a prompt to an ordinary session.
-    const presets = ctx.get('agentPresets'), skills = ctx.get('skills'), registry = ctx.get('tools')
-    if (presets.defaultId === 'kittens') throw new Error('Game preset became the DSH default')
+    if (presets.defaultId === 'kittens' || (await presets.list?.())?.some(p => p.id === 'kittens')) {
+      throw new Error('Unexpected game preset')
+    }
     if (presets.acquireScope) {
       for (const {id,broken} of await presets.list()) {
-        if (broken || id === 'kittens') continue
+        if (broken) continue
         const lease = await presets.acquireScope(id)
         try {
           const tools = registry.getAll(lease.key)
@@ -78,50 +143,17 @@ export function apply(ctx) {
       const workspace = await ctx.workspaceRegistry.create(cwd)
       const {agent} = await ctx.agents.create({
         sessionId:'session-'+randomUUID(), agentOptions:ctx.agentDefaultModel.currentSelection(), meta:{cwd},
-        async setup(scope) { await presets.mount(scope,letter === 'A' ? 'kittens' : 'standard') }
+        async setup(scope) { await presets.mount(scope,'standard') }
       })
       const s = agent.session
       await workspace.attachSession(agent.id)
+      ordinary = agent
       s.append('turn/start',{turn:1})
       s.append('step/start',{turn:1,step:1})
       s.append('user/message',{id:randomUUID(),role:'user',source:{kind:'user'},
         content:[{type:'text',text:'Local test '+letter}]},{surfaceOp:'append'})
-      const tools = ctx.get('tools')
-      if (tools.getAll(agent).some(t => t.name.startsWith('kittens_')) !== (letter === 'A')) {
-        throw new Error('Kittens tools must be visible only in the game preset')
-      }
-      const gameSkill = await skills.get('kittens-game',{scope:agent,cwd})
-      if (!!gameSkill !== (letter === 'A')) throw new Error('Game skill leaked or missing')
-      if (letter === 'A' && tools?.get && ctx.get('schedule')?.submit) {
-        for (const name of ['kittens_inspect','kittens_act','kittens_goal']) {
-          if (!tools.get(name,agent)) throw new Error('DSH tool not registered: ' + name)
-        }
-        const call = async (name,args,id = randomUUID()) => {
-          const batch = await tools.execute({agent,signal:AbortSignal.timeout(4000),calls:[{
-            id,type:'tool_call',name,arguments:JSON.stringify(args)
-          }]})
-          const result = batch.results[0].result.value
-          if (!result?.ok) throw new Error('DSH ' + name + ' failed ' + result?.code)
-          return result.result
-        }
-        const skill = await tools.execute({agent,signal:AbortSignal.timeout(4000),calls:[{
-          id:randomUUID(),type:'tool_call',name:'skill',arguments:JSON.stringify({name:'kittens-game'})
-        }]})
-        if (!JSON.stringify(skill.results[0].result.value).includes('kittens_goal')) throw new Error('Game skill not loaded')
-        const result = await call('kittens_inspect',{target:'tech:rocketry'})
-        if (result.target.id !== 'tech:rocketry') throw new Error('DSH inspection failed')
-        const goal = await call('kittens_goal',{operation:'create',target:'gather',
-          targetValue:200,everyMinutes:10080,maxActions:5},grant)
-        pendingTask = goal.scheduleId
-        const status = await call('kittens_goal',{operation:'status',goalId:goal.id})
-        if (status.schedule !== 'active') throw new Error('DSH task not active')
-        // A real open user turn has no schedule receipt, even when the
-        // model knows the goal ID and a valid live snapshot.
-        const scoped = await call('kittens_inspect',{goalId:goal.id})
-        const denied = await call('kittens_act',{goalId:goal.id,id:'gather',snapshot:scoped.snapshot})
-          .then(() => false,error => error.message.endsWith('scheduled_turn_required'))
-        if (!denied) throw new Error('DSH user turn was not distinguished from a scheduled turn')
-        writeFileSync(join(home,'test-automation'),'ok')
+      if (registry.getAll(agent).some(t => t.name.startsWith('kittens_')) || await skills.get('kittens-game',{scope:agent,cwd})) {
+        throw new Error('Game tools in a user turn')
       }
       s.append('step/end',{turn:1,step:1})
       s.append('turn/end',{turn:1,reason:{kind:'completed'}})
@@ -141,10 +173,10 @@ export function apply(ctx) {
         }
         for (const [viewer,peer] of [[agent,other.agent],[other.agent,agent]]) {
           let turn = viewer === agent ? 1 : 0
-          for (const [text,expected] of [['帮我发展历法科技',true],['解释火箭发射原理',false]]) {
+          for (const text of ['帮我发展历法科技','Kittens Game，帮我研究火箭科技','解释火箭发射原理']) {
             viewer.inbox.append('next-turn',{id:randomUUID(),role:'user',source:{kind:'user'},content:[{type:'text',text}]})
             viewer.session.append('turn/start',{turn:++turn})
-            await exposed(viewer,expected)
+            await exposed(viewer,false)
             await exposed(peer,false)
             await exposed(undefined,false)
             viewer.inbox.clear()
@@ -154,6 +186,18 @@ export function apply(ctx) {
         }
         writeFileSync(join(home,'test-game-turns'),'ok')
       }
+    }
+    if (registry.include && registry.getRegistration && presets.composedPreset && schedule?.submit && schedule.run) {
+      writeFileSync(join(home,'test-automation'),'ok')
+      const flag = join(home,'test-run')
+      ctx.effect(() => {
+        const timer = setInterval(() => {
+          if (!existsSync(flag)) return
+          clearInterval(timer)
+          exerciseSchedule().catch(e => writeFileSync(join(home,'test-delivery'),e.message))
+        },50)
+        return () => clearInterval(timer)
+      })
     }
     writeFileSync(ready,'ok')
   }

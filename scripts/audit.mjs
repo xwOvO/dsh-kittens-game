@@ -9,21 +9,22 @@ import { readConfig } from '../host/supabase.js'
 // Keep an independent list so a broad glob in package.json or .gitignore
 // cannot quietly add a checkout, test save, host credential or screenshot.
 const bundle = 'dist/client.js'
+const styles = 'dist/client.css'
 const release = [
-  'LICENSE', 'README.md', 'README.zh.md', 'package.json', bundle, 'index.js', 'icon.svg', 'cordis.patch.yml',
+  'LICENSE', 'README.md', 'README.zh.md', 'package.json', bundle, styles, 'index.js', 'icon.svg', 'cordis.patch.yml',
   'supabase.sql', 'locale/en.json', 'locale/zh.json',
   'skills/kittens-game/SKILL.md',
   'host/cloud.js', 'host/market.js', 'host/service.js', 'host/storage.js', 'host/supabase.js', 'host/supabase.json',
-  'host/schedule.js', 'host/intent.js', 'host/tools.js', 'engine/agent.js', 'engine/automation.js',
+  'host/panel.js', 'host/schedule.js', 'host/intent.js', 'host/tools.js', 'engine/agent.js', 'engine/automation.js',
   'host/upstream.js', 'host/worker.js', 'host/updates.js',
   'engine/source.js', 'engine/runtime.js', 'engine/definitions.js', 'engine/adapter.js', 'engine/catalog.js',
   'engine/census.js', 'engine/details.js', 'engine/snapshot.js', 'engine/session.js'
 ]
 const project = [
-  ...release.filter(file => file !== bundle), '.github/workflows/ci.yml', '.github/workflows/publish.yml',
+  ...release.filter(file => file !== bundle && file !== styles), '.github/workflows/ci.yml', '.github/workflows/publish.yml',
   '.gitattributes', '.gitignore',
   'package-lock.json', 'CONTRIBUTING.md', 'docs/dsh-automation.md',
-  'client/Cloud.jsx', 'client/Controls.jsx', 'client/GamePanel.jsx', 'client/Records.jsx', 'client/navigation.js',
+  'client/Automation.jsx', 'client/Cloud.jsx', 'client/Controls.jsx', 'client/GamePanel.jsx', 'client/Records.jsx', 'client/navigation.js',
   'client/palette.js', 'client/patch.js', 'client/plugin.jsx', 'client/style.css', 'client/theme.js', 'client/useSession.js',
   'scripts/actions.mjs', 'scripts/audit.mjs', 'scripts/browser.mjs', 'scripts/build.mjs', 'scripts/cloud.mjs', 'scripts/dev.mjs',
   'scripts/credentials.mjs', 'scripts/dsh-smoke.mjs', 'scripts/harness.mjs', 'scripts/parity.mjs', 'scripts/interaction-parity.mjs', 'scripts/platform.mjs',
@@ -45,7 +46,7 @@ function inspect(name, contents) {
   assert.ok(!/\0|[A-Za-z0-9+/]{1000,}/.test(contents), 'Possible binary or embedded save in ' + name)
   assert.ok(!containsCredential(contents), 'Possible private key or access token in ' + name)
 }
-for (const name of [...project, bundle]) {
+for (const name of [...project, bundle, styles]) {
   assert.ok(lstatSync(name).isFile(), 'Must be a regular file ' + name)
   inspect(name, read(name))
 }
@@ -74,7 +75,7 @@ if (existsSync('.git')) {
   for (const name of git(['diff', '--name-only', '--no-renames', '-z'])) {
     inspect('Git index ' + name, execFileSync('git', ['show', ':' + name], {encoding:'utf8'}))
   }
-  const local = [bundle, 'node_modules/.package-lock.json', '.local/harness/profiles/web/package.json',
+  const local = [bundle, styles, 'node_modules/.package-lock.json', '.local/harness/profiles/web/package.json',
     'game.js', 'kittens', 'engine/game.js', 'client/.env', 'scripts/.npmrc', 'host/current.json', 'supabase.json',
     'tests/current.json', 'locale/screenshots/game.png', info.filename]
   const ignored = git(['check-ignore', '-z', '--no-index', '--stdin'], local.join('\0') + '\0')

@@ -56,9 +56,30 @@ export function researchActions(g, target, legacy = false) {
   return [...actions]
 }
 
+// Strategy tasks may use these main buttons as the game unlocks them.
+// Explicit grants from earlier versions keep their original IDs and stages.
+function gameButton(id) {
+  return /^(gather|refine|village:huntBtn|(?:buildings|tech|upgrades|craft|job):[\w-]+)$/.test(id) && id !== 'job:clear'
+}
+
+export function permitted(goal,id,stage) {
+  return goal.noticeVersion === 4 ? gameButton(id) : goal.allow.some(a => a.id === id && a.stage === stage)
+}
+
 function agentTab(session, tab) {
-  return session.inspect(tab,id => /^(gather|refine|village:huntBtn|(?:buildings|tech|upgrades|craft|job):[\w-]+)$/.test(id) &&
-    id !== 'job:clear')
+  return session.inspect(tab,gameButton)
+}
+
+// IDs include locked items. Resolve rules, costs and effects separately on
+// demand so a routine inspection does not ship every definition in the game.
+function directory(g,kind) {
+  check(Object.hasOwn(kinds,kind),'invalid_arguments')
+  const entries = {}
+  for (const row of kinds[kind].rows(g)) {
+    const id = kind+':'+row.name
+    if (gameButton(id)) entries[id] = describeAction(g,id).label
+  }
+  return entries
 }
 
 export function describeAction(g, id) {
@@ -91,7 +112,8 @@ function cost(g, id, amount) {
 // Early research has no permission to remove an assigned worker. Keep
 // the last free kitten for science once there is a woodcutter.
 function productionBlock(g,id,goal,prices) {
-  if (goal?.support === 'research' && id === 'job:woodcutter' &&
+  if (goal?.support !== 'research') return
+  if (id === 'job:woodcutter' &&
       g.village.getFreeKittens() === 1 && g.village.getJob('woodcutter').value > 0 &&
       !g.village.getJob('scholar').value) return 'reserved_for_scholar'
   if (id !== 'refine' && id !== 'craft:wood') return
@@ -104,7 +126,7 @@ function productionBlock(g,id,goal,prices) {
 // housed population, including kittens that can arrive between checks.
 // Do not count future production or assume a particular winter weather.
 function foodReserve(g,goal) {
-  if (goal?.support !== 'research' || g.science.get('agriculture').researched) return 0
+  if (goal?.noticeVersion !== 4 && goal?.support !== 'research' || g.science.get('agriculture').researched) return 0
   const {calendar,village} = g
   const days = calendar.daysPerSeason - (calendar.getCurSeason().name === 'winter' ? calendar.day : 0)
   const residents = Math.max(village.sim.kittens.length,village.sim.maxKittens)
@@ -117,13 +139,20 @@ function targetFacts(g, action, choice, goal) {
   const { id, kind, name, meta, tab, label, value, stage } = action
   const result = { id, tab, label, value, stage, visible:!!choice, enabled:choice?.enabled === true }
   if (id === 'craft:wood' && !choice) result.alternative = 'refine'
-  if (goal && !goal.allow.some(a => a.id === id && a.stage === stage)) result.blocked = 'outside_goal'
+  if (goal && !permitted(goal,id,stage)) result.blocked = 'outside_goal'
   else if (choice?.enabled) result.blocked = spendingBlock(g,action,choice,goal)
   if (!meta) {
     if (choice) result.prices = choice.prices
     return result
   }
   result.unlocked = !!meta.unlocked
+  if (goal?.noticeVersion === 4) {
+    const info = meta.stages?.[stage] || meta
+    result.description = [info.description,info.effectDesc].filter(s => typeof s === 'string').map(plain).join(' ')
+    if (info.effects) result.effects = Object.fromEntries(Object.entries(info.effects).filter(([,value]) => Number.isFinite(value)))
+    if (meta.unlocks) result.unlocks = Object.fromEntries(Object.entries(meta.unlocks)
+      .filter(([,ids]) => Array.isArray(ids) && ids.every(id => typeof id === 'string')))
+  }
   if (kind === 'tech' || kind === 'upgrades') result.researched = !!meta.researched
   const edges = []
   const seen = new Set()
@@ -152,7 +181,7 @@ function targetFacts(g, action, choice, goal) {
   return result
 }
 
-export function inspectGame(session, { tab, target }, goal) {
+export function inspectGame(session, { tab, target, catalog }, goal) {
   const { g } = session.runtime
   const requested = target ?? goal?.target
   const focus = requested && describeAction(g,requested)
@@ -160,8 +189,15 @@ export function inspectGame(session, { tab, target }, goal) {
   const choices = state.choices.map(({id,label,enabled,stage,prices}) => ({
     id, label, enabled, stage, value:describeAction(g,id).value,blocked:productionBlock(g,id,goal,prices),
     prices:prices.map(({id,amount}) => cost(g,id,amount)),
-    ...(goal && { permitted:goal.allow.some(a => a.id === id && a.stage === stage) })
+    ...(goal && { permitted:permitted(goal,id,stage) })
   }))
+  if (goal?.noticeVersion === 4) {
+    if (catalog) state.catalog = directory(g,catalog)
+    Object.assign(state.calendar,{weather:g.calendar.weather,daysPerSeason:g.calendar.daysPerSeason,ticksPerDay:g.calendar.ticksPerDay})
+    for (const choice of choices) {
+      if (choice.enabled) choice.blocked = spendingBlock(g,describeAction(g,choice.id),choice,goal)
+    }
+  }
   // The public inventory hides locked resources. A new game still needs a
   // numeric zero and a capacity for its very first gathering decision.
   if (!state.resources.some(r => r.id === 'catnip')) {
@@ -189,6 +225,7 @@ export function inspectGame(session, { tab, target }, goal) {
   }
   const village = { kittens:g.village.sim.kittens.length, capacity:g.village.sim.maxKittens, free:g.village.getFreeKittens(),
     woodcutters:g.village.getJob('woodcutter').value, scholars:g.village.getJob('scholar').value }
+  if (goal?.noticeVersion === 4) village.jobs = Object.fromEntries(g.village.jobs.filter(j => j.unlocked || j.value).map(j => [j.name,j.value]))
   const floor = foodReserve(g,goal)
   if (floor) village.catnipReserve = floor
   return { ...state, ticksPerSecond, village, choices, ...(facts && { target:facts }) }
@@ -213,7 +250,7 @@ function spendingBlock(g, action, choice, goal) {
   if (reserved) return reserved
   for (const p of choice.prices) {
     const remaining = g.resPool.get(p.id).value - p.amount
-    if (!Number.isFinite(remaining) || remaining < (goal?.reserves.find(r => r.id === p.id)?.amount ?? 0)) {
+    if (!Number.isFinite(remaining) || remaining < (goal?.reserves?.find(r => r.id === p.id)?.amount ?? 0)) {
       return 'reserve_limit'
     }
   }
@@ -228,10 +265,10 @@ function spendingBlock(g, action, choice, goal) {
 export function validateAction(session, snapshot, id, count, goal) {
   const { g } = session.runtime
   const action = describeAction(g,id)
-  const repeat = id === 'gather' || goal?.support === 'research' && (id === 'refine' || action.kind === 'craft')
+  const repeat = id === 'gather' || (goal?.support === 'research' || goal?.noticeVersion === 4) && (id === 'refine' || action.kind === 'craft')
   check(Number.isSafeInteger(count) && count >= 1 && count <= (repeat ? 20 : 1), 'invalid_count')
   check(snapshot.tab === action.tab && snapshot.quotes.has(id), 'not_quoted')
-  if (goal) check(goal.allow.some(a => a.id === id && a.stage === action.stage), 'outside_goal')
+  if (goal) check(permitted(goal,id,action.stage), 'outside_goal')
   const choice = agentTab(session,action.tab).choices.find(c => c.id === id)
   check(choice?.enabled, 'unavailable')
   if (action.spent) check(choice.prices.some(p => p.id === action.spent && p.amount > 0), 'unverified_cost')

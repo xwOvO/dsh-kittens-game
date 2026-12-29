@@ -38,6 +38,13 @@ function updateNotice() {
     .finally(() => { versionCheck = undefined })
 }
 
+// Only the routing keys are needed synchronously at DSH turn/start.
+function publishBindings() {
+  const bindings = session.automation.goals.filter(g => g.status === 'active')
+    .map(({owner,id,scheduleId,target,at,noticeVersion,strategyHash}) => ({owner,id,scheduleId,target,at,noticeVersion,strategyHash}))
+  parentPort.postMessage({bindings})
+}
+
 async function start() {
   try { store.lock() } catch (error) {
     if (error.code === 'EEXIST') throw new Error('另一实例正在使用这份存档，请先关闭该实例')
@@ -61,6 +68,7 @@ async function start() {
     shutdown.signal.throwIfAborted()
     session = new Session(source, record, (record, previous) => store.commit(record, previous),
       createBulletins(store,shutdown.signal), signal => readGoldPrice(AbortSignal.any([shutdown.signal, signal])))
+    publishBindings()
     session.automation.connect((event,goal) => {
       if (!shutdown.signal.aborted) parentPort.postMessage({automation:{event,goal}})
     })
@@ -121,7 +129,10 @@ parentPort.on('message', async ({ seq, op, payload }) => {
         await firstTick.promise
         shutdown.signal.throwIfAborted()
         if (fatal) throw fatal
-        try { value = session.automation.request(payload,cloud.state().busy) }
+        try {
+          value = session.automation.request(payload,cloud.state().busy)
+          if (payload.command === 'bind') publishBindings()
+        }
         finally { updates.advance() }
         break
       case 'request':

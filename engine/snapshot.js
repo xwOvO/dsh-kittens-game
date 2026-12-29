@@ -298,6 +298,7 @@ export function snapshot(runtime, view = {}) {
 // A small, localized projection. Keep session IDs, scheduling receipts,
 // snapshots and the private Worker protocol out of browser frames.
 const goalLabels = {
+  ended:['本轮已结束','Turn ended'],
   active:['已授权','Authorized'], completed:['已完成','Completed'], cancelled:['已取消','Cancelled'],
   missed:['已错过','Missed'], unavailable:['到点时条件不满足','Unavailable at the scheduled time'],
   budget_exhausted:['已用完操作额度','Action limit reached'],
@@ -311,12 +312,19 @@ export function automationPanel({language},goals) {
     title:(zh ? 'Agent 委托' : 'Agent tasks') + ' · ' + count,
     cancel:zh ? '取消委托' : 'Cancel',
     hint:zh ? '投递记录和调度暂停状态请在 DSH 自动化任务中查看。' : 'Check the DSH schedule for delivery and pause status.',
-    rows:goals.map(({id,allow,targetValue,status,used,maxActions,last,at,everyMinutes}) => {
+    rows:goals.map(({id,allow,targetValue,status,used,maxActions,last,at,everyMinutes,noticeVersion,strategy}) => {
       const interval = zh ? '每 ' + everyMinutes + ' 分钟' : 'Every ' + everyMinutes + ' min'
-      const title = allow[0].label + (targetValue ? ' ≥ ' + targetValue : '') + ' · ' + goalLabels[status][zh ? 0 : 1]
+      const summary = strategy?.trim().replace(/\s+/g,' ')
+      const name = summary ? summary.slice(0,60) + (summary.length > 60 ? '…' : '') :
+        allow[0].label + (targetValue ? ' ≥ ' + targetValue : '')
+      const title = name + ' · ' + goalLabels[status][zh ? 0 : 1]
       const limit = (zh ? '操作 ' : 'Actions ') + used + ' / ' + maxActions
       const change = last ? '\n' + date(last.time) + ' · ' + last.label + ' × ' + last.count : ''
-      return {id,status,title,details:(at ? date(at) : interval) + ' · ' + limit + change}
+      const legacy = status === 'active' && ![3,4].includes(noticeVersion) ? (zh ?
+        '\n旧版委托 · 如原会话无法恢复，请取消后重新创建。' :
+        '\nLegacy task · If its session cannot resume, cancel and recreate it.') : ''
+      const task = strategy ? ' · Kittens · ' + id.slice(0,8) : ''
+      return {id,status,title,details:(at ? date(at) : interval) + ' · ' + limit + task + change + legacy}
     })
   }
 }
