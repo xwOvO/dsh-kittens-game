@@ -1,6 +1,8 @@
 import { createHash, randomUUID } from 'node:crypto'
+import { gameplay, receiptLabel, validatePlay } from './gameplay.js'
 import { plain } from './adapter.js'
-import { actionQuote, blocked, check, describeAction, GameError, inspectGame, researchActions, validateAction } from './agent.js'
+import { actionQuote, bindingStatus, blocked, boundStatuses, check, describeAction, GameError, inspectGame, isBound,
+  researchActions, validateAction } from './agent.js'
 
 const maxGoals = 8
 const maxSnapshots = 32
@@ -27,18 +29,19 @@ function timing({at,everyMinutes},restoring) {
 
 // The text is the player's strategy, never a DSH command. The reminder binds
 // its exact contents without interpolating user input into the host prompt.
-function strategyScope(args,restoring = false) {
+function strategyScope(args,restoring = false,noticeVersion = 5) {
   const {strategy} = args
   check(typeof strategy === 'string' && strategy.trim() && strategy.length <= strategyLimits.maxLength &&
     !/[\x00-\x08\x0B\x0C\x0E-\x1F]/.test(strategy),'invalid_strategy')
   const schedule = timing(args,restoring)
-  const strategyHash = createHash('sha256').update(JSON.stringify([strategy,schedule])).digest('hex')
-  return {noticeVersion:4,strategy,strategyHash,...schedule,maxActions:schedule.at ? maxSteps : strategyLimits.maxActions}
+  const strategyHash = createHash('sha256').update(JSON.stringify(noticeVersion === 4 ? [strategy,schedule] : [noticeVersion,strategy,schedule])).digest('hex')
+  return {noticeVersion,strategy,strategyHash,...schedule,maxActions:schedule.at ? maxSteps : strategyLimits.maxActions}
 }
 
 function verifyDelivery(goal,delivery,now) {
   check(delivery?.scheduleId === goal.scheduleId && Number.isSafeInteger(delivery.time) &&
-    identifier(delivery.messageId) && delivery.time <= now && delivery.time >= (goal.run?.time ?? 0), 'invalid_delivery')
+    identifier(delivery.messageId) && delivery.messageId !== goal.revokedMessageId &&
+    delivery.time <= now && delivery.time >= (goal.run?.time ?? 0), 'invalid_delivery')
   if (goal.at) check(delivery.time === Date.parse(goal.at), 'not_due')
   if (goal.run?.time === delivery.time) check(goal.run.messageId === delivery.messageId,'duplicate_delivery')
 }
@@ -88,7 +91,7 @@ function scope(g, {target, stage, targetValue, support, allow = [], reserves = [
 }
 
 function status(g, goal, now) {
-  if (goal.noticeVersion === 4) {
+  if (goal.noticeVersion >= 4) {
     if (goal.at && now > Date.parse(goal.at) + grace) return goal.used ? 'ended' : 'missed'
     if (goal.used >= goal.maxActions) return goal.at ? 'ended' : 'budget_exhausted'
     return
@@ -102,7 +105,7 @@ function status(g, goal, now) {
 }
 
 function publicGoal({owner, pending, run, ...goal},delivery) {
-  if (goal.noticeVersion === 4 && delivery && run?.time !== delivery.time) run = {time:delivery.time,used:0}
+  if (goal.noticeVersion >= 4 && delivery && run?.time !== delivery.time) run = {time:delivery.time,used:0}
   if (run) goal.round = {
     time:run.time, used:run.used, limit:maxSteps, remaining:Math.min(maxSteps-run.used,goal.maxActions-goal.used),
     counts:run.counts
@@ -110,7 +113,7 @@ function publicGoal({owner, pending, run, ...goal},delivery) {
   return structuredClone(goal)
 }
 
-const statuses = new Set(['active','completed','ended','cancelled','budget_exhausted','stage_changed','missed','uncertain','unavailable'])
+const statuses = new Set([...boundStatuses,'deleted','changed','completed','ended','cancelled','budget_exhausted','stage_changed','missed','uncertain','unavailable'])
 const identifier = id => typeof id === 'string' && id.length > 0 && id.length <= 256
 
 // Rebuild the model-visible receipt from game metadata and scalar results.
@@ -120,7 +123,8 @@ function restoreProgress(g,goal,{run,last,reason}) {
     const {time,used,messageId} = run
     const counts = {}
     for (const id of Object.keys(run.counts ?? {})) {
-      if (goal.noticeVersion === 4) describeAction(g,id)
+      if (goal.noticeVersion === 5) receiptLabel(g,id)
+      else if (goal.noticeVersion === 4) describeAction(g,id)
       else if (!goal.allow.some(a => a.id === id)) continue
       const n = run.counts?.[id]
       if (Number.isSafeInteger(n) && n > 0 && n <= used) counts[id] = n
@@ -132,17 +136,17 @@ function restoreProgress(g,goal,{run,last,reason}) {
     check(typeof snapshot === 'string' && /^[a-f0-9-]{36}$/.test(snapshot) &&
       Number.isSafeInteger(count) && count > 0 && count <= maxSteps && Number.isSafeInteger(time) &&
       Number.isFinite(before) && Number.isFinite(after),'invalid_goal')
-    const action = describeAction(g,id)
+    const action = goal.noticeVersion === 5 ? {label:receiptLabel(g,id)} : describeAction(g,id)
     const label = goal.allow?.find(a => a.id === id)?.label ?? action.label
-    const {spent} = action
+    const spent = action.spent ?? (goal.noticeVersion === 5 && g.resPool.resources.find(r => r.name === last.spentResource)?.name)
     goal.last = {id,snapshot,label,count,before,after,time,...(spent && {spentResource:spent})}
   }
   if (reason === 'unavailable' || reason === 'reserve_limit') goal.reason = reason
 }
 
 function restoredScope(g,row) {
-  if (row.noticeVersion === 4) {
-    const spec = strategyScope(row,true)
+  if ([4,5].includes(row.noticeVersion)) {
+    const spec = strategyScope(row,true,row.noticeVersion)
     check(spec.strategyHash === row.strategyHash && spec.maxActions === row.maxActions &&
       !row.target && !row.support && !row.allow,'invalid_goal')
     return spec
@@ -187,7 +191,12 @@ function restored(g, data) {
         (!run || identifier(run.messageId) && Number.isSafeInteger(run.time) && Number.isSafeInteger(run.used) &&
           run.used >= 0 && run.used <= maxSteps && run.used <= used), 'invalid_goal')
       const goal = {...restoredScope(g,row),noticeVersion,owner,id,scheduleId,used,status:row.pending ? 'uncertain' : row.status}
+      if (identifier(row.revokedMessageId)) goal.revokedMessageId = row.revokedMessageId
       if (row.pending) goal.pending = true
+      if (noticeVersion === 5) {
+        if (row.review && goal.at && goal.status === 'active') goal.status = 'ended'
+        if (Array.isArray(row.declined)) goal.declined = row.declined.filter(identifier)
+      }
       restoreProgress(g,goal,row)
       goals.push(goal)
     } catch { /* A broken optional goal must never prevent manual play. */ }
@@ -201,6 +210,8 @@ export class Automation {
   constructor(session, record) {
     this.session = session
     this.quotes = new Map()
+    this.reviews = new Map()
+    this.schedules = new WeakMap()
     const data = record?.digest === session.source.digest ? record?.automation : undefined
     this.goals = restored(session.runtime.g,data)
     this.saveId = this.goals.length ? data.saveId : randomUUID()
@@ -217,14 +228,19 @@ export class Automation {
     this.emit = emit
     // Storage may have committed a terminal state just before the host exited.
     // Reconcile it on startup without ever replaying a purchase.
-    for (const goal of this.goals) if (goal.status !== 'active' && !goal.at) emit('pause',goal)
+    for (const goal of this.goals) {
+      if (!isBound(goal) && !['deleted','changed'].includes(goal.status)) emit('pause',goal)
+    }
   }
 
   reset() {
-    for (const goal of this.goals) if (goal.status === 'active') this.emit('pause',goal)
+    for (const goal of this.goals) if (isBound(goal)) this.emit('pause',goal)
     this.goals = []
     this.ready.clear()
     this.quotes.clear()
+    this.reviews.clear()
+    this.schedules = new WeakMap()
+    this.native = undefined
     this.saveId = randomUUID()
   }
 
@@ -239,9 +255,56 @@ export class Automation {
     catch (cause) { throw new GameError('save_failed',{cause}) }
   }
 
+  invalidate(goal) {
+    for (const [key,quote] of this.quotes) if (quote.goalId === goal.id) this.quotes.delete(key)
+    this.reviews.delete(goal.id)
+    delete goal.review
+    this.ready.delete(goal.id)
+    // An approved action may still be waiting in a native game dialog.
+    // Dismiss only that exact continuation, never a player's own prompt.
+    const s = this.session
+    if (this.native?.goal === goal && this.native.prompt === s.runtime.signals.prompt) {
+      const {prompt} = this.native
+      this.native = undefined
+      delete goal.pending
+      s.execute({op:'answer',generation:s.generation,id:prompt.id,accept:false},true)
+    }
+  }
+
+  // Private Host -> Worker path. Only transition live bindings and never
+  // echo an external edit back to DSH. Late reads cannot revive a cancelled
+  // goal, cross saves or affect another task with the same strategy.
+  reconcile(rows) {
+    let changed = false
+    for (const row of rows) {
+      const goal = this.goals.find(g => g.id === row.id && g.scheduleId === row.scheduleId && g.owner === row.owner)
+      if (!isBound(goal)) continue
+      const next = bindingStatus(row)
+      check([...boundStatuses,'ended','deleted','changed'].includes(next),'invalid_schedule')
+      const prior = this.schedules.get(goal)
+      if (boundStatuses.includes(next)) this.schedules.set(goal,row)
+      else this.schedules.delete(goal)
+      // A quick pause and resume can leave the same receipt with a newer
+      // DSH revision. Never reuse its tool calls or an old approval token.
+      const revised = row.messageId && row.messageId === prior?.messageId &&
+        row.updatedAt !== prior.updatedAt && row.messageId !== goal.revokedMessageId
+      if (next === goal.status && !revised) continue
+      if (next !== 'active' || revised) {
+        const messageId = row.messageId ?? prior?.messageId ?? this.reviews.get(goal.id)?.delivery.messageId ?? goal.run?.messageId
+        if (identifier(messageId)) goal.revokedMessageId = messageId
+      }
+      goal.status = next
+      this.invalidate(goal)
+      changed = true
+    }
+    if (changed) this.checkpoint()
+    return changed
+  }
+
   finish(goal, reason) {
     goal.status = reason
-    this.ready.delete(goal.id)
+    this.schedules.delete(goal)
+    this.invalidate(goal)
     try { this.checkpoint() }
     finally { this.emit('pause',goal) }
     return publicGoal(goal)
@@ -249,7 +312,7 @@ export class Automation {
 
   stop(id, generation) {
     const goal = this.goals.find(row => row.id === id)
-    check(generation === this.session.generation && goal?.status === 'active', 'goal_not_found')
+    check(generation === this.session.generation && isBound(goal), 'goal_not_found')
     return this.finish(goal,'cancelled')
   }
 
@@ -261,6 +324,14 @@ export class Automation {
     const g = s.runtime.g
     for (const goal of this.goals) {
       if (goal.status !== 'active') continue
+      // A failed native reset may restore the old runtime without a
+      // prompt. Never leave its in-flight marker open for another delivery.
+      if (goal.pending) { this.finish(goal,'uncertain'); continue }
+      if (goal.review && now >= goal.review.expires) {
+        this.reviews.delete(goal.id)
+        delete goal.review
+        if (goal.at) { this.finish(goal,'ended'); continue }
+      }
       const terminal = status(g,goal,now)
       if (terminal) { this.finish(goal,terminal); continue }
       if (!goal.watch) continue
@@ -282,10 +353,10 @@ export class Automation {
     const s = this.session
     const strategy = Object.hasOwn(args,'strategy')
     const spec = strategy ? strategyScope(args) : scope(s.runtime.g,args)
-    check(!this.goals.some(row => row.status === 'active' && (strategy ?
+    check(!this.goals.some(row => isBound(row) && (strategy ?
       row.strategy?.trim() === spec.strategy.trim() : row.target === spec.target)),
       'goal_exists')
-    check(this.goals.filter(row => row.status === 'active').length < maxGoals, 'too_many_goals')
+    check(this.goals.filter(isBound).length < maxGoals, 'too_many_goals')
     return { ...spec, saveId:this.saveId, generation:s.generation }
   }
 
@@ -293,14 +364,14 @@ export class Automation {
     check(identifier(scheduleId) && identifier(goalId) &&
       !this.goals.some(g => g.id === goalId || g.scheduleId === scheduleId),'invalid_binding')
     const { generation, saveId, ...approved } = spec
-    const current = this.preview(approved.noticeVersion === 4 ? approved :
+    const current = this.preview(approved.noticeVersion >= 4 ? approved :
       { ...approved, allow:approved.support ? [] : approved.allow.slice(1).map(a => a.id) })
     check(saveId === this.saveId && generation === this.session.generation &&
       JSON.stringify(current) === JSON.stringify(spec), 'scope_changed')
     const goal = { ...approved, id:goalId, scheduleId, owner, status:'active', used:0 }
     const previous = this.goals
-    this.goals = [goal, ...previous.filter(g => g.status === 'active'),
-      ...previous.filter(g => g.status !== 'active').slice(0,8)]
+    this.goals = [goal, ...previous.filter(isBound),
+      ...previous.filter(g => !isBound(g)).slice(0,8)]
     try { this.checkpoint() }
     catch (error) { this.goals = previous; throw error }
     return publicGoal(goal)
@@ -309,31 +380,35 @@ export class Automation {
   inspect(owner, args, busy, delivery) {
     const s = this.session
     const goal = args.goalId ? this.find(args.goalId,owner) : undefined
-    if (goal?.noticeVersion === 4) {
+    if (goal) {
       check(goal.status === 'active','inactive_goal')
-      verifyDelivery(goal,delivery,Date.now())
+      if (goal.noticeVersion >= 4) verifyDelivery(goal,delivery,Date.now())
     }
-    const state = inspectGame(s,args,goal)
+    const expanded = goal?.noticeVersion === 5 && gameplay(s,args,goal)
+    const state = expanded ? expanded.state : inspectGame(s,args,goal)
     const snapshot = randomUUID()
-    const quotes = new Map(state.choices.filter(c => c.enabled && c.permitted !== false).map(c => [c.id,actionQuote(c)]))
+    const quotes = expanded ? new Map([...expanded.plans].map(([id,plan]) => [id,plan.key])) :
+      new Map(state.choices.filter(c => c.enabled && c.permitted !== false).map(c => [c.id,actionQuote(c)]))
     this.quotes.set(snapshot,{ owner, goalId:goal?.id, generation:s.generation, revision:s.revision,
+      query:expanded ? structuredClone(args) : undefined,
       target:(!args.tab || args.tab === state.target?.tab) ? state.target?.id : undefined,
       messageId:delivery?.messageId,expires:Date.now()+snapshotLifetime, tab:state.tab, quotes })
     if (this.quotes.size > maxSnapshots) this.quotes.delete(this.quotes.keys().next().value)
-    return { ...state, snapshot, blocked:blocked(s,busy), goal:goal && publicGoal(goal,delivery) }
+    return { ...state, snapshot, blocked:blocked(s,busy) || (goal?.review ? 'review_pending' : undefined), goal:goal && publicGoal(goal,delivery) }
   }
 
   context(owner, {snapshot, goalId}, busy) {
     const s = this.session
     const quote = this.quotes.get(snapshot)
     const goal = goalId ? this.find(goalId,owner) : undefined
+    if (goal) check(goal.status === 'active','inactive_goal')
     check(quote && quote.owner === owner && quote.goalId === goal?.id &&
       quote.generation === s.generation && quote.revision === s.revision &&
       quote.expires > Date.now(), 'stale_snapshot')
     const reason = blocked(s,busy)
     check(!reason,reason)
     if (goal) {
-      check(goal.status === 'active', 'inactive_goal')
+      check(!goal.review && !goal.pending, 'review_pending')
       const terminal = status(s.runtime.g,goal,Date.now())
       if (terminal) {
         this.finish(goal,terminal)
@@ -378,8 +453,9 @@ export class Automation {
     const now = Date.now()
     if (goal) {
       verifyDelivery(goal,delivery,now)
-      if (goal.noticeVersion === 4) check(quote.messageId === delivery.messageId,'stale_snapshot')
+      if (goal.noticeVersion >= 4) check(quote.messageId === delivery.messageId,'stale_snapshot')
     }
+    if (goal?.noticeVersion === 5) return this.play(goal,quote,{id,count,snapshot},delivery,busy)
     try { validateAction(s,quote,id,count,goal) }
     catch (error) {
       // A one-shot can record a verified no-op. An unquoted or unaffordable
@@ -414,7 +490,7 @@ export class Automation {
         let action
         try { action = validateAction(s,quote,id,1,goal).action }
         catch (error) {
-          if (done && ['unavailable','reserve_limit','winter_reserve','capacity','quote_changed'].includes(error.code)) break
+          if (done && ['unavailable','reserve_limit','winter_reserve','capacity','quote_changed','gather_cooldown'].includes(error.code)) break
           throw error
         }
         s.execute({ op:'act', generation:s.generation, id, stage:action.stage, view:{ tab:action.tab } }, true)
@@ -450,6 +526,131 @@ export class Automation {
     }
   }
 
+  // Only the panel has this entry point. Neither the model nor the saved
+  // goal receives the single-use token or the executable quote.
+  review({id,token,generation,accept},busy = false) {
+    const entry = this.reviews.get(id)
+    const s = this.session
+    check(entry && entry.panel.token === token && generation === s.generation && typeof accept === 'boolean','review_expired')
+    const {goal,quote,args,delivery} = entry
+    check(goal.status === 'active' && goal.review && !goal.pending,'inactive_goal')
+    this.reviews.delete(id)
+    delete goal.review
+    if (!accept) return this.decline(goal,args.id)
+    try {
+      const reason = blocked(s,busy)
+      check(!reason,reason)
+      check(quote.generation === s.generation && quote.revision === s.revision &&
+        entry.panel.expires > Date.now() && !status(s.runtime.g,goal,Date.now()),'review_expired')
+      verifyDelivery(goal,delivery,Date.now())
+      return this.play(goal,quote,args,delivery,busy,true)
+    } catch (error) {
+      if (goal.status === 'active' && goal.at && !goal.pending) this.finish(goal,'ended')
+      throw error
+    }
+  }
+
+  decline(goal,id) {
+    goal.declined ??= []
+    goal.declined.push(id)
+    if (goal.at) this.finish(goal,'ended')
+    else this.checkpoint()
+  }
+
+  play(goal,quote,args,delivery,busy,approved = false) {
+    const {id,count,snapshot} = args
+    const s = this.session
+    const now = Date.now()
+    check(!goal.declined?.includes(id),'player_declined')
+    const first = validatePlay(s,quote,id,count,goal)
+    const round = goal.run?.time === delivery.time ? goal.run : {time:delivery.time,messageId:delivery.messageId,used:0}
+    const limit = Math.min(count,maxSteps-round.used,goal.maxActions-goal.used)
+    check(limit > 0,'round_limit')
+    this.quotes.delete(snapshot)
+    if (first.confirmation && !approved) {
+      const expires = Math.min(now+10*60_000,goal.at ? Date.parse(goal.at)+grace : Infinity)
+      const panel = {token:randomUUID(),id,label:first.label,reason:first.confirmation,expires,
+        selection:first.selection,prices:(first.estimate ?? first.choice.prices).map(({id,amount}) =>
+          ({id,label:plain(s.runtime.g.resPool.get(id)?.title || id),amount}))}
+      this.reviews.set(goal.id,{goal,quote,args,delivery,panel})
+      goal.review = {id,expires}
+      try { this.checkpoint() }
+      catch (error) { this.reviews.delete(goal.id); delete goal.review; throw error }
+      return {id,count:0,saved:false,confirmationRequired:true,goal:publicGoal(goal,delivery)}
+    }
+    check(!!first.confirmation === approved,'quote_changed')
+    goal.run = round
+    goal.pending = snapshot
+    try { this.checkpoint() }
+    catch (error) { delete goal.pending; throw error }
+    let done = 0
+    const uncertain = error => {
+      goal.pending = snapshot
+      goal.status = 'uncertain'
+      this.emit('pause',goal)
+      throw error
+    }
+    const commit = () => {
+      const after = first.read()
+      const result = {id,label:first.label,snapshot,count:done,before:first.value,after,time:now}
+      if (first.spent) result.spentResource = first.spent
+      if (after === first.value) result.unchanged = true
+      goal.used += done
+      round.used += done
+      const counts = round.counts ??= {}
+      counts[id] = (counts[id] ?? 0)+done
+      goal.last = result
+      delete goal.pending
+      goal.status = status(s.runtime.g,goal,Date.now()) ?? (approved && goal.at ? 'ended' : 'active')
+      this.checkpoint()
+      if (goal.status !== 'active') this.emit('pause',goal)
+      return {...result,saved:true,goal:publicGoal(goal)}
+    }
+    function verify(plan) {
+      const after = plan.read()
+      check(Number.isFinite(after) && (plan.verify(plan.value,after) || plan.allowNoChange),'effect_unverified')
+      done++
+    }
+    // A native prompt is still for the human, even after panel approval.
+    // Do not answer it here. Count only a final, observed effect. A reset
+    // replaces the game, invalidating all grants in Session.replace.
+    const waitForPlayer = (prompt,plan) => {
+      this.native = {goal,prompt}
+      prompt.after.push(accepted => {
+        if (this.native?.prompt !== prompt) return
+        this.native = undefined
+        if (goal.status !== 'active' || s.runtime.signals.reload) return
+        if (s.runtime.signals.prompt) return waitForPlayer(s.runtime.signals.prompt,plan)
+        if (!accepted) {
+          delete goal.pending
+          return this.decline(goal,id)
+        }
+        if (plan.confirmation === 'reset') return // scheduled reload follows prompt callbacks
+        try { verify(plan); commit() } catch (error) { uncertain(error) }
+      })
+    }
+    try {
+      while (done < limit) {
+        if (done && blocked(s,busy)) break
+        let plan = first
+        if (done) {
+          try { plan = validatePlay(s,quote,id,1,goal) }
+          catch (error) {
+            if (error instanceof GameError) break
+            throw error
+          }
+        }
+        s.execute({...plan.command,generation:s.generation},true)
+        if (s.runtime.signals.prompt) {
+          waitForPlayer(s.runtime.signals.prompt,plan)
+          return {id,count:done,saved:false,confirmationRequired:true,goal:publicGoal(goal)}
+        }
+        verify(plan)
+      }
+      return commit()
+    } catch (error) { uncertain(error) }
+  }
+
   // Private Worker protocol. Never dispatch these methods from a UI payload.
   request({command, owner, args, delivery}, busy = false) {
     check(identifier(owner), 'missing_session')
@@ -463,9 +664,13 @@ export class Automation {
       case 'complete':
       case 'end': {
         const goal = this.find(args.goalId,owner)
-        check(goal.noticeVersion === 4 && (command === 'complete' || goal.at),'outside_goal')
+        check(goal.noticeVersion >= 4 && (command === 'complete' || goal.at),'outside_goal')
         if (goal.status !== 'active') return publicGoal(goal)
         verifyDelivery(goal,delivery,Date.now())
+        if (goal.review || goal.pending) {
+          check(command === 'end','review_pending')
+          return publicGoal(goal)
+        }
         return this.finish(goal,status(this.session.runtime.g,goal,Date.now()) ??
           (command === 'complete' ? 'completed' : 'ended'))
       }

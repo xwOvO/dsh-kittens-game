@@ -1,4 +1,5 @@
 import { closeSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
+import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { homedir } from 'node:os'
 import { threadId } from 'node:worker_threads'
@@ -32,11 +33,23 @@ function atomic(file, record) {
   }
 }
 
-function readJSON(path) {
-  const text = retryFileAccess(() => readFileSync(path, 'utf8'))
+function parseJSON(text) {
   // SyntaxError messages can contain a fragment of the file.
   try { return JSON.parse(text.replace(/^\uFEFF/, '')) }
   catch { throw new Error('本地存档记录无效，已停止写入') }
+}
+
+function readJSON(path) {
+  return parseJSON(retryFileAccess(() => readFileSync(path, 'utf8')))
+}
+
+// Startup only. A host with no local game should not create a directory,
+// acquire the save lock, download files or run the game for a schedule check.
+export async function savedAutomation(dir) {
+  let text
+  try { text = await readFile(join(dir,'current.json'),'utf8') }
+  catch (error) { if (error.code === 'ENOENT') return; throw error }
+  return validateRecord(parseJSON(text)).automation
 }
 
 function hasSourceInfo(record) {

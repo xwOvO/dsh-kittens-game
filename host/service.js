@@ -1,19 +1,21 @@
 import { readFile } from 'node:fs/promises'
 import { Worker } from 'node:worker_threads'
-import { GameError } from '../engine/agent.js'
+import { bindingStatus, GameError, isBound, taskBindings } from '../engine/agent.js'
 import { panelRequests } from './panel.js'
-import { dataDirectory, releaseExitedWorker, storeAt } from './storage.js'
+import { scheduleSnapshot } from './schedule.js'
+import { dataDirectory, releaseExitedWorker, savedAutomation, storeAt } from './storage.js'
 
 export const endpoint = 'kittens/run'
 
-export function createService({ dir = dataDirectory(), source, workerFactory, onAutomation, getSchedule } = {}) {
+export function createService({ dir = dataDirectory(), source, workerFactory, onAutomation, getSchedule, onBindings } = {}) {
   let css, routes, worker, sequence = 0, closed = false
+  let initialized, retry, syncing = Promise.resolve(), ready = false
   const waiting = new Map()
   function fail(error) {
     for (const item of waiting.values()) item.reject(error)
     waiting.clear()
   }
-  function send(op, payload) {
+  function post(op, payload) {
     if (closed) return Promise.reject(new Error('插件已关闭'))
     if (!worker) {
       // Resolve paths in the host. The game needs neither DSH's environment
@@ -21,9 +23,16 @@ export function createService({ dir = dataDirectory(), source, workerFactory, on
       const options = { workerData:{dir,source}, env:{}, execArgv:[], resourceLimits:{maxOldGenerationSizeMb:256} }
       worker = workerFactory ? workerFactory(options) : new Worker(new URL('./worker.js', import.meta.url),options)
       worker.on('message', ({ seq, error, value, setup, automation, code, bindings }) => {
-        if (bindings) { routes = bindings; return }
+        if (bindings) {
+          routes = bindings
+          if (ready) onBindings?.(routes)
+          return
+        }
         if (automation) {
-          if (automation.event === 'pause') routes = routes?.filter(r => r.id !== automation.goal.id)
+          if (automation.event === 'pause' && routes) {
+            routes = routes.filter(r => r.id !== automation.goal.id)
+            if (ready) onBindings?.(routes)
+          }
           if (!closed) onAutomation?.(automation)
           return
         }
@@ -38,6 +47,10 @@ export function createService({ dir = dataDirectory(), source, workerFactory, on
         try { releaseExitedWorker(dir,id) }
         catch { console.warn('游戏线程退出后无法清理存档锁') }
         routes = undefined
+        initialized = undefined
+        ready = false
+        syncing = Promise.resolve()
+        clearTimeout(retry)
         worker = null
         fail(new Error('游戏线程已退出'))
       })
@@ -48,19 +61,83 @@ export function createService({ dir = dataDirectory(), source, workerFactory, on
       worker.postMessage({ seq, op, payload })
     })
   }
+  // DSH emits a global change signal without a task ID. Limit every read
+  // to our validated bindings, and never start the game for such a signal.
+  // Capture each change immediately but apply results in notification order.
+  async function syncSchedules() {
+    if (!getSchedule || closed || !routes?.length) return
+    const current = worker
+    const schedule = getSchedule()
+    const reads = Promise.all(routes.map(goal => scheduleSnapshot(schedule,goal)))
+    syncing = Promise.all([syncing.catch(() => {}),reads]).then(async ([,rows]) => {
+      if (closed || current !== worker) return
+      clearTimeout(retry)
+      if (schedule && rows.some(row => row.state === 'unavailable')) {
+        retry = setTimeout(() => syncSchedules().catch(() => {}),5000).unref()
+      }
+      if (current) return post('schedules',rows)
+      // While the game is closed, only update discovery in memory. The
+      // single writer rechecks DSH before its first frame or tool call.
+      routes = routes.map(goal => {
+        const row = rows.find(r => r.id === goal.id && r.owner === goal.owner && r.scheduleId === goal.scheduleId)
+        if (!row) return goal
+        const status = bindingStatus(row)
+        return {...goal,status,revokedMessageId:status === 'paused' ? row.messageId : goal.revokedMessageId}
+      }).filter(isBound)
+      onBindings?.(routes)
+    })
+    return syncing
+  }
+
+  async function send(op,payload) {
+    if (!getSchedule) return post(op,payload)
+    // Reconcile on first use after a restart, before returning a panel
+    // frame or accepting an Agent operation. Do not poll on game ticks.
+    if (!initialized) {
+      const init = post('init').then(syncSchedules).then(() => {
+        ready = true
+        onBindings?.(routes)
+      })
+      initialized = init
+      init.catch(() => { if (initialized === init) initialized = undefined })
+    }
+    await initialized
+    const decision = op === 'request' && ['reviewAutomation','answer'].includes(payload.op)
+    if (decision || op === 'automation' && payload.command === 'preview') await syncSchedules()
+    if (decision || op === 'automation' && payload.delivery) {
+      // A pause or deletion may have committed while an older read was
+      // outstanding. Drain every already announced change before posting
+      // the decision or tool call to the single writer.
+      let barrier
+      do {
+        barrier = syncing
+        await barrier
+      } while (barrier !== syncing)
+    }
+    const value = await post(op,payload)
+    if (op === 'automation' && payload.command === 'bind') await syncSchedules()
+    return value
+  }
   const automation = (command, owner, args, delivery) => send('automation',{command,owner,args,delivery})
   const panel = panelRequests(getSchedule,automation)
   return {
     // Never expose these private adapters through ctx.kittens or a raw RPC.
     automation,
+    syncSchedules,
+    async restoreSchedules() {
+      if (!worker && !routes) {
+        const record = await savedAutomation(dir)
+        if (!worker && !routes && !closed) routes = taskBindings(record?.goals,{cold:true})
+      }
+      await syncSchedules()
+    },
     bindings() {
-      // A reminder can arrive after a restart, before the first panel opens.
-      // Only a matching schedule envelope reaches this cold-start read.
+      // A verified envelope can arrive while the async startup read runs.
       if (!routes) {
         const goals = storeAt(dir).read()?.automation?.goals
-        routes = Array.isArray(goals) ? goals.filter(g => g?.status === 'active' && !g.pending) : []
+        routes = taskBindings(goals,{cold:true})
       }
-      return routes
+      return routes.filter(g => g.status === 'active')
     },
     agent: {
       inspect: tab => send('inspect', tab),
@@ -100,6 +177,7 @@ export function createService({ dir = dataDirectory(), source, workerFactory, on
     async close() {
       if (closed) return
       closed = true
+      clearTimeout(retry)
       if (!worker) return
       await new Promise(resolve => {
         worker.once('exit', resolve)

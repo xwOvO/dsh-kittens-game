@@ -180,7 +180,7 @@ function resources(runtime, actions, focus) {
   return { main, crafts, pins, warning, workshop, detail, showHidden: !!g.resPool.showHiddenResources }
 }
 
-function queueState(runtime, view) {
+export function queueState(runtime, view) {
   const { g, t } = runtime
   if (!g.getFeatureFlag('QUEUE')) return null
   if (!view.queue) return { available: true }
@@ -300,18 +300,24 @@ export function snapshot(runtime, view = {}) {
 const goalLabels = {
   ended:['本轮已结束','Turn ended'],
   active:['已授权','Authorized'], completed:['已完成','Completed'], cancelled:['已取消','Cancelled'],
+  paused:['已暂停','Paused'], offline:['调度暂不可用，已暂停执行','Scheduler unavailable, execution suspended'],
+  deleted:['DSH 任务已删除，授权已撤销','DSH task deleted, authorization revoked'],
+  changed:['DSH 任务已变更，授权已撤销','DSH task changed, authorization revoked'],
   missed:['已错过','Missed'], unavailable:['到点时条件不满足','Unavailable at the scheduled time'],
   budget_exhausted:['已用完操作额度','Action limit reached'],
   stage_changed:['建筑阶段已变化','Building stage changed'], uncertain:['请先核对存档','Check the save before retrying']
 }
-export function automationPanel({language},goals) {
+export function automationPanel({language},goals,reviews = new Map()) {
   const zh = ['zh','zht'].includes(language)
   const count = goals.filter(g => g.status === 'active').length
+  const paused = goals.filter(g => g.status === 'paused' || g.status === 'offline').length
   const date = time => new Date(time).toLocaleString(zh ? 'zh-CN' : 'en')
   return {
-    title:(zh ? 'Agent 委托' : 'Agent tasks') + ' · ' + count,
+    title:(zh ? 'Agent 委托' : 'Agent tasks') + ' · ' + count + (paused ? (zh ? ' · 暂停 ' : ' · Paused ')+paused : '') +
+      (reviews.size ? (zh ? ' · 待确认 ' : ' · Review ')+reviews.size : ''),
     cancel:zh ? '取消委托' : 'Cancel',
-    hint:zh ? '投递记录和调度暂停状态请在 DSH 自动化任务中查看。' : 'Check the DSH schedule for delivery and pause status.',
+    hint:zh ? '可在 DSH 自动化任务中暂停或恢复。删除任务会撤销委托。' :
+      'Pause or resume in DSH Automations. Deleting the task revokes authorization.',
     rows:goals.map(({id,allow,targetValue,status,used,maxActions,last,at,everyMinutes,noticeVersion,strategy}) => {
       const interval = zh ? '每 ' + everyMinutes + ' 分钟' : 'Every ' + everyMinutes + ' min'
       const summary = strategy?.trim().replace(/\s+/g,' ')
@@ -320,11 +326,11 @@ export function automationPanel({language},goals) {
       const title = name + ' · ' + goalLabels[status][zh ? 0 : 1]
       const limit = (zh ? '操作 ' : 'Actions ') + used + ' / ' + maxActions
       const change = last ? '\n' + date(last.time) + ' · ' + last.label + ' × ' + last.count : ''
-      const legacy = status === 'active' && ![3,4].includes(noticeVersion) ? (zh ?
+      const legacy = status === 'active' && ![3,4,5].includes(noticeVersion) ? (zh ?
         '\n旧版委托 · 如原会话无法恢复，请取消后重新创建。' :
         '\nLegacy task · If its session cannot resume, cancel and recreate it.') : ''
       const task = strategy ? ' · Kittens · ' + id.slice(0,8) : ''
-      return {id,status,title,details:(at ? date(at) : interval) + ' · ' + limit + task + change + legacy}
+      return {id,status,title,review:reviews.get(id)?.panel,details:(at ? date(at) : interval) + ' · ' + limit + task + change + legacy}
     })
   }
 }

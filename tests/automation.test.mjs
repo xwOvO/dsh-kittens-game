@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdtempSync, rmSync } from 'node:fs'
@@ -6,6 +7,7 @@ import { join } from 'node:path'
 import { Session } from '../engine/session.js'
 import { describeAction, researchActions } from '../engine/agent.js'
 import { createService, endpoint } from '../host/service.js'
+import { storeAt } from '../host/storage.js'
 import { instruction, notifySchedule } from '../host/schedule.js'
 import { gameTools } from '../host/tools.js'
 import { offlineWorker } from './offline-worker.mjs'
@@ -49,7 +51,7 @@ test('a free-form strategy exposes live facts and every supported catalog withou
   const {s,a,send,bind} = game(t)
   s.tick()
   const goal = bind(freePlay)
-  assert.equal(goal.noticeVersion,4)
+  assert.equal(goal.noticeVersion,5)
   assert.equal(goal.strategy,strategy)
   assert.equal(goal.target,undefined)
   assert.equal(goal.allow,undefined)
@@ -75,8 +77,9 @@ test('a free-form strategy exposes live facts and every supported catalog withou
     assert.ok(Object.keys(entries).every(id => id.startsWith(catalog+':') && id !== 'job:clear'))
   }
   assert.throws(() => inspect({catalog:'__proto__'}),{code:'invalid_arguments'})
-  assert.throws(() => inspect({target:'job:clear'}),{code:'unsupported_action'})
-  assert.throws(() => inspect({target:'reset:0'}),{code:'unsupported_action'})
+  assert.equal(inspect({target:'job:clear'}).target.enabled,false)
+  assert.equal(inspect({target:'reset:0'}).target.enabled,false)
+  assert.throws(() => inspect({target:'wipe'}),{code:'unsupported_action'})
   assert.equal(s.revision,0)
   assert.equal(a.goals[0].used,0)
 })
@@ -107,7 +110,7 @@ test('verified strategy tools allow multiple choices, refresh the round and repo
   assert.equal(visible.scheduleId,undefined)
   assert.equal(visible.strategyHash,undefined)
   await call('act',{snapshot,id:'tech:rocketry'},'not_quoted')
-  await call('act',{snapshot,id:'job:clear'},'unsupported_action')
+  await call('act',{snapshot,id:'job:clear'},'not_quoted')
   const gathered = await call('act',{snapshot,id:'gather',count:15})
   assert.equal(gathered.count,15)
   assert.equal(gathered.goal.strategy,undefined)
@@ -808,4 +811,473 @@ test('legacy goals remain visible for cancellation without adding a new chat pre
   const panel = restarted.s.state().automation
   assert.match(panel.rows[0].details,/旧版委托|Legacy task/)
   assert.equal(restarted.a.stop(goalId,restarted.s.generation).status,'cancelled')
+})
+
+// Exercise the same quotes, single writer and panel approval path as a live
+// task. No model, network, local profile or personal save is involved.
+function gameplay(t, {once = false,fresh = false} = {}) {
+  const ctx = game(t,fresh ? undefined : {save:advancedSave()})
+  const {s,a,send,bind} = ctx
+  s.tick()
+  let time = Date.now()
+  if (once) {
+    t.mock.method(Date,'now',() => time)
+    bind({strategy,at:new Date(time+60000).toISOString()})
+    time += 60000
+  } else bind(freePlay)
+  const proof = delivery(time)
+  const inspect = args => send('inspect',{goalId,...args},proof)
+  const act = (id,args = {target:id},count) => send('act',{id,count,goalId,snapshot:inspect(args).snapshot},proof)
+  const panel = () => s.state().automation.rows[0].review
+  const decide = (accept,token = panel().token) => a.review({generation:s.generation,id:goalId,token,accept})
+  const answer = accept => s.execute({op:'answer',id:s.runtime.signals.prompt.id,generation:s.generation,accept})
+  return {...ctx,inspect,act,proof,panel,decide,answer}
+}
+
+const scheduleRow = (state,details = {}) => ({id:goalId,owner,scheduleId,state,messageId:'message',...details})
+
+test('pause invalidates pending reviews, quotes and that delivery, and resume retains prior spend',integration,t => {
+  const {a,s,g,act,inspect,proof,panel,decide,send,events} = gameplay(t)
+  g.resPool.get('catnip').value = 1000
+  act('gather')
+  const snapshot = inspect().snapshot
+  act('policies:liberty')
+  const {token} = panel()
+  for (const change of [{id:'other'},{owner:'other'},{scheduleId:'other'}]) {
+    assert.equal(a.reconcile([scheduleRow('deleted',change)]),false)
+    assert.equal(panel().token,token)
+  }
+  assert.equal(a.reconcile([scheduleRow('paused')]),true)
+  assert.equal(a.reconcile([scheduleRow('paused')]),false)
+  assert.equal(a.quotes.size,0)
+  assert.equal(panel(),undefined)
+  assert.equal(s.state().automation.rows[0].status,'paused')
+  assert.throws(() => send('preview',freePlay),{code:'goal_exists'})
+  assert.throws(() => inspect(),{code:'inactive_goal'})
+  assert.throws(() => decide(true,token),{code:'review_expired'})
+  a.reconcile([scheduleRow('active')])
+  assert.throws(() => decide(true,token),{code:'review_expired'})
+  assert.throws(() => inspect(),{code:'invalid_delivery'})
+  assert.equal(g.science.getPolicy('liberty').researched,false)
+  const fresh = {...proof,messageId:'new',time:proof.time+1}
+  t.mock.method(Date,'now',() => fresh.time)
+  const step = {goalId,snapshot,id:'gather'}
+  assert.throws(() => send('act',step,fresh),{code:'stale_snapshot'})
+  const next = send('inspect',{goalId},fresh)
+  assert.equal(next.goal.used,1)
+  assert.equal(send('act',{...step,snapshot:next.snapshot},fresh).goal.used,2)
+  assert.deepEqual(events,[])
+})
+
+test('revocation dismisses only the native continuation of the bound task, including after a one-shot delivery',integration,t => {
+  const {a,s,g,act,decide,send,proof,events} = gameplay(t,{once:true})
+  g.opts.noConfirm = false
+  a.reconcile([scheduleRow('ended',{delivered:true})])
+  act('policies:liberty')
+  decide(true)
+  const prompt = s.runtime.signals.prompt
+  assert.ok(prompt)
+  a.reconcile([scheduleRow('deleted')])
+  assert.equal(s.runtime.signals.prompt,null)
+  assert.throws(() => s.execute({op:'answer',id:prompt.id,generation:s.generation,accept:true}))
+  assert.equal(g.science.getPolicy('liberty').researched,false)
+  assert.equal(send('get',{goalId},proof).status,'deleted')
+  assert.equal(a.reconcile([scheduleRow('active')]),false)
+  assert.deepEqual(events,[])
+  const ordinary = gameplay(t)
+  ordinary.s.execute({op:'reset',generation:ordinary.s.generation})
+  const dialog = ordinary.s.runtime.signals.prompt
+  assert.ok(dialog)
+  ordinary.a.reconcile([scheduleRow('paused')])
+  assert.equal(ordinary.s.runtime.signals.prompt,dialog)
+  ordinary.answer(false)
+  assert.equal(ordinary.a.stop(goalId,ordinary.s.generation).status,'cancelled')
+  assert.equal(ordinary.a.reconcile([scheduleRow('active')]),false)
+})
+
+test('an edited or deleted task cannot reactivate, take up a slot or receive a pause on restart',integration,t => {
+  const {s,a,send,events} = gameplay(t)
+  const second = {...freePlay,strategy:'Keep food in reserve'}
+  send('bind',{spec:send('preview',second),goalId:'second',scheduleId:'other'})
+  a.reconcile([scheduleRow('changed'),scheduleRow('deleted',{id:'second',scheduleId:'other'})])
+  assert.equal(s.state().automation.title.endsWith(' · 0'),true)
+  assert.deepEqual(events,[])
+  const next = game(t,s.record())
+  next.a.connect(() => assert.fail('must not edit a repurposed or deleted task'))
+  assert.deepEqual(next.a.goals.map(g => g.status),['deleted','changed'])
+  assert.equal(next.a.reconcile([scheduleRow('active')]),false)
+  assert.equal(next.send('preview',freePlay).strategy,strategy)
+  assert.equal(next.send('preview',second).strategy,second.strategy)
+})
+
+test('real Worker synchronizes only bound IDs, rechecks delayed approvals and reconciles before the first frame after restart',integration,async t => {
+  const dir = mkdtempSync(join(tmpdir(),'kittens-sync-'))
+  const store = storeAt(dir)
+  store.lock()
+  try { store.commit(game(t,{save:advancedSave()}).s.record()) }
+  finally { store.unlock() }
+  let row, service, reads = 0, fail = false, delayRead
+  const schedule = {
+    view:async ({id}) => {
+      assert.equal(id,scheduleId)
+      reads++
+      if (fail) throw new Error('unavailable')
+      const snapshot = row
+      delayRead?.started.resolve()
+      if (delayRead) await delayRead.promise
+      return snapshot
+    },
+    edit:() => assert.fail('external changes must not trigger a write')
+  }
+  const open = () => createService({dir,source:source.root,workerFactory:offlineWorker,getSchedule:() => schedule,
+    onAutomation:() => assert.fail('unexpected notification')})
+  service = open()
+  t.after(async () => { await service.close(); rmSync(dir,{recursive:true,force:true}) })
+  const send = (command,args,receipt) => service.automation(command,owner,args,receipt)
+  const rpc = async (op,args = {}) => {
+    const response = await service.fetch(new Request('http://localhost/api/'+endpoint,{
+      method:'POST',headers:{'content-type':'application/json'},
+      body:JSON.stringify({type:'client-request',method:endpoint,rpcId:'1',payload:{after:'',op,...args}})
+    }))
+    return (await response.json()).result
+  }
+  const panel = async () => (await rpc('state')).value.state.automation.rows[0]
+  await service.syncSchedules()
+  const {generation} = (await rpc('state')).value.state
+  assert.equal(reads,0)
+  const spec = await send('preview',freePlay)
+  const proof = delivery()
+  row = {id:scheduleId,kind:'every',everySeconds:600,target:{kind:'session',sessionId:owner},
+    prompt:instruction({...spec,id:goalId}),status:'active',updatedAt:'1',
+    lastDelivery:{messageId:proof.messageId,targetSessionId:owner,scheduledAt:new Date(proof.time).toISOString()}}
+  await send('bind',{spec,goalId,scheduleId})
+  const propose = async receipt => {
+    const {snapshot} = await send('inspect',{goalId,tab:'Queue',queueSource:'buildings'},receipt)
+    await send('act',{goalId,id:'queue:add:buildings:field',snapshot},receipt)
+    return (await panel()).review.token
+  }
+  const token = await propose(proof)
+  const confirm = token => rpc('reviewAutomation',{id:goalId,generation,token,accept:true})
+  row = {...row,status:'paused',updatedAt:'2'}
+  // No change event yet. The panel may be showing a stale confirmation.
+  assert.equal((await confirm(token)).value.delegation.error,'review_expired')
+  assert.deepEqual(service.bindings(),[])
+  assert.equal((await panel()).status,'paused')
+  assert.equal((await rpc('schedules',{rows:[scheduleRow('active')]})).ok,false)
+  await service.close()
+  // Host startup and unrelated schedule events can reconcile discovery
+  // without downloading game files or taking ownership of a save.
+  const cold = createService({dir,getSchedule:() => schedule,workerFactory:() => assert.fail('unexpected game start')})
+  await cold.restoreSchedules()
+  assert.deepEqual(cold.bindings(),[])
+  row = {...row,status:'active',updatedAt:'2a'}
+  await cold.syncSchedules()
+  assert.equal(cold.bindings()[0].id,goalId)
+  assert.equal(cold.bindings()[0].revokedMessageId,proof.messageId)
+  assert.equal(cold.bindings()[0].strategy,undefined)
+  row = {...row,status:'paused',updatedAt:'2b'}
+  await cold.syncSchedules()
+  assert.deepEqual(cold.bindings(),[])
+  await cold.close()
+  service = open()
+  assert.equal((await panel()).status,'paused')
+  row = {...row,status:'active',updatedAt:'3'}
+  await service.syncSchedules()
+  assert.equal((await panel()).status,'active')
+  assert.equal((await panel()).review,undefined)
+  await assert.rejects(send('inspect',{goalId},proof),{code:'invalid_delivery'})
+  const next = {...delivery(),messageId:'next'}
+  row = {...row,updatedAt:'4',lastDelivery:{...row.lastDelivery,messageId:next.messageId}}
+  await service.syncSchedules()
+  await propose(next)
+  row = {...row,updatedAt:'6'}
+  await service.syncSchedules()
+  assert.equal((await panel()).review,undefined)
+  assert.equal((await panel()).status,'active')
+  fail = true
+  await service.syncSchedules()
+  assert.equal((await panel()).status,'offline')
+  assert.deepEqual(service.bindings(),[])
+  fail = false
+  await service.syncSchedules()
+  assert.equal((await panel()).status,'active')
+  const latest = {...delivery(),messageId:'latest'}
+  row = {...row,updatedAt:'7',lastDelivery:{...row.lastDelivery,messageId:latest.messageId}}
+  await service.syncSchedules()
+  const pending = await propose(latest)
+  const live = (await rpc('state')).value.state.generation
+  const slow = delayRead = {...Promise.withResolvers(),started:Promise.withResolvers()}
+  const earlier = rpc('reviewAutomation',{id:goalId,generation:live,token:pending,accept:true})
+  await slow.started.promise
+  delayRead = undefined
+  row = {...row,updatedAt:'8',status:'paused'}
+  const later = service.syncSchedules()
+  slow.resolve()
+  const [decision] = await Promise.all([earlier,later])
+  assert.equal(decision.value.delegation.error,'review_expired')
+  assert.equal((await panel()).status,'paused')
+  assert.equal((await send('get',{goalId})).used,0)
+  await service.close()
+  row = {id:scheduleId,code:'schedule_not_found'}
+  service = open()
+  await service.restoreSchedules()
+  assert.deepEqual(service.bindings(),[])
+  assert.equal((await panel()).status,'deleted')
+  assert.deepEqual(service.bindings(),[])
+  const before = reads
+  await service.syncSchedules()
+  assert.equal((await send('preview',freePlay)).strategy,strategy)
+  assert.equal(reads,before)
+})
+
+test('gameplay covers every visible page, its reference catalogs and read-only reports without navigating',integration,t => {
+  const {s,g,inspect} = gameplay(t)
+  const before = {...s.runtime.activeView}
+  const tabs = s.state().tabs.map(t => t.id)
+  assert.equal(tabs.length,11)
+  for (const tab of tabs) {
+    const state = inspect({tab})
+    assert.equal(state.tab,tab)
+    if (['Achievements','Stats'].includes(tab)) {
+      assert.ok(state.reports.length)
+      assert.deepEqual(state.choices,[])
+    }
+    for (const key of ['messages','prompt','save','cloud','options','proposal']) assert.ok(!(key in state))
+  }
+  const menus = gameTools({},null)[0].parameters.properties
+  for (const catalog of menus.catalog.enum) assert.ok(Object.keys(inspect({catalog}).catalog).length,catalog)
+  const r = inspect({target:'spaceMission:moonMission'})
+  assert.equal(r.target.val,1)
+  assert.ok(r.target.unlocksFrom.some(e => e.id === 'spaceMission:orbitalLaunch'))
+  assert.ok(inspect({tab:'Village',census:1}).census.rows.length)
+  assert.ok(inspect({tab:'Trade'}).trade.some(r => r.terms.length))
+  assert.ok(inspect({tab:'Time'}).time.reset)
+  assert.ok(inspect({resource:'catnip'}).resource.lines.length)
+  assert.deepEqual(s.runtime.activeView,before)
+  assert.equal(s.revision,0)
+  assert.equal(g.devMode,false)
+})
+
+test('real controllers manage jobs, engineers, buildings, observation, festivals, trade, space and time',integration,t => {
+  const {g,s,act,inspect,send,proof} = gameplay(t)
+  const job = g.village.getJob('woodcutter')
+  const n = job.value
+  assert.equal(act('job:woodcutter/unassignLinks/unassign').after,n-1)
+  assert.equal(act('job:woodcutter').after,n)
+  const craft = g.workshop.getCraft('thorium')
+  const m = craft.value
+  assert.equal(act('craft:thorium/unassignCraftLinks/unassign').after,m-1)
+  assert.equal(act('craft:thorium/assignCraftLinks/assign').after,m)
+  const mine = g.bld.get('mine')
+  const on = mine.on
+  assert.equal(act('buildings:mine/off').after,on-1)
+  assert.equal(act('buildings:mine/on').after,on)
+  const link = 'buildings:steamworks/toggleAutomationLink0'
+  const stale = inspect({target:link})
+  const steam = g.bld.get('steamworks')
+  steam.isAutomationEnabled = !steam.isAutomationEnabled
+  assert.throws(() => send('act',{goalId,id:link,snapshot:stale.snapshot},proof),{code:'quote_changed'})
+  const toggle = act(link)
+  assert.notEqual(toggle.before,toggle.after)
+  g.calendar.observeRemainingTime = 10
+  const events = g.stats.getStat('eventsObserved').val
+  assert.equal(act('observe').after,events+1)
+  const days = g.calendar.festivalDays
+  assert.ok(act('village:festivalBtn').after > days)
+  const manpower = g.resPool.get('manpower').value
+  assert.ok(act('tradeBtn:nagas').after < manpower)
+  const mission = g.space.getProgram('moonMission')
+  Object.assign(mission,{unlocked:true,val:0,on:0})
+  g.render()
+  assert.equal(act('spaceMission:moonMission').after,1)
+  assert.equal(act('spaceBuilding:spaceStation/on').after,1)
+  assert.equal(act('time:0').after,1)
+  const restored = game(t,s.record()).send('get',{goalId})
+  assert.equal(restored.last.id,'time:0')
+  assert.equal(restored.round.counts['tradeBtn:nagas'],1)
+  assert.equal(restored.round.counts[link],1)
+})
+
+test('census uses the exact kitten on the requested page and blocks unquoted controls',integration,t => {
+  const {s,inspect,act,send,proof} = gameplay(t)
+  const args = {tab:'Village',census:1}
+  const state = inspect(args)
+  const promote = state.choices.find(c => c.id.endsWith('/promote'))
+  assert.ok(state.census.rows.some(k => k.id === promote.id.split('/')[0]))
+  const unrelated = inspect({target:'job:farmer'})
+  assert.throws(() => send('act',{goalId,id:promote.id,snapshot:unrelated.snapshot},proof),{code:'not_quoted'})
+  const changed = act(promote.id,args)
+  assert.equal(changed.after,changed.before+1)
+  const leader = inspect(args).choices.find(c => c.id.endsWith('/leader'))
+  assert.equal(act(leader.id,args).after,1)
+  assert.equal(inspect().village.leader,leader.id.split('/')[0])
+  assert.equal(game(t,s.record()).send('get',{goalId}).last.id,leader.id)
+})
+
+test('risky actions stay proposals, even with native prompts disabled, until an exact single-use decision',integration,t => {
+  const {s,g,a,send,proof,inspect,act,panel,decide} = gameplay(t)
+  g.opts.noConfirm = true
+  const ids = ['policies:liberty','buildings:warehouse/stageLinks/upgrade/0','prestige:burnParagon',
+    'religion:sacrificeBtn','religion:adoreBtn','chronoforge:0','reset:0','challenge:ironWill',
+    'queue:add:policies:liberty','job:clear','buyBcoin:leviathans','loadout:new']
+  for (const id of ids) {
+    const item = inspect({target:id}).choices.find(c => c.id === id)
+    assert.ok(item?.requiresConfirmation,id)
+  }
+  const field = g.bld.get('field')
+  const amount = field.val
+  const id = 'buildings:field/sell'
+  assert.throws(() => act(id,{target:id},2),{code:'invalid_count'})
+  const response = act(id)
+  assert.equal(response.count,0)
+  assert.equal(response.saved,false)
+  assert.equal(response.confirmationRequired,true)
+  assert.equal(field.val,amount)
+  const {token} = panel()
+  assert.ok(token)
+  for (const obj of [response,s.record(),send('get',{goalId}),inspect()]) assert.ok(!JSON.stringify(obj).includes(token))
+  assert.equal(inspect().blocked,'review_pending')
+  assert.throws(() => act('explore'),{code:'review_pending'})
+  assert.throws(() => send('complete',{goalId},proof),{code:'review_pending'})
+  assert.throws(() => send('review',{goalId,token,accept:true},proof),{code:'unknown_command'})
+  assert.throws(() => decide(true,'fake'),{code:'review_expired'})
+  assert.equal(field.val,amount)
+  decide(true)
+  assert.equal(field.val,amount-1)
+  assert.equal(a.goals[0].used,1)
+  assert.equal(a.goals[0].last.id,id)
+  assert.throws(() => decide(true,token),{code:'review_expired'})
+  assert.equal(field.val,amount-1)
+})
+
+test('rejection, expiration, cancellation, reloading, repricing and manual changes revoke the proposed operation',integration,t => {
+  const {s,g,a,act,panel,decide,inspect} = gameplay(t)
+  const policy = 'policies:liberty'
+  act(policy)
+  decide(false)
+  assert.equal(inspect({target:policy}).target.blocked,'player_declined')
+  assert.throws(() => act(policy),{code:'player_declined'})
+  assert.throws(() => act('queue:add:policies:liberty'),{code:'player_declined'})
+  const id = 'religion:sacrificeBtn'
+  const original = g.resPool.get('unicorns').value
+  act(id)
+  const {expires,token} = panel()
+  const restored = game(t,s.record())
+  assert.equal(restored.s.state().automation.rows[0].review,undefined)
+  assert.deepEqual(restored.send('get',{goalId}).declined,[policy])
+  a.observe(expires+1)
+  assert.throws(() => decide(true,token),{code:'review_expired'})
+  act(id)
+  s.execute({op:'save',generation:s.generation})
+  assert.throws(() => decide(true),{code:'review_expired'})
+  act('prestige:burnParagon')
+  g.resPool.get('paragon').value++
+  assert.throws(() => decide(true),{code:'quote_changed'})
+  act(id)
+  const last = panel().token
+  a.stop(goalId,s.generation)
+  assert.throws(() => decide(true,last),{code:'review_expired'})
+  assert.equal(g.resPool.get('unicorns').value,original)
+  assert.equal(g.science.getPolicy('liberty').researched,false)
+})
+
+test('a one-shot can leave a proposal for the player and never accepts native prompts',integration,t => {
+  const {s,g,act,decide,send,answer,proof} = gameplay(t,{once:true})
+  g.opts.noConfirm = false
+  act('policies:liberty')
+  assert.equal(send('end',{goalId},proof).status,'active')
+  assert.equal(s.runtime.signals.prompt,null)
+  decide(true)
+  assert.ok(s.runtime.signals.prompt)
+  assert.equal(g.science.getPolicy('liberty').researched,false)
+  assert.throws(() => act('explore'),{code:'confirmation_pending'})
+  answer(true)
+  assert.equal(g.science.getPolicy('liberty').researched,true)
+  const status = send('get',{goalId})
+  assert.equal(status.status,'ended')
+  assert.equal(status.used,1)
+})
+
+test('a challenge reset needs both the panel and the native answer and invalidates prior grants',integration,t => {
+  const {s,g,a,act,decide,answer} = gameplay(t)
+  const original = s.generation
+  const name = g.challenges.challenges.find(c => c.unlocked && !c.pending && c.name !== 'ironWill').name
+  act('challenge:'+name)
+  act('challenge:apply')
+  assert.ok(s.state().automation.rows[0].review.selection.includes(name))
+  assert.equal(s.generation,original)
+  assert.equal(s.runtime.signals.prompt,null)
+  decide(true)
+  assert.ok(s.runtime.signals.prompt)
+  assert.equal(s.generation,original)
+  answer(true)
+  assert.notEqual(s.generation,original)
+  assert.equal(a.goals.length,0)
+  assert.equal(a.reviews.size,0)
+  assert.ok(s.runtime.g.challenges.isActive(name))
+})
+
+test('guards reject administrative, forged, stale and cheat-mode writes without changing the game',integration,t => {
+  const {g,s,send,proof,inspect,act} = gameplay(t,{fresh:true})
+  const {snapshot} = inspect()
+  for (const id of ['wipe','reset','answer','import','cloud','pause','export','save','option','script','devMode',
+    'buildings:hut/sell','queue:add:policies:liberty','__proto__','constructor','gather/allLink0']) {
+    assert.throws(() => send('act',{goalId,id,snapshot},proof),{code:'not_quoted'},id)
+  }
+  g.devMode = true
+  assert.throws(() => act('gather'),{code:'invalid_game_mode'})
+  g.devMode = false
+  g.ironWill = false
+  g.gatherClicks = 2499
+  assert.throws(() => act('gather'),{code:'gather_cooldown'})
+  assert.equal(s.revision,0)
+  assert.equal(g.cheatMode,false)
+})
+
+test('0.6.0 strategies retain their instruction and limited actions without silent upgrades',integration,t => {
+  const ctx = game(t,{save:advancedSave()})
+  ctx.s.tick()
+  ctx.bind(freePlay)
+  const record = ctx.s.record()
+  const row = record.automation.goals[0]
+  row.noticeVersion = 4
+  row.strategyHash = createHash('sha256').update(JSON.stringify([strategy,{everyMinutes:10}])).digest('hex')
+  const {s,g,send} = game(t,record)
+  s.tick()
+  const proof = delivery()
+  const legacy = send('get',{goalId})
+  assert.equal(legacy.noticeVersion,4)
+  assert.equal(instruction(legacy),instruction(row))
+  const state = send('inspect',{goalId,tab:'Trade'},proof)
+  assert.equal(state.choices.length,0)
+  assert.throws(() => send('act',{goalId,snapshot:state.snapshot,id:'tradeBtn:nagas'},proof),{code:'unsupported_action'})
+  const bloodstone = g.workshop.getCraft('bloodstone')
+  bloodstone.unlocked = true
+  const target = 'craft:bloodstone'
+  const rare = send('inspect',{goalId,target},proof)
+  assert.equal(rare.target.blocked,'player_required')
+  assert.throws(() => send('act',{id:target,goalId,snapshot:rare.snapshot},proof),{code:'player_required'})
+  const changed = structuredClone(record)
+  changed.automation.goals[0].noticeVersion = 5
+  assert.deepEqual(game(t,changed).send('list'),[])
+})
+
+test('queue changes require individual approvals, recheck membership and keep history on a fresh load',integration,t => {
+  const {s,g,act,decide,inspect} = gameplay(t)
+  const q = g.time.queue
+  const id = 'queue:add:buildings:field'
+  act(id)
+  assert.equal(q.queueLength(),0)
+  decide(true)
+  assert.equal(q.queueLength(),1)
+  act('queue:remove:0')
+  q.queueItems[0] = {...q.queueItems[0]}
+  assert.throws(() => decide(true),{code:'quote_changed'})
+  assert.equal(q.queueLength(),1)
+  act('queue:remove:0')
+  decide(true)
+  assert.equal(inspect({tab:'Queue'}).queue.length,0)
+  const restored = game(t,s.record()).send('get',{goalId})
+  assert.equal(restored.used,2)
+  assert.equal(restored.last.id,'queue:remove:0')
 })

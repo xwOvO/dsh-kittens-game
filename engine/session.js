@@ -268,13 +268,13 @@ export class Session {
     return { ...state, generation: this.generation, pageGeneration:this.pageGeneration, revision: this.revision,
       lastSaved: this.lastSaved, saveKind: this.saveKind, saveError:this.saveError,
       availableUpdate: this.availableUpdate, proposal: this.proposal,
-      automation:automationPanel(this.runtime,this.automation.goals) }
+      automation:automationPanel(this.runtime,this.automation.goals,this.automation.reviews) }
   }
 
   // Host-only API. Automation can recommend one ordinary purchase for manual review.
-  inspect(tab, permitted = canPropose) {
+  inspect(tab, permitted = canPropose, page) {
     const { g } = this.runtime
-    const { page } = catalog(this.runtime, { tab }, permitted)
+    page ??= catalog(this.runtime, { tab }, permitted).page
     return {
       schema: 1, generation: this.generation, revision: this.revision,
       tab: page.tab, tabs: page.tabs, tick: g.ticks, paused: g.isPaused,

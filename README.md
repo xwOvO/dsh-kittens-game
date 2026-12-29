@@ -21,11 +21,17 @@ Open the **kittens** tab. The plugin downloads the game files from the [original
 
 Open **Agent tasks → New task** in the game footer. Describe your strategy, such as “Keep enough food for winter. Work toward Rocketry when supplies are stable. Stop once researched.” Choose a single time or a recurring interval. Select **Review permissions**, check your text and the scope, then select **Authorize and create**.
 
-DSH creates a separate Standard session for each task on its first run. The plugin loads the [game Skill](./skills/kittens-game/SKILL.md) and three game tools only for verified task turns. The model reads your original strategy and live game state. It interprets your preferences and decides when to gather, refine, build, assign free kittens, hunt, research, craft, upgrade or wait. A one-time task runs one turn. Each turn allows up to 20 actions. Recurring tasks stop after at most 200 actions.
+DSH creates a separate Standard session for each task on its first run. The plugin loads the [game Skill](./skills/kittens-game/SKILL.md) and three game tools only for verified task turns. The model reads your original strategy and live game state. It can read ten focused guides and decide how to manage production, jobs, construction, research, crafting, trade, religion and space. It can also inspect challenges, achievements, stats and the queue. A one-time task runs one turn. Each turn allows up to 20 actions. Recurring tasks stop after at most 200 actions.
+
+**When a decision is needed**, open **Agent tasks** to review the action, cost and risks. Sales, stage changes, exclusive policies, leaving Iron Will, rare-resource spending, sacrifices, time skips, queue changes and resets require individual approval. Requests expire within ten minutes. Only the player can answer native game prompts. Declining blocks the action for this task. Resetting or replacing the save ends all tasks for that save. Recreate older tasks to opt into the expanded scope.
+
+Each game turn has an isolated tool list. The model can only load the designated Skill and call three game tools. Shell, file, web, other skills, subagents, scheduling and approval tools are unavailable. The game tools cannot edit or wipe saves, change settings, access cloud accounts or run scripts.
 
 Ordinary chats do not load the game Skill or tools. The plugin adds no preset. Manually created DSH schedules cannot authorize play. Strategies are stored locally and shared with the model in the task session at execution time. Keep sensitive information out of your strategy.
 
-Keep DSH running. Each check may use model credits, even while waiting for resources. The action limit does not cap the number of checks. Track progress or cancel under **Agent tasks**. Pause or resume delivery in DSH's automation page. Scheduled play requires scheduling and per-turn tool support, tested on DSH 0.4.0-rc.1.
+Pausing a schedule in DSH marks the game task as **Paused** and invalidates pending approvals. Resume to continue on the next delivery with the same strategy and remaining budget. Deleting the schedule revokes authorization and frees its slot. Cancelling under **Agent tasks** revokes authorization and pauses the matching DSH schedule. Re-enabling that schedule cannot restore a cancelled grant.
+
+Keep DSH running. Each check may use model credits, even while waiting for resources. The action limit does not cap the number of checks. Scheduled play requires scheduling and per-turn tool support, tested on DSH 0.4.0-rc.1.
 
 ## Saves
 

@@ -1,6 +1,6 @@
 import { parentPort, workerData } from 'node:worker_threads'
 import { Session } from '../engine/session.js'
-import { GameError } from '../engine/agent.js'
+import { GameError, taskBindings } from '../engine/agent.js'
 import { storeAt } from './storage.js'
 import { checkUpstreamVersion, commit, createBulletins, prepareLanguage, prepareSource, resolveSource, sourceDirectory } from './upstream.js'
 import { createUpdates } from './updates.js'
@@ -38,11 +38,9 @@ function updateNotice() {
     .finally(() => { versionCheck = undefined })
 }
 
-// Only the routing keys are needed synchronously at DSH turn/start.
+// A paused task stays in the host's watch list, but not in its tool routes.
 function publishBindings() {
-  const bindings = session.automation.goals.filter(g => g.status === 'active')
-    .map(({owner,id,scheduleId,target,at,noticeVersion,strategyHash}) => ({owner,id,scheduleId,target,at,noticeVersion,strategyHash}))
-  parentPort.postMessage({bindings})
+  parentPort.postMessage({bindings:taskBindings(session.automation.goals)})
 }
 
 async function start() {
@@ -124,6 +122,15 @@ parentPort.on('message', async ({ seq, op, payload }) => {
     }
     let value
     switch (op) {
+      case 'init': break // start() published the validated bindings before this reply
+      case 'schedules':
+        // A private Worker message, never an operation on the client RPC.
+        {
+          let changed = true
+          try { changed = session.automation.reconcile(payload) }
+          finally { if (changed) { publishBindings(); updates.advance() } }
+        }
+        break
       case 'automation':
         // A cold game initializes capacities and offline production on tick 1.
         await firstTick.promise
@@ -136,6 +143,14 @@ parentPort.on('message', async ({ seq, op, payload }) => {
         finally { updates.advance() }
         break
       case 'request':
+        if (payload.op === 'reviewAutomation') {
+          let error
+          try { session.automation.review(payload,cloud.state().busy) }
+          catch (cause) { error = cause instanceof GameError ? cause.code : 'game_error' }
+          finally { updates.advance() }
+          value = {...updates.request({...payload,op:'state'}),delegation:{error}}
+          break
+        }
         if (payload.op === 'stopAutomation') {
           try { session.automation.stop(payload.id,payload.generation) }
           finally { updates.advance() }

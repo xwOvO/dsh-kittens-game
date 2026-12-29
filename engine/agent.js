@@ -14,6 +14,26 @@ export function check(ok, code) {
   if (!ok) throw new GameError(code)
 }
 
+// A pause keeps the strategy, budget and slot, but grants no game actions.
+export const boundStatuses = ['active','paused','offline']
+export const isBound = goal => boundStatuses.includes(goal?.status)
+
+// Keep the same minimal watch list in the Host before and after game startup.
+// It contains neither the strategy nor any executable quotes.
+export function taskBindings(goals,{cold = false} = {}) {
+  if (!Array.isArray(goals)) return []
+  return goals.slice(0,16).filter(g => isBound(g) && !(cold && g.pending) &&
+    [g.owner,g.id,g.scheduleId].every(k => typeof k === 'string' && k.length && k.length <= 256))
+    .map(({owner,id,scheduleId,target,at,everyMinutes,noticeVersion,strategyHash,status,revokedMessageId}) =>
+      ({owner,id,scheduleId,target,at,everyMinutes,noticeVersion,strategyHash,status,revokedMessageId}))
+}
+
+export function bindingStatus(row) {
+  if (row.state === 'unavailable') return 'offline'
+  if (row.state === 'ended' && row.delivered) return 'active'
+  return row.state
+}
+
 const kinds = {
   buildings: { tab:'Bonfire', rows:g => g.bld.buildingsData, value:m => m.val },
   tech: { tab:'Science', rows:g => g.science.techs, value:m => Number(!!m.researched) },
@@ -58,12 +78,12 @@ export function researchActions(g, target, legacy = false) {
 
 // Strategy tasks may use these main buttons as the game unlocks them.
 // Explicit grants from earlier versions keep their original IDs and stages.
-function gameButton(id) {
+export function gameButton(id) {
   return /^(gather|refine|village:huntBtn|(?:buildings|tech|upgrades|craft|job):[\w-]+)$/.test(id) && id !== 'job:clear'
 }
 
 export function permitted(goal,id,stage) {
-  return goal.noticeVersion === 4 ? gameButton(id) : goal.allow.some(a => a.id === id && a.stage === stage)
+  return goal.noticeVersion >= 4 ? gameButton(id) : goal.allow.some(a => a.id === id && a.stage === stage)
 }
 
 function agentTab(session, tab) {
@@ -103,7 +123,7 @@ export function describeAction(g, id) {
     resource:kind === 'craft' ? g.resPool.get(name) : undefined }
 }
 
-function cost(g, id, amount) {
+export function cost(g, id, amount) {
   const r = g.resPool.get(id)
   return { id, amount, available:r.value, missing:Math.max(0,amount-r.value),
     ...(r.maxValue > 0 && amount > r.maxValue && { exceedsCapacity:true }) }
@@ -126,7 +146,7 @@ function productionBlock(g,id,goal,prices) {
 // housed population, including kittens that can arrive between checks.
 // Do not count future production or assume a particular winter weather.
 function foodReserve(g,goal) {
-  if (goal?.noticeVersion !== 4 && goal?.support !== 'research' || g.science.get('agriculture').researched) return 0
+  if (!(goal?.noticeVersion >= 4) && goal?.support !== 'research' || g.science.get('agriculture').researched) return 0
   const {calendar,village} = g
   const days = calendar.daysPerSeason - (calendar.getCurSeason().name === 'winter' ? calendar.day : 0)
   const residents = Math.max(village.sim.kittens.length,village.sim.maxKittens)
@@ -146,8 +166,12 @@ function targetFacts(g, action, choice, goal) {
     return result
   }
   result.unlocked = !!meta.unlocked
-  if (goal?.noticeVersion === 4) {
+  if (goal?.noticeVersion >= 4) {
     const info = meta.stages?.[stage] || meta
+    if (goal.noticeVersion === 5 && meta.stages) result.stages = meta.stages.map((m,index) => ({
+      index,label:plain(m.label),description:plain(m.description),unlocked:!!m.stageUnlocked,
+      effects:Object.fromEntries(Object.entries(m.effects || {}).filter(([,n]) => Number.isFinite(n)))
+    }))
     result.description = [info.description,info.effectDesc].filter(s => typeof s === 'string').map(plain).join(' ')
     if (info.effects) result.effects = Object.fromEntries(Object.entries(info.effects).filter(([,value]) => Number.isFinite(value)))
     if (meta.unlocks) result.unlocks = Object.fromEntries(Object.entries(meta.unlocks)
@@ -181,17 +205,17 @@ function targetFacts(g, action, choice, goal) {
   return result
 }
 
-export function inspectGame(session, { tab, target, catalog }, goal) {
+export function inspectGame(session, { tab, target, catalog }, goal, page) {
   const { g } = session.runtime
   const requested = target ?? goal?.target
   const focus = requested && describeAction(g,requested)
-  const state = agentTab(session,tab || focus?.tab || 'Bonfire')
+  const state = page ? session.inspect(page.tab,gameButton,page) : agentTab(session,tab || focus?.tab || 'Bonfire')
   const choices = state.choices.map(({id,label,enabled,stage,prices}) => ({
     id, label, enabled, stage, value:describeAction(g,id).value,blocked:productionBlock(g,id,goal,prices),
     prices:prices.map(({id,amount}) => cost(g,id,amount)),
     ...(goal && { permitted:permitted(goal,id,stage) })
   }))
-  if (goal?.noticeVersion === 4) {
+  if (goal?.noticeVersion >= 4) {
     if (catalog) state.catalog = directory(g,catalog)
     Object.assign(state.calendar,{weather:g.calendar.weather,daysPerSeason:g.calendar.daysPerSeason,ticksPerDay:g.calendar.ticksPerDay})
     for (const choice of choices) {
@@ -225,7 +249,7 @@ export function inspectGame(session, { tab, target, catalog }, goal) {
   }
   const village = { kittens:g.village.sim.kittens.length, capacity:g.village.sim.maxKittens, free:g.village.getFreeKittens(),
     woodcutters:g.village.getJob('woodcutter').value, scholars:g.village.getJob('scholar').value }
-  if (goal?.noticeVersion === 4) village.jobs = Object.fromEntries(g.village.jobs.filter(j => j.unlocked || j.value).map(j => [j.name,j.value]))
+  if (goal?.noticeVersion >= 4) village.jobs = Object.fromEntries(g.village.jobs.filter(j => j.unlocked || j.value).map(j => [j.name,j.value]))
   const floor = foodReserve(g,goal)
   if (floor) village.catnipReserve = floor
   return { ...state, ticksPerSecond, village, choices, ...(facts && { target:facts }) }
@@ -236,6 +260,7 @@ export function actionQuote(choice) {
 }
 
 export function blocked(session, cloudBusy) {
+  if (session.runtime.g.devMode || session.runtime.g.isReadOnly()) return 'invalid_game_mode'
   if (session.runtime.g.isPaused) return 'paused'
   if (session.runtime.signals.prompt) return 'confirmation_pending'
   if (session.proposal) return 'proposal_pending'
@@ -243,9 +268,30 @@ export function blocked(session, cloudBusy) {
   if (cloudBusy) return 'cloud_busy'
 }
 
+export const protectedResources = new Set(['paragon','burnedParagon','karma','timeCrystal','relic','void','blackcoin',
+  'necrocorn','alicorn','sorrow','elderBox','bloodstone','unicorns','tears'])
+
+export function purchaseRisk(g,id,meta,prices) {
+  if (g.ironWill && meta?.breakIronWill) return 'exit_iron_will'
+  if (id === 'buildings:factory' || id === 'buildings:workshop' && meta.val >= 1) {
+    const p = g.science.getPolicy('scientificCommunism')
+    if (!p.blocked && !p.researched) return 'exclusive_policy'
+  }
+  if (id.startsWith('policies:')) return 'exclusive_policy'
+  if (id.startsWith('perks:')) return 'prestige'
+  if (id.startsWith('pacts:')) return 'pact'
+  if (id.startsWith('chronoforge:') || id.startsWith('voidSpace:')) return 'time'
+  if (id.startsWith('transcendenceUpgrades:')) return 'rare_resources'
+  if (prices.some(p => p.amount > 0 && protectedResources.has(p.id))) return 'rare_resources'
+}
+
 // A live button can still consume a protected reserve or waste an output.
 // Explain that to the agent before approval, and apply it again before writing.
 function spendingBlock(g, action, choice, goal) {
+  // Older strategy grants have no in-game approval channel. Do not let
+  // them silently make a newly protected purchase.
+  if (goal?.noticeVersion === 4 && purchaseRisk(g,action.id,action.meta,choice.prices)) return 'player_required'
+  if (action.id === 'gather' && !g.ironWill && g.gatherClicks >= 2499) return 'gather_cooldown'
   const reserved = productionBlock(g,action.id,goal,choice.prices)
   if (reserved) return reserved
   for (const p of choice.prices) {
@@ -265,7 +311,7 @@ function spendingBlock(g, action, choice, goal) {
 export function validateAction(session, snapshot, id, count, goal) {
   const { g } = session.runtime
   const action = describeAction(g,id)
-  const repeat = id === 'gather' || (goal?.support === 'research' || goal?.noticeVersion === 4) && (id === 'refine' || action.kind === 'craft')
+  const repeat = id === 'gather' || (goal?.support === 'research' || goal?.noticeVersion >= 4) && (id === 'refine' || action.kind === 'craft')
   check(Number.isSafeInteger(count) && count >= 1 && count <= (repeat ? 20 : 1), 'invalid_count')
   check(snapshot.tab === action.tab && snapshot.quotes.has(id), 'not_quoted')
   if (goal) check(permitted(goal,id,action.stage), 'outside_goal')

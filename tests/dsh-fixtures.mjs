@@ -45,11 +45,15 @@ export function apply(ctx) {
   if (existsSync(ready)) return
   const presets = ctx.get('agentPresets'), skills = ctx.get('skills'), registry = ctx.get('tools')
   const schedule = ctx.get('schedule')
-  let pendingTask, reserved, delivered, ordinary
+  let pendingTask, reserved, delivered, ordinary, neighborTask, watchingCancel
   ctx.on('schedule/changed',async () => {
-    if (!pendingTask) return
+    if (!watchingCancel) return
     const row = await schedule.view({id:pendingTask})
-    if (row.status === 'paused') writeFileSync(join(home,'test-paused'),'ok')
+    if (row.status === 'paused') {
+      const neighbor = await schedule.view({id:neighborTask.id})
+      writeFileSync(join(home,'test-paused'),neighbor.status === 'active' && neighbor.updatedAt === neighborTask.updatedAt ?
+        'ok' : 'Unexpected change to ordinary schedule')
+    }
   })
   // Only in the disposable fixture: stage a real DSH delivery in the reserved
   // inbox without waking a model. Replay its turn through the native registry.
@@ -71,11 +75,18 @@ export function apply(ctx) {
     if (row.prompt.includes('过冬') || row.title.includes('过冬')) throw new Error('Strategy in scheduler input')
     if (row.target.kind !== 'new_once' || row.target.sessionId !== owner || row.target.create.agentPreset !== 'standard' ||
       row.everySeconds !== 604800 || ctx.agents.get(owner)) throw new Error('Expected a reserved Standard Session')
+    // An unrelated native task deliberately shares the label. No delivery
+    // or model will run in this temporary profile.
+    neighborTask ??= await schedule.create({title:row.title,prompt:'An ordinary task about rockets',
+      timing:{kind:'every',every_seconds:604800},target:{kind:'new_once',create:{agentPreset:'standard'}}})
     const receipt = await schedule.run({id:scheduleId})
     if (!delivered || receipt.lastDelivery?.messageId !== delivered.id ||
       receipt.target.kind !== 'session' || receipt.target.sessionId !== owner) throw new Error('No verified DSH receipt')
     const agent = ctx.agents.get(owner)
     const s = agent.session
+    const normal = registry.getAll(agent).map(t => t.name).sort()
+    const neighbor = registry.getAll(ordinary).map(t => t.name).sort()
+    if (normal.length <= 4) throw new Error('No ordinary tools to isolate')
     s.append('turn/start',{turn:1})
     s.append('step/start',{turn:1,step:1})
     agent.inbox.clear()
@@ -96,18 +107,35 @@ export function apply(ctx) {
       }]})
       return batch.results[0].result.value
     }
+    const names = registry.getAll(agent).map(t => t.name).sort()
+    if (names.join() !== 'kittens_act,kittens_goal,kittens_inspect,skill') throw new Error('Unexpected game tools: '+names.join())
+    if (neighbor.join() !== registry.getAll(ordinary).map(t => t.name).sort().join()) throw new Error('Neighbor tools changed')
+    for (const name of normal.filter(n => n !== 'skill')) if (registry.get(name,agent)) throw new Error('Tool leak: '+name)
     const skill = await call('skill',{name:'kittens-game'})
     if (!JSON.stringify(skill).includes('goal.strategy')) throw new Error('Game skill not loaded')
     const inspect = await call('kittens_inspect',{goalId})
     if (!inspect?.ok || inspect.result.goal.strategy !== strategy || inspect.result.target ||
         !inspect.result.choices.some(c => c.id === 'gather' && c.permitted)) throw new Error('Inspect failed: '+inspect?.code)
+    const guide = await call('kittens_inspect',{goalId,guide:'space'})
+    if (!guide?.result?.content?.includes('spaceMission:orbitalLaunch')) throw new Error('Guide missing')
     const tree = await call('kittens_inspect',{goalId,catalog:'tech',target:'tech:rocketry'})
     if (tree?.result?.catalog?.['tech:rocketry'] !== '火箭学' || !tree.result.target.unlocksFrom.length) throw new Error('Missing tech data')
     const act = await call('kittens_act',{goalId,snapshot:inspect.result.snapshot,id:'gather'})
     if (!act?.ok || act.result.count !== 1 || !act.result.saved) throw new Error('Scheduled gather failed: '+act?.code)
+    const id = 'queue:add:buildings:field'
+    const queue = await call('kittens_inspect',{goalId,tab:'Queue',queueSource:'buildings'})
+    const snapshot = queue?.result?.snapshot
+    if (!queue?.result?.choices.some(c => c.id === id && c.requiresConfirmation === 'queue')) throw new Error('Missing queue proposal')
+    const forged = await call('kittens_act',{goalId,snapshot,id,confirmed:true})
+    if (forged?.code !== 'invalid_arguments') throw new Error('Accepted a model approval')
+    const proposed = await call('kittens_act',{goalId,snapshot,id})
+    if (!proposed?.result?.confirmationRequired || proposed.result.count || JSON.stringify(proposed).includes('token')) throw new Error('Unsafe approval')
+    const pending = await call('kittens_inspect',{goalId,tab:'Queue'})
+    if (pending.result.queue.length || pending.result.blocked !== 'review_pending') throw new Error('Unapproved queue write')
     s.append('step/end',{turn:1,step:1})
     s.append('turn/end',{turn:1,reason:{kind:'completed'}})
     const released = async () => {
+      if (normal.join() !== registry.getAll(agent).map(t => t.name).sort().join()) throw new Error('Prior tools did not return')
       if (registry.getAll(agent).some(t => t.name.startsWith('kittens_')) ||
           await skills.get('kittens-game',{scope:agent,cwd:home})) throw new Error('Game skill or tools lingered after delivery')
     }
@@ -119,6 +147,23 @@ export function apply(ctx) {
     agent.inbox.clear()
     s.append('turn/end',{turn:2,reason:{kind:'completed'}})
     writeFileSync(join(home,'test-delivery'),'ok')
+  }
+
+  async function changeSchedule(action) {
+    if (action === 'rerun') {
+      const prior = pendingTask
+      await exerciseSchedule()
+      if (pendingTask === prior) throw new Error('Expected new task binding')
+      watchingCancel = true
+      return
+    }
+    const row = await schedule.view({id:pendingTask})
+    const request = {id:row.id,expectedUpdatedAt:row.updatedAt}
+    const changed = await schedule.edit(action === 'delete' ? {...request,action} :
+      {...request,action:'update',patch:{active:action === 'resume'}})
+    if (action === 'delete' ? !changed.deleted : changed.status !== (action === 'resume' ? 'active' : 'paused')) {
+      throw new Error('Unexpected DSH edit result: '+JSON.stringify(changed))
+    }
   }
 
   async function seed() {
@@ -189,12 +234,18 @@ export function apply(ctx) {
     }
     if (registry.include && registry.getRegistration && presets.composedPreset && schedule?.submit && schedule.run) {
       writeFileSync(join(home,'test-automation'),'ok')
-      const flag = join(home,'test-run')
       ctx.effect(() => {
         const timer = setInterval(() => {
-          if (!existsSync(flag)) return
-          clearInterval(timer)
-          exerciseSchedule().catch(e => writeFileSync(join(home,'test-delivery'),e.message))
+          for (const action of ['run','pause','resume','delete','rerun']) {
+            const flag = join(home,'test-'+action)
+            if (!existsSync(flag)) continue
+            unlinkSync(flag)
+            if (action === 'run') exerciseSchedule().catch(e => writeFileSync(join(home,'test-delivery'),e.message))
+            else {
+              const done = join(home,'test-'+action+'-done')
+              changeSchedule(action).then(() => writeFileSync(done,'ok'),e => writeFileSync(done,e.message))
+            }
+          }
         },50)
         return () => clearInterval(timer)
       })

@@ -1,4 +1,5 @@
 import { readFileSync } from 'node:fs'
+import { setTimeout as wait } from 'node:timers/promises'
 import { check, GameError } from '../engine/agent.js'
 import { deliveryFor, notifySchedule } from './schedule.js'
 
@@ -16,15 +17,22 @@ export function bundledSkill() {
 const id = { type:'string', description:'Exact game action ID, e.g. gather, tech:rocketry, buildings:amphitheatre.' }
 const goalId = { type:'string', description:'Goal ID from this delivery.' }
 
+const guides = ['economy','buildings','village','science','workshop','trade','religion','space','time','prestige']
+const tabs = ['Bonfire','Science','Workshop','Village','Trade','Religion','Space','Time','Challenges','Achievements','Stats','Queue']
+const catalogs = ['buildings','tech','upgrades','craft','job','policies','perks','zebraUpgrades','tradeBtn','religion',
+  'zigguratUpgrades','transcendenceUpgrades','pacts','spaceMission','spaceBuilding','chronoforge','voidSpace','challenge']
 const definitions = {
   kittens_inspect: {
-    description:'Read skill kittens-game. Start with just goalId for player strategy and live state. Use catalog for IDs, target for effects and prerequisites, tab for choices.',
+    description:'Read skill kittens-game. Start with just goalId for player strategy and live state. Use guide for a playbook, catalog for IDs, target for one button and its side controls, tab for choices.',
     required:['goalId'],
-    properties:{ tab:{type:'string',enum:['Bonfire','Science','Workshop','Village']},
-      catalog:{type:'string',enum:['buildings','tech','upgrades','craft','job']},target:id,goalId }
+    properties:{tab:{type:'string',enum:tabs},catalog:{type:'string',enum:catalogs},target:id,goalId,
+      guide:{type:'string',enum:guides,description:'Read this chapter with just goalId.'},
+      resource:{type:'string',description:'Visible resource ID for production details.'},
+      census:{type:'integer',minimum:0,maximum:100000,description:'Village census page, starting at 0.'},
+      job:{type:'string'},trait:{type:'string'},queueSource:{type:'string',enum:catalogs}}
   },
   kittens_act: {
-    description:'Execute an enabled, permitted game action using this goal’s fresh inspection. Never retry an uncertain write.',
+    description:'Execute an enabled, permitted game action using this goal’s fresh inspection. If requiresConfirmation is present this only proposes one action. Never retry uncertain writes.',
     required:['goalId','snapshot','id'],
     properties:{snapshot:{type:'string'},id,count:{type:'integer',minimum:1,maximum:20,
       description:'1–20 for gather, and for refine or craft:* in strategy or research tasks. Otherwise 1.'},goalId}
@@ -45,6 +53,10 @@ function caller(exec) {
 }
 
 const recovery = {
+  review_pending:'Wait for the player in Agent tasks. Do not retry or approve.',
+  player_required:'This older task cannot request approval. Leave this action for the player.',
+  player_declined:'Respect the player’s decision. Replan without this action.',
+  quote_changed:'The live control changed. Inspect again and reconsider.',
   invalid_count:'Use 1–20 for gather, or refine and craft:* in strategy or research tasks. Otherwise omit count.',
   invalid_arguments:'Use the delivered goalId and check the tool schema.',
   not_quoted:'Inspect the exact target first. Use only enabled, permitted IDs in choices. Before Workshop use refine for wood.',
@@ -57,7 +69,7 @@ const recovery = {
 
 // All reads, cancellations and writes require the receipt, even if a tool
 // reference outlives its turn. The model cannot create or expand a grant.
-async function dispatch(ctx,send,name,args,exec,onSingleTurn) {
+async function dispatch(ctx,send,name,args,exec,onSingleTurn,active) {
   const owner = caller(exec)
   exec.signal.throwIfAborted()
   const schedule = ctx.get('schedule')
@@ -65,11 +77,24 @@ async function dispatch(ctx,send,name,args,exec,onSingleTurn) {
   const goal = await send('get',owner,{goalId:args.goalId})
   const delivery = await deliveryFor(schedule,{...goal,owner},exec)
   exec.signal.throwIfAborted()
-  if (goal.noticeVersion === 4 && goal.at) onSingleTurn?.(exec.agent,owner,goal.id,delivery)
-  if (name === 'kittens_inspect') return send('inspect',owner,args,delivery)
+  check(!active || active(exec.agent,args.goalId),'scheduled_turn_required')
+  if (goal.noticeVersion >= 4 && goal.at) onSingleTurn?.(exec.agent,owner,goal.id,delivery)
+  if (name === 'kittens_inspect') {
+    if (goal.noticeVersion !== 5) {
+      check(Object.keys(args).every(k => ['goalId','tab','target','catalog'].includes(k)) &&
+        (!args.tab || tabs.slice(0,4).includes(args.tab)) &&
+        (!args.catalog || catalogs.slice(0,5).includes(args.catalog)),'outside_goal')
+    }
+    if (args.guide) {
+      check(guides.includes(args.guide) && Object.keys(args).length === 2,'invalid_arguments')
+      const path = new URL('../skills/kittens-game/references/'+args.guide+'.md',import.meta.url)
+      return {guide:args.guide,content:readFileSync(path,'utf8')}
+    }
+    return send('inspect',owner,args,delivery)
+  }
   if (name === 'kittens_goal') {
-    if (args.operation === 'status') return goal.noticeVersion === 4 ? send('get',owner,args,delivery) : goal
-    if (args.operation === 'complete') check(goal.noticeVersion === 4,'outside_goal')
+    if (args.operation === 'status') return goal.noticeVersion >= 4 ? send('get',owner,args,delivery) : goal
+    if (args.operation === 'complete') check(goal.noticeVersion >= 4,'outside_goal')
     return send(args.operation,owner,args,delivery)
   }
   return send('act',owner,args,delivery)
@@ -104,15 +129,34 @@ function researchPage({snapshot,tab,village,resources,choices,ticksPerSecond}) {
 
 function modelResult(result,{operation,tab,target,catalog}) {
   const current = result.goal || result
-  if (current.noticeVersion === 4) {
+  if (current.noticeVersion >= 4) {
     const {id,strategy,at,everyMinutes,status,used,maxActions,round,last} = current
     const goal = {id,at,everyMinutes,status,used,maxActions,round}
-    if (operation === 'status') return {...goal,strategy,last}
+    if (current.noticeVersion === 5) Object.assign(goal,{gameplay:true,review:current.review,declined:current.declined})
+    if (last && goal.gameplay && (operation === 'status' || result.choices && !tab && !target && !catalog)) {
+      const {snapshot,...receipt} = last
+      goal.last = receipt
+    }
+    if (operation === 'status') return goal.gameplay ? {...goal,strategy} : {...goal,strategy,last}
     if (operation) return goal
     if (result.choices) {
       if (!tab && !target && !catalog) goal.strategy = strategy
       const {snapshot,calendar,village,resources,choices,ticksPerSecond,tabs,blocked} = result
-      return {goal,snapshot,calendar,village,resources,choices,ticksPerSecond,tabs,blocked,
+      // Catalog and focused lookups can otherwise repeat a whole late-game
+      // inventory for every ingredient or disabled prerequisite.
+      if (goal.gameplay && catalog && !target && !tab) return {goal,catalog:result.catalog,blocked}
+      const extra = {}
+      if (goal.gameplay) for (const key of ['world','resource','census','engineers','trade','religion','space','time',
+        'challenges','reserves','reports','queue']) extra[key] = result[key]
+      if (goal.gameplay && target) {
+        const relevant = new Set(['catnip',result.target?.id?.split(':')[1]])
+        for (const item of [result.target,...choices]) {
+          for (const price of item?.prices ?? []) relevant.add(price.id)
+          if (item?.all) relevant.add(item.all)
+        }
+        extra.resources = resources.filter(r => relevant.has(r.id))
+      }
+      return {goal,snapshot,calendar,village,resources,choices,ticksPerSecond,tabs,blocked,...extra,
         tab:result.tab,target:result.target,catalog:result.catalog}
     }
     const {snapshot,...receipt} = result
@@ -138,7 +182,7 @@ function modelResult(result,{operation,tab,target,catalog}) {
 
 // Native definitions use plain JSON Schema, keeping the installed plugin
 // independent of a second, potentially incompatible copy of the DSH runtime.
-export function gameTools(ctx,send,onSingleTurn) {
+export function gameTools(ctx,send,onSingleTurn,active) {
   return Object.entries(definitions).map(([name,{description,properties,required = []}]) => {
     const parameters = {type:'object',properties,required,additionalProperties:false}
     return {
@@ -148,7 +192,8 @@ export function gameTools(ctx,send,onSingleTurn) {
       async execute(args,exec) {
         try {
           check(valid(parameters,args), 'invalid_arguments')
-          const result = await dispatch(ctx,send,name,args,exec,onSingleTurn)
+          check(!active || active(exec.agent,args.goalId),'scheduled_turn_required')
+          const result = await dispatch(ctx,send,name,args,exec,onSingleTurn,active)
           // Drop optional undefined properties before the host JSON boundary.
           return JSON.parse(JSON.stringify({ok:true,result:modelResult(result,args)}))
         } catch (error) {
@@ -162,8 +207,13 @@ export function gameTools(ctx,send,onSingleTurn) {
   })
 }
 
-export function gameNotification(ctx,notification) {
-  void notifySchedule(ctx.get('schedule'),notification).catch(() => {
-    ctx.logger.warn('Kittens · 无法同步 DSH 任务状态，请在自动化任务页面核对。')
-  })
+export async function gameNotification(ctx,notification,signal) {
+  // Retry only revocation. Never retry a wake-up or a game operation.
+  for (const delay of notification.event === 'pause' ? [0,1000,5000,30000] : [0]) {
+    if (delay) await wait(delay,undefined,{signal,ref:false}).catch(() => {})
+    if (signal.aborted) return
+    try { return await notifySchedule(ctx.get('schedule'),notification) }
+    catch { /* Next attempt re-reads the task and verifies its owner. */ }
+  }
+  ctx.logger.warn('Kittens · 无法同步 DSH 任务状态，请在自动化任务页面核对。')
 }

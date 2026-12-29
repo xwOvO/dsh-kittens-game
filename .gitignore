@@ -16,6 +16,17 @@
 !/skills/
 !/skills/kittens-game/
 !/skills/kittens-game/SKILL.md
+!/skills/kittens-game/references/
+!/skills/kittens-game/references/buildings.md
+!/skills/kittens-game/references/economy.md
+!/skills/kittens-game/references/prestige.md
+!/skills/kittens-game/references/religion.md
+!/skills/kittens-game/references/science.md
+!/skills/kittens-game/references/space.md
+!/skills/kittens-game/references/time.md
+!/skills/kittens-game/references/trade.md
+!/skills/kittens-game/references/village.md
+!/skills/kittens-game/references/workshop.md
 !/supabase.sql
 !/package.json
 !/package-lock.json
@@ -40,6 +51,7 @@
 !/engine/
 !/engine/adapter.js
 !/engine/agent.js
+!/engine/gameplay.js
 !/engine/automation.js
 !/engine/catalog.js
 !/engine/census.js

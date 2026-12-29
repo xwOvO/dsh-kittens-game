@@ -893,3 +893,6 @@
   & .kg-msg[data-tone=alert] { font-weight:600; }
   & .kg-msg[data-tone=urgent] { font-weight:700;text-decoration:underline dotted; }
 }
+
+.kg-root .kg-decision { flex:1 0 100%; overflow-wrap:anywhere; margin:4px 0 10px; padding:10px; border:1px solid var(--kg-active); }
+.kg-root .kg-goal .kg-decision .kg-actions { margin:8px 0 0; flex-wrap:wrap; }

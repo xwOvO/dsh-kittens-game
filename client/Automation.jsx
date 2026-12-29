@@ -44,8 +44,10 @@ function Review({review,options,en}) {
     <div className="kg-strategy-text" tabIndex={0}>{strategy}</div>
     <strong>{at ? new Date(at).toLocaleString()+(en ? ' · One turn' : ' · 仅执行一轮') :
       en ? 'Every '+everyMinutes+' min' : '每 '+everyMinutes+' 分钟执行一轮'}</strong>
-    <p>{en ? 'The model can gather, refine, build, assign free kittens, hunt, research, craft and upgrade in the current save. It interprets your constraints and decides when to stop.' :
-      '模型可在当前存档采集、精炼、建造、分配空闲小猫、狩猎、研究、合成和升级。文字中的限制和停止条件由模型判断。'}</p>
+    <p>{en ? 'The model manages production, jobs, research, crafting, trade, faith and space in this save. It interprets your strategy and decides when to stop.' :
+      '模型可管理当前存档的生产、岗位、科技、合成、贸易、信仰和太空发展。策略中的限制和停止条件由模型判断。'}</p>
+    <p>{en ? 'Review sales, stage changes, policies, sacrifices, rare resources, queues and resets here, one action at a time. Only you can answer game prompts.' :
+      '出售、切换建筑阶段、政策、献祭、稀有资源支出、队列和重置等操作，需要你在「Agent 委托」逐次确认。游戏本身的弹窗仍由你处理。'}</p>
     <p>{at ? (en ? 'Up to '+maxActions+' actions, at most 15 minutes late.' :
       '本轮最多操作 '+maxActions+' 次，最多延迟 15 分钟。') :
       (en ? 'Up to '+options.maxSteps+' actions per turn, '+maxActions+' total. Cancel any time in Agent tasks.' :
@@ -55,7 +57,54 @@ function Review({review,options,en}) {
   </div>
 }
 
+const risks = {
+  reset:['将重置当前周目，可能丢失进度，并取消全部游戏委托。','Starts a new run. Progress can be lost and all tasks will end.'],
+  sell:['出售一座建筑或一级升级，通常只返还部分成本。','Sells one unit. Refunds can be partial.'],
+  stage:['切换阶段可能清除这一类已有建筑和队列项。','Changing stage can remove existing buildings and queue entries.'],
+  exclusive_policy:['可能永久排除本周目的其他政策。','Can lock out other policies for this run.'],
+  exit_iron_will:['将退出本周目的钢铁意志。','Ends Iron Will for this run.'],
+  prestige:['将更改跨周目加成或消耗领导力。','Changes persistent bonuses or spends paragon.'],
+  burn_paragon:['将燃烧所有可用领导力。','Burns all available paragon.'],
+  sacrifice:['将献祭生物，消耗后无法直接取回。','Sacrifices creatures. You cannot directly reclaim them.'],
+  adore:['将重置信仰积累以换取顿悟。','Resets worship for epiphany.'],
+  transcend:['将消耗顿悟以提升超越等级。','Spends epiphany to advance a transcendence tier.'],
+  pact:['将改变契约或债务，可能产生持续消耗。','Changes pacts or debt and may incur recurring costs.'],
+  exchange_all:['可能兑换全部持仓或使市场崩盘。','Can exchange the entire balance or crash the market.'],
+  time:['将改变时间设施或其自动化，可能持续消耗资源。','Changes time facilities or automation. Costs may recur.'],
+  skip_time:['将向前跳过游戏时间，无法倒退。','Advances the game clock irreversibly.'],
+  claim:['将取回挑战储备。','Claims challenge reserves.'],
+  queue:['将更改队列。队列可在委托结束后继续按届时的价格自动购买。','Changes the queue. It can keep buying at future prices after this task ends.'],
+  undo:['将撤销所示的最近操作，可能包括你的操作。','Undoes the indicated action, which may be yours.'],
+  loadout:['将新增、切换或覆盖岗位配置。','Creates, switches or overwrites a job loadout.'],
+  clear_loadouts:['将删除所示岗位配置，可能清除全部配置。','Deletes the indicated loadout or clears all loadouts.'],
+  reassign:['将批量更换现有岗位，可能中断生产。','Reassigns workers and can interrupt production.'],
+  promote_all:['将批量提升小猫等级，可能消耗大量黄金。','Promotes multiple kittens and may spend substantial gold.'],
+  rare_resources:['将消耗稀有资源或启用持续消耗。','Spends rare resources or enables recurring consumption.']
+}
+
+function Decision({goal,en,busy,run}) {
+  const {token,id,label,expires,reason,selection,prices} = goal.review
+  const queueChanges = {add:['加入队列','Enqueue'],up:['上移一组','Move group up'],down:['下移一组','Move group down'],
+    remove:['移除一个','Remove one'],drop:['移除整组','Remove group']}
+  const title = reason === 'queue' ? queueChanges[id.split(':')[1]]?.[en ? 1 : 0] : undefined
+  const decide = accept => run({op:'reviewAutomation',id:goal.id,token,accept})
+  return <div className="kg-decision">
+    <strong>{title || (en ? 'Review one action' : '待确认操作')} · {label}</strong>
+    <small className="kg-muted">{id}{selection && ' · '+selection}</small>
+    <div>{(risks[reason] || risks.rare_resources)[en ? 1 : 0]}</div>
+    {prices.length > 0 && <div>{reason === 'queue' ? (en ? 'Estimated cost now' : '当前参考成本') : (en ? 'Cost' : '消耗')} · {prices.map(p => p.label+' × '+p.amount).join(' · ')}</div>}
+    <small>{en ? 'Expires' : '有效至'} {new Date(expires).toLocaleTimeString()}</small>
+    <div className="kg-actions">
+      <button className="kg-standard" disabled={busy} onClick={() => decide(false)}>{en ? 'Decline for this task' : '此委托不再允许此操作'}</button>
+      <button className="kg-standard" disabled={busy} onClick={() => decide(true)}>{en ? 'Approve once' : '确认执行一次'}</button>
+    </div>
+  </div>
+}
+
 const errors = {
+  review_expired:['确认已失效，本次未执行。','Approval expired. No action was taken.'],
+  quote_changed:['价格、对象或状态已变化，本次未执行。','The price, target or state changed. No action was taken.'],
+  unavailable:['操作已不可用。','This action is no longer available.'],
   invalid_strategy:['请填写游戏策略。','Enter your game strategy.'],
   invalid_interval:['执行间隔应为 1 到 10080 分钟。','Choose an interval from 1 to 10080 minutes.'],
   schedule_unavailable:['当前 DSH 缺少定时任务或按轮加载工具的支持。','This DSH host lacks scheduling or per-turn tool support.'],
@@ -134,7 +183,8 @@ export function Automation() {
         '暂无委托。写下游戏策略，选择模型开始游戏的时间。'}</p>}
       {automation.rows.map(goal => <div className="kg-pair kg-rule" key={goal.id}>
         <p><strong>{goal.title}</strong><br/>{goal.details}</p>
-        {goal.status === 'active' && <div className="kg-actions">
+        {goal.review && <Decision goal={goal} en={en} busy={busy} run={run}/>}
+        {['active','paused','offline'].includes(goal.status) && <div className="kg-actions">
           <button disabled={busy} className="kg-standard" onClick={() => run({op:'stopAutomation',id:goal.id})}>{automation.cancel}</button>
         </div>}
       </div>)}

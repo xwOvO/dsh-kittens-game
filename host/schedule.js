@@ -4,6 +4,15 @@ import { check } from '../engine/agent.js'
 // The schedule is a wake-up, never the authority for an arbitrary game command.
 // Keep the prompt deterministic so a repurposed task cannot reuse a grant.
 export function instruction(goal) {
+  if (goal.noticeVersion === 5) {
+    return 'Kittens goal ' + goal.id + ' · gameplay ' + goal.strategyHash + '. ' +
+      'Read skill kittens-game and call kittens_inspect with just this goalId. ' +
+      'Use only kittens_inspect, kittens_act and kittens_goal. Follow goal.strategy as gameplay preferences. ' +
+      'Decide from live state. Only the player can approve an action in the game panel. Stop on a pending review. ' +
+      'No other tools, file access or scheduling. ' +
+      (goal.at ? 'One turn only. ' : 'End the turn when waiting. Complete only on verified success. ') +
+      'Report confirmed changes and blockers briefly in the player’s language.'
+  }
   if (goal.noticeVersion === 4) {
     return 'Kittens goal ' + goal.id + ' · strategy ' + goal.strategyHash + '. ' +
       'Read skill kittens-game first. Call kittens_inspect with this goalId and no other arguments. ' +
@@ -39,7 +48,7 @@ export function instruction(goal) {
 
 function matches(row,goal) {
   return row?.id === goal.scheduleId && (row.target?.kind === 'session' ||
-    [3,4].includes(goal.noticeVersion) && row.target?.kind === 'new_once' && row.target.create?.agentPreset === 'standard') &&
+    [3,4,5].includes(goal.noticeVersion) && row.target?.kind === 'new_once' && row.target.create?.agentPreset === 'standard') &&
     row.target.sessionId === goal.owner && row.prompt === instruction(goal) &&
     (goal.at ? row.kind === 'at' && row.scheduledAt === goal.at :
       row.kind === 'every' && row.everySeconds >= goal.everyMinutes * 60)
@@ -47,7 +56,7 @@ function matches(row,goal) {
 
 export async function createSchedule(schedule,goal,signal) {
   return schedule.create({
-    title:'Kittens · ' + (goal.noticeVersion === 4 ? goal.id.slice(0,8) : goal.allow[0].label),
+    title:'Kittens · ' + (goal.noticeVersion >= 4 ? goal.id.slice(0,8) : goal.allow[0].label),
     prompt:instruction(goal),
     timing:goal.at ? {kind:'at',at:goal.at} : {kind:'every',every_seconds:goal.everyMinutes*60},
     // DSH reserves an id now and creates the Session on first delivery.
@@ -90,6 +99,7 @@ export async function deliveryFor(schedule,goal,exec) {
     check(matches(row,goal),'schedule_changed')
     const receipt = row.lastDelivery
     if (!ids.has(receipt?.messageId)) continue
+    check(receipt.messageId !== goal.revokedMessageId,'invalid_delivery')
     check(receipt.targetSessionId === goal.owner,'wrong_destination')
     if (goal.at) {
       // A one-shot is already ended by the time its Agent gets to act.
@@ -107,12 +117,20 @@ export async function pauseSchedule(schedule,row,owner) {
 }
 
 export async function notifySchedule(schedule,{event,goal}) {
-  if (!schedule) return
-  const row = await schedule.view({id:goal.scheduleId})
-  if (!matches(row,goal) || row.status !== 'active') return
   if (event === 'pause') {
-    await pauseSchedule(schedule,row,goal.owner)
-  } else if (event === 'ready' && goal.watch && schedule.submit) {
+    check(schedule?.view && schedule.edit,'schedule_unavailable')
+    // A concurrent delivery may have revised the task. Never retry a write
+    // using an old version or pause a task that has since been repurposed.
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const row = await schedule.view({id:goal.scheduleId})
+      check(row && (!row.code || row.code === 'schedule_not_found'),'schedule_unavailable')
+      if (!matches(row,goal) || row.status !== 'active') return
+      try { return await pauseSchedule(schedule,row,goal.owner) }
+      catch (error) { if (error.code !== 'pause_failed' || attempt === 2) throw error }
+    }
+  } else if (event === 'ready' && goal.watch && schedule?.submit) {
+    const row = await schedule.view({id:goal.scheduleId})
+    if (!matches(row,goal) || row.status !== 'active') return
     const {id,amount} = goal.watch
     try { await schedule.submit(row.id,{text:id + ' reached ' + amount + '. Recheck live inventory.'}) }
     catch (error) {
@@ -122,10 +140,28 @@ export async function notifySchedule(schedule,{event,goal}) {
   }
 }
 
+// Only read known bindings. Never list the user's other tasks, nor forward
+// their prompts, titles or history to the game.
+export async function scheduleSnapshot(schedule,goal) {
+  const {id,owner,scheduleId} = goal
+  const result = {id,owner,scheduleId,state:'unavailable'}
+  let row
+  try { row = await schedule?.view({id:scheduleId}) }
+  catch { return result }
+  if (row?.code === 'schedule_not_found' && (row.id === undefined || row.id === scheduleId)) {
+    return {...result,state:'deleted'}
+  }
+  if (row?.id !== scheduleId || row.code || !['active','paused','ended'].includes(row.status)) return result
+  if (!matches(row,goal)) return {...result,state:'changed'}
+  const receipt = row.lastDelivery
+  // A one-shot ends at inbox delivery, before the first tool call and
+  // possibly well before the player responds to an approval request.
+  const delivered = goal.at && row.status === 'ended' && receipt?.scheduledAt === goal.at &&
+    receipt.targetSessionId === owner && !!receipt.messageId
+  return {...result,state:row.status,delivered:!!delivered,
+    updatedAt:row.updatedAt,messageId:receipt?.messageId}
+}
+
 export async function scheduleState(schedule,goal) {
-  if (!schedule) return 'unavailable'
-  const row = await schedule.view({id:goal.scheduleId})
-  if (row.code === 'schedule_not_found') return 'deleted'
-  if (!matches(row,goal)) return 'changed'
-  return ['active','paused','ended'].includes(row.status) ? row.status : 'unavailable'
+  return (await scheduleSnapshot(schedule,goal)).state
 }
