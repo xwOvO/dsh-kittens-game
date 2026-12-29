@@ -33,7 +33,10 @@ function atomic(file, record) {
 }
 
 function readJSON(path) {
-  return JSON.parse(retryFileAccess(() => readFileSync(path, 'utf8')).replace(/^\uFEFF/, ''))
+  const text = retryFileAccess(() => readFileSync(path, 'utf8'))
+  // SyntaxError messages can contain a fragment of the file.
+  try { return JSON.parse(text.replace(/^\uFEFF/, '')) }
+  catch { throw new Error('本地存档记录无效，已停止写入') }
 }
 
 function hasSourceInfo(record) {

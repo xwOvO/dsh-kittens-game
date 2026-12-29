@@ -98,5 +98,6 @@ export async function scheduleState(schedule,goal) {
   if (!schedule) return 'unavailable'
   const row = await schedule.view({id:goal.scheduleId})
   if (row.code === 'schedule_not_found') return 'deleted'
-  return matches(row,goal) ? row.status : 'changed'
+  if (!matches(row,goal)) return 'changed'
+  return ['active','paused','ended'].includes(row.status) ? row.status : 'unavailable'
 }

@@ -32,9 +32,9 @@ test('storage refuses concurrent writes and preserves both kinds of backup', t =
     }
     assert.deepEqual(store.read(), b)
     assert.deepEqual(readdirSync(dir).filter(name => name.endsWith('.tmp')), [])
-    writeFileSync(join(dir,'current.json'), 'broken')
-    assert.throws(() => store.commit(a))
-    assert.equal(readFileSync(join(dir,'current.json'),'utf8'), 'broken')
+    writeFileSync(join(dir,'current.json'), 'private_test_marker')
+    assert.throws(() => store.commit(a),{message:'本地存档记录无效，已停止写入'})
+    assert.equal(readFileSync(join(dir,'current.json'),'utf8'), 'private_test_marker')
   } finally { store.unlock() }
 })
 

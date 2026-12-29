@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { readFileSync } from 'node:fs'
-import { check } from '../engine/agent.js'
+import { check, GameError } from '../engine/agent.js'
 import { createSchedule, deliveryFor, notifySchedule, scheduleState } from './schedule.js'
 
 // Cordis loads this entry in the selected preset's scope. The shared Worker
@@ -128,7 +128,8 @@ async function goalTool(ctx,send,owner,args,exec) {
   try {
     exec.signal.throwIfAborted()
     const bound = await send('bind',owner,{spec,goalId:goal.id,scheduleId:row.id})
-    return { ...bound, scheduledAt:row.scheduledAt }
+    const time = typeof row.scheduledAt === 'string' ? Date.parse(row.scheduledAt) : NaN
+    return { ...bound, scheduledAt:Number.isFinite(time) ? new Date(time).toISOString() : undefined }
   } catch (error) {
     // DSH and the game cannot commit together. Disarm a task that lost
     // its race with a save replacement or another binding.
@@ -225,9 +226,9 @@ export function gameTools(ctx,send) {
           // Drop optional undefined properties before the host JSON boundary.
           return JSON.parse(JSON.stringify({ok:true,result:modelResult(result,args.operation)}))
         } catch (error) {
-          if (exec.signal.aborted) throw error
-          // Do not leak paths, stack traces or credentials from setup or network failures.
-          const code = /^[a-z_]+$/.test(error.code ?? '') ? error.code : 'game_error'
+          if (exec.signal.aborted) throw new DOMException('Aborted','AbortError')
+          // Host providers can put arbitrary data in both message and code.
+          const code = error instanceof GameError ? error.code : 'game_error'
           return {ok:false,code,...(Object.hasOwn(recovery,code) && {hint:recovery[code]})}
         }
       }

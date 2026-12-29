@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
-import { actionQuote, blocked, check, describeAction, inspectGame, researchActions, validateAction } from './agent.js'
+import { plain } from './adapter.js'
+import { actionQuote, blocked, check, describeAction, GameError, inspectGame, researchActions, validateAction } from './agent.js'
 
 const maxGoals = 8
 const maxSnapshots = 32
@@ -79,6 +80,31 @@ function publicGoal({owner, pending, run, ...goal}) {
 const statuses = new Set(['active','completed','cancelled','budget_exhausted','stage_changed','missed','uncertain','unavailable'])
 const identifier = id => typeof id === 'string' && id.length > 0 && id.length <= 256
 
+// Rebuild the model-visible receipt from game metadata and scalar results.
+// A local record can contain fields written by other versions or tools.
+function restoreProgress(g,goal,{run,last,reason}) {
+  if (run) {
+    const {time,used,messageId} = run
+    const counts = {}
+    for (const {id} of goal.allow) {
+      const n = run.counts?.[id]
+      if (Number.isSafeInteger(n) && n > 0 && n <= used) counts[id] = n
+    }
+    goal.run = {time,used,messageId,counts}
+  }
+  if (last) {
+    const {id,snapshot,count,before,after,time} = last
+    check(typeof snapshot === 'string' && /^[a-f0-9-]{36}$/.test(snapshot) &&
+      Number.isSafeInteger(count) && count > 0 && count <= maxSteps && Number.isSafeInteger(time) &&
+      Number.isFinite(before) && Number.isFinite(after),'invalid_goal')
+    const action = describeAction(g,id)
+    const label = goal.allow.find(a => a.id === id)?.label ?? action.label
+    const {spent} = action
+    goal.last = {id,snapshot,label,count,before,after,time,...(spent && {spentResource:spent})}
+  }
+  if (reason === 'unavailable' || reason === 'reserve_limit') goal.reason = reason
+}
+
 function restored(g, data) {
   if (data?.schema !== 1 || !identifier(data.saveId) || !Array.isArray(data.goals)) return []
   const goals = []
@@ -100,10 +126,23 @@ function restored(g, data) {
         allow = spec.allow.map(({id}) => row.allow.find(a => a.id === id))
       }
       check(spec.maxActions === row.maxActions && spec.targetValue === row.targetValue && row.stage === row.allow[0].stage &&
-        spec.allow.length === allow.length && allow.every((a,i) => identifier(a.label) && a.id === spec.allow[i].id) &&
+        spec.allow.length === allow.length && allow.every((a,i) => identifier(a.label) && a.id === spec.allow[i].id &&
+          (a.stage === undefined || Number.isSafeInteger(a.stage) && a.stage >= 0)) &&
         (!row.run || identifier(row.run.messageId) && Number.isSafeInteger(row.run.time) && Number.isSafeInteger(row.run.used) &&
           row.run.used >= 0 && row.run.used <= maxSteps), 'invalid_goal')
-      goals.push({ ...structuredClone({...row,allow}), status:row.pending ? 'uncertain' : row.status })
+      const {noticeVersion,owner,id,scheduleId,stage,used} = row
+      const goal = {...spec,noticeVersion,owner,id,scheduleId,stage,used,status:row.pending ? 'uncertain' : row.status}
+      // Keep the stages that were approved, even if a building has since changed.
+      goal.allow = spec.allow.map((action,i) => {
+        const {id,stage} = allow[i]
+        if (stage === action.stage) return action
+        const label = describeAction(g,id).meta?.stages?.[stage]?.label
+        check(label,'invalid_goal')
+        return {id,stage,label:plain(label)}
+      })
+      if (row.pending) goal.pending = true
+      restoreProgress(g,goal,row)
+      goals.push(goal)
     } catch { /* A broken optional goal must never prevent manual play. */ }
   }
   return goals
@@ -150,7 +189,7 @@ export class Automation {
 
   checkpoint() {
     try { this.session.save(undefined,'manual') }
-    catch (cause) { throw Object.assign(new Error('save_failed',{cause}),{code:'save_failed'}) }
+    catch (cause) { throw new GameError('save_failed',{cause}) }
   }
 
   finish(goal, reason) {

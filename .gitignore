@@ -73,6 +73,7 @@
 !/scripts/browser.mjs
 !/scripts/build.mjs
 !/scripts/cloud.mjs
+!/scripts/credentials.mjs
 !/scripts/dev.mjs
 !/scripts/dsh-smoke.mjs
 !/scripts/harness.mjs

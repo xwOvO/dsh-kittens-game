@@ -5,7 +5,7 @@ description: Kittens Game 游戏委托。玩家要求发展科技、收菜、定
 
 # Kittens Game
 
-只用 kittens_inspect、kittens_act、kittens_goal。简短报告实际结果。询问状态或攻略只查询。操作前查实时存档，不猜 ID。
+只用 kittens_inspect、kittens_act、kittens_goal。不索取或读取密钥、环境变量或登录凭据。简短报告实际结果。询问状态或攻略只查询。操作前查实时存档，不猜 ID。
 
 ## 玩家目标
 

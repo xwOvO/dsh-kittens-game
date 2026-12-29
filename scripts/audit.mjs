@@ -3,6 +3,7 @@ import { execFileSync } from 'node:child_process'
 import { existsSync, lstatSync, readFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { npmPack } from './platform.mjs'
+import { containsCredential } from './credentials.mjs'
 import { readConfig } from '../host/supabase.js'
 
 // Keep an independent list so a broad glob in package.json or .gitignore
@@ -25,7 +26,7 @@ const project = [
   'client/Cloud.jsx', 'client/Controls.jsx', 'client/GamePanel.jsx', 'client/Records.jsx', 'client/navigation.js',
   'client/palette.js', 'client/patch.js', 'client/plugin.jsx', 'client/style.css', 'client/theme.js', 'client/useSession.js',
   'scripts/actions.mjs', 'scripts/audit.mjs', 'scripts/browser.mjs', 'scripts/build.mjs', 'scripts/cloud.mjs', 'scripts/dev.mjs',
-  'scripts/dsh-smoke.mjs', 'scripts/harness.mjs', 'scripts/parity.mjs', 'scripts/interaction-parity.mjs', 'scripts/platform.mjs',
+  'scripts/credentials.mjs', 'scripts/dsh-smoke.mjs', 'scripts/harness.mjs', 'scripts/parity.mjs', 'scripts/interaction-parity.mjs', 'scripts/platform.mjs',
   'scripts/profile.mjs', 'scripts/source.mjs', 'scripts/theme-checks.mjs', 'scripts/updates.mjs', 'scripts/visual.mjs',
   'tests/automation.test.mjs', 'tests/tools.test.mjs',
   'tests/cloud.test.mjs', 'tests/cloud-db.test.mjs', 'tests/cloud-fixture.mjs', 'tests/compat.test.mjs',
@@ -42,8 +43,7 @@ function inspect(name, contents) {
   const personal = /\/(?:Users|home|var\/folders)\/[^/\s]+\/|[a-z]:[\\/]+Users[\\/]+[^\\/\s]+[\\/]/i
   assert.ok(!local && !personal.test(contents), 'Local path in ' + name)
   assert.ok(!/\0|[A-Za-z0-9+/]{1000,}/.test(contents), 'Possible binary or embedded save in ' + name)
-  assert.ok(!/-----BEGIN (?:[A-Z]+ )?PRIVATE KEY-----|(?:gh[pousr]_|github_pat_|npm_|sk-|sb_secret_|sbp_)[\w-]{25,}/.test(contents),
-    'Possible private key or access token in ' + name)
+  assert.ok(!containsCredential(contents), 'Possible private key or access token in ' + name)
 }
 for (const name of [...project, bundle]) {
   assert.ok(lstatSync(name).isFile(), 'Must be a regular file ' + name)

@@ -116,7 +116,7 @@ export function boot(source, { save, language = 'zh', startup = true, bulletins,
       return id
     },
     clearTimeout: stop,
-    console: { log: noop, info: noop, trace: noop, warn: noop, error: (...args) => { signals.lastError = String(args.join(' ')) } }
+    console: { log: noop, info: noop, trace: noop, warn: noop, error: noop }
   }, { name: 'local-kittens', codeGeneration: { strings: true, wasm: false } })
   const run = file => runInContext(source.contents.get(file), ctx, { filename: file })
   run('test/declare.js')
@@ -258,7 +258,7 @@ export function boot(source, { save, language = 'zh', startup = true, bulletins,
     }
     if (!storage[saveKey]) throw new Error(decoded ? '存档结构不完整或来自更新的引擎' : '无法解码原版存档')
   }
-  if (g.load() === false || g.currentSaveIsBroken) throw new Error('原版引擎无法载入存档 · ' + (signals.lastError ?? ''))
+  if (g.load() === false || g.currentSaveIsBroken) throw new Error('原版引擎无法载入存档')
   if (startup) g.updateKarma()
   g.render()
   const math = runInContext('Math', ctx)
@@ -411,7 +411,7 @@ export function boot(source, { save, language = 'zh', startup = true, bulletins,
       cancelQuote()
       let failure
       g._loadSaveJson(data, error => { failure = error })
-      if (failure || g.currentSaveIsBroken) throw new Error('原版引擎无法导入存档 · ' + (failure || signals.lastError || ''))
+      if (failure || g.currentSaveIsBroken) throw new Error('原版引擎无法导入存档')
     },
     readSave: () => storage[saveKey],
     resetCheckpoint() {

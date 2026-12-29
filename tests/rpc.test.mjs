@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
+import { Worker } from 'node:worker_threads'
 import { createService, endpoint } from '../host/service.js'
 import { createUpdates } from '../host/updates.js'
 import { receiveFrame } from '../client/patch.js'
@@ -88,9 +89,29 @@ test('RPC rejects malformed envelopes before waking the worker', async () => {
   await service.close()
 })
 
+test('game Worker starts without host credentials or Node launch arguments', async t => {
+  const key = 'KITTENS_TEST_CREDENTIAL_' + process.pid
+  process.env[key] = 'synthetic-private-value'
+  t.after(() => { delete process.env[key] })
+  const service = createService({dir:'simulated', workerFactory:options => {
+    assert.ok(Object.keys(options.env).length === 0)
+    assert.deepEqual(options.execArgv,[])
+    assert.deepEqual(options.workerData,{dir:'simulated',source:undefined})
+    return new Worker(`
+      const {parentPort} = require('node:worker_threads')
+      parentPort.on('message', ({op,seq}) => {
+        if (op === 'close') parentPort.close()
+        else parentPort.postMessage({seq,value:Object.hasOwn(process.env,'${key}')})
+      })
+    `,{...options,eval:true})
+  }})
+  t.after(() => service.close())
+  assert.equal(await service.agent.inspect('Bonfire'),false)
+})
+
 test('RPC correlates out-of-order replies, surfaces worker errors and keeps rpc ids', async () => {
   let worker
-  const service = createService({ dir:'simulated', workerFactory: ({dir}) => {
+  const service = createService({ dir:'simulated', workerFactory: ({workerData:{dir}}) => {
     assert.equal(dir,'simulated')
     return (worker = new ManualWorker())
   } })
@@ -180,10 +201,10 @@ test('worker crashes reject pending RPCs and the next call starts a new worker',
   const service = createService({ dir:'simulated', workerFactory: () => { const w = new ManualWorker(); workers.push(w); return w } })
   const one = post(service, envelope({ op:'state' }, '1'))
   await until(() => workers[0]?.messages.length === 1)
-  workers[0].emit('error', new Error('worker crashed'))
+  workers[0].emit('error', new Error('worker crashed: synthetic-private-value'))
   const bodyOne = await (await one).json()
   assert.equal(bodyOne.result.ok, false)
-  assert.equal(bodyOne.result.error.message, 'worker crashed')
+  assert.equal(bodyOne.result.error.message, '游戏线程异常退出')
   workers[0].emit('exit', 1)
   await settle()
 

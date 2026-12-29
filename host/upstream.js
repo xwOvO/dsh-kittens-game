@@ -67,7 +67,7 @@ export function unlinkSource(dataDir = dataDirectory()) {
 
 async function downloadFile(name, signal, retry = true) {
   try {
-    const response = await fetch(base + name, { signal, redirect: 'error' })
+    const response = await fetch(base + name, { signal, redirect:'error', credentials:'omit', referrerPolicy:'no-referrer' })
     if (!response.ok) {
       await response.body?.cancel()
       throw Object.assign(new Error('HTTP ' + response.status), { status: response.status })
@@ -85,7 +85,8 @@ async function downloadFile(name, signal, retry = true) {
       await delay(500, undefined, { signal })
       return downloadFile(name, signal, false)
     }
-    throw new Error(`从 GitHub 下载原版游戏失败（${name} · ${error.cause?.code || error.message}）。请检查网络后重试。`)
+    const status = Number.isInteger(error.status) && error.status >= 100 && error.status <= 599 ? ' · HTTP ' + error.status : ''
+    throw new Error(`从 GitHub 下载原版游戏失败（${name}${status}）。请检查网络后重试。`)
   }
 }
 
@@ -165,7 +166,7 @@ export async function resolveSource(signal, dataDir = dataDirectory()) {
 
   try { return await download(root, signal, sourceFiles, path => readSource(path, digest)) }
   catch (error) {
-    if (pinError) error.message += ' 已配置的本地游戏源也无法使用：' + pinError.message
+    if (pinError) error.message += ' 已配置的本地游戏源也无法使用。'
     throw error
   }
 }
@@ -230,7 +231,7 @@ export function createBulletins(store, shutdown, request = fetch) {
 const webBuildRevision = 180
 async function metadata(name, signal) {
   const response = await fetch('https://kittensgame.com/web/' + name, {
-    signal, redirect: 'error', cache: 'no-store'
+    signal, redirect:'error', credentials:'omit', referrerPolicy:'no-referrer', cache:'no-store'
   })
   if (!response.ok) {
     await response.body?.cancel()

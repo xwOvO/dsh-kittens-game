@@ -2,8 +2,16 @@
 // An ID has to resolve to real metadata AND a currently enabled main button.
 import { buildingStage, plain } from './adapter.js'
 
+// Only the game's own validation codes may cross the model boundary.
+export class GameError extends Error {
+  constructor(code,options) {
+    super(code,options)
+    this.code = code
+  }
+}
+
 export function check(ok, code) {
-  if (!ok) throw Object.assign(new Error(code), { code })
+  if (!ok) throw new GameError(code)
 }
 
 const kinds = {

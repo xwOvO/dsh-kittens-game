@@ -7,7 +7,9 @@ const loopback = '127.0.0.1:47821'
 const bundled = new URL('./supabase.json', import.meta.url)
 
 export function readConfig(file = bundled) {
-  const value = JSON.parse(readFileSync(file, 'utf8'))
+  let value
+  try { value = JSON.parse(readFileSync(file, 'utf8')) } catch { throw new Error('invalid-config') }
+  if (!value || typeof value !== 'object') throw new Error('invalid-config')
   const {url, publishableKey} = value
   if (Object.keys(value).sort().join() === 'publishableKey,url') {
     if (url === '' && publishableKey === '') return null
@@ -34,7 +36,8 @@ export function createSupabase(dir, signal, onLogin) {
     let response
     try {
       response = await fetch(config.url + path, {
-        method:'POST', redirect:'error', headers, body:JSON.stringify(body),
+        method:'POST', redirect:'error', credentials:'omit', cache:'no-store', referrerPolicy:'no-referrer',
+        headers, body:JSON.stringify(body),
         signal:AbortSignal.any([signal, AbortSignal.timeout(12_000)])
       })
     } catch { throw new Error('network') }

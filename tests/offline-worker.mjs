@@ -8,13 +8,12 @@ export function offlineWorkerArgs(entry, options, bulletinLog) {
     workerData:{...options.workerData, offlineFixture:{entry:entry.href, bulletinLog}}}]
 }
 
-export function offlineWorker({dir, source}) {
-  return new Worker(...offlineWorkerArgs(new URL('../host/worker.js',import.meta.url),{
-    workerData:{dir,source}, execArgv:[], resourceLimits:{maxOldGenerationSizeMb:256}
-  }))
+export function offlineWorker(options) {
+  return new Worker(...offlineWorkerArgs(new URL('../host/worker.js',import.meta.url),options))
 }
 
 if (workerData?.offlineFixture) {
+  if (process.env.KITTENS_TEST_HOME) throw new Error('Game Worker inherited DSH test environment')
   const {entry,bulletinLog} = workerData.offlineFixture
   let cloud
   globalThis.fetch = async (url, options) => {

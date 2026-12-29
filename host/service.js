@@ -1,4 +1,5 @@
 import { Worker } from 'node:worker_threads'
+import { GameError } from '../engine/agent.js'
 import { dataDirectory, releaseExitedWorker } from './storage.js'
 
 export const endpoint = 'kittens/run'
@@ -13,11 +14,10 @@ export function createService({ dir = dataDirectory(), source, workerFactory, on
   function send(op, payload) {
     if (closed) return Promise.reject(new Error('插件已关闭'))
     if (!worker) {
-      // workerFactory is a test seam for exercising this protocol without a
-      // Kittens Game checkout. Production always uses the isolated Worker.
-      worker = workerFactory ? workerFactory({ dir, source }) : new Worker(new URL('./worker.js', import.meta.url), {
-        workerData: { dir, source }, execArgv: [], resourceLimits: { maxOldGenerationSizeMb: 256 }
-      })
+      // Resolve paths in the host. The game needs neither DSH's environment
+      // (which can contain provider credentials) nor its Node startup flags.
+      const options = { workerData:{dir,source}, env:{}, execArgv:[], resourceLimits:{maxOldGenerationSizeMb:256} }
+      worker = workerFactory ? workerFactory(options) : new Worker(new URL('./worker.js', import.meta.url),options)
       worker.on('message', ({ seq, error, value, setup, automation, code }) => {
         if (automation) {
           if (!closed) onAutomation?.(automation)
@@ -25,10 +25,10 @@ export function createService({ dir = dataDirectory(), source, workerFactory, on
         }
         const item = waiting.get(seq)
         waiting.delete(seq)
-        if (error) item?.reject(Object.assign(new Error(error), { setup, code }))
+        if (error) item?.reject(code ? new GameError(code) : Object.assign(new Error(error), {setup}))
         else item?.resolve(value)
       })
-      worker.on('error', fail)
+      worker.on('error', () => fail(new Error('游戏线程异常退出')))
       const id = worker.threadId // becomes -1 on exit
       worker.on('exit', () => {
         try { releaseExitedWorker(dir,id) }

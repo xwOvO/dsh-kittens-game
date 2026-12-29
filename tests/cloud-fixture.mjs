@@ -42,7 +42,7 @@ export async function fakeSupabase() {
       return Response.json({user:{id:a,user_metadata:{user_name:'Player'}},
         access_token:'fixture-access',refresh_token:'fixture-refresh',expires_in:3600})
     }
-    if (headers.Authorization !== 'Bearer fixture-access') return new Response(null,{status:401})
+    if (headers.Authorization !== 'Bearer ' + 'fixture-access') return new Response(null,{status:401})
     if (path === '/auth/v1/logout?scope=local') {
       await db.close()
       return new Response(null,{status:204})

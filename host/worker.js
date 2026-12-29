@@ -1,5 +1,6 @@
 import { parentPort, workerData } from 'node:worker_threads'
 import { Session } from '../engine/session.js'
+import { GameError } from '../engine/agent.js'
 import { storeAt } from './storage.js'
 import { checkUpstreamVersion, commit, createBulletins, prepareLanguage, prepareSource, resolveSource, sourceDirectory } from './upstream.js'
 import { createUpdates } from './updates.js'
@@ -153,6 +154,11 @@ parentPort.on('message', async ({ seq, op, payload }) => {
     }
     parentPort.postMessage({ seq, value })
   } catch (error) {
-    parentPort.postMessage({ seq, error: error.message || String(error), setup: error.setup, code:error.code })
+    if (op === 'automation') {
+      const code = error instanceof GameError ? error.code : 'game_error'
+      parentPort.postMessage({seq,error:code,code})
+    } else {
+      parentPort.postMessage({seq,error:error.message || '游戏操作失败',setup:error.setup})
+    }
   }
 })

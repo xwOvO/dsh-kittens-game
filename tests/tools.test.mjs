@@ -1,5 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { GameError } from '../engine/agent.js'
 import { registerGameTools } from '../host/tools.js'
 import { gameMessage, enableGameTurns } from '../host/intent.js'
 import { createSchedule, deliveryFor, notifySchedule, scheduleState } from '../host/schedule.js'
@@ -114,7 +115,7 @@ function fixture() {
     if (command === 'preflight') return {label:'Field',id:args.id,count:1,prices:[{id:'catnip',amount:10}]}
     if (command === 'get') return goal
     if (command === 'preview') return spec
-    if (command === 'bind' && services.failBind) throw Object.assign(new Error('changed'),{code:'scope_changed'})
+    if (command === 'bind' && services.failBind) throw new GameError('scope_changed')
     if (command === 'bind' || command === 'act') writes.push({command,args,delivery})
     return {command,args}
   }
@@ -145,6 +146,29 @@ test('tool boundary rejects untrusted identities, malformed input and missing ap
   delete services.schedule
   assert.equal((await call('goal',{operation:'create'})).code,'schedule_unavailable')
   assert.deepEqual(writes,[])
+})
+
+test('provider errors and session content stay out of game tool output and schedule prompts', async () => {
+  const {call,services,exec,session,goal,schedule,tools} = fixture()
+  const marker = 'private_test_marker'
+  session.header.metadata = {credential:marker}
+  exec.agent.inbox = {nextTurn:[message(marker)]}
+  const fail = () => { throw Object.assign(new Error(marker),{code:marker}) }
+  const create = {operation:'create',target:goal.target,everyMinutes:5,maxActions:4}
+  const result = await call('goal',create)
+  assert.ok(result.ok)
+  assert.ok(!JSON.stringify([result,schedule.row]).includes(marker))
+  schedule.row = {...await createSchedule(schedule,goal,exec.signal),status:marker}
+  const status = {operation:'status',goalId:goal.id}
+  assert.equal((await call('goal',status)).result.schedule,'unavailable')
+  schedule.view = services.approval.request = fail
+  for (const args of [create,status]) {
+    const error = await call('goal',args)
+    assert.deepEqual(error,{ok:false,code:'game_error'})
+    assert.ok(!JSON.stringify(tools.get('kittens_goal').output.render(args,error)).includes(marker))
+  }
+  exec.signal = AbortSignal.abort(new Error(marker))
+  await assert.rejects(call('goal',create),{name:'AbortError',message:'Aborted'})
 })
 
 test('approval identifies actual costs and scopes one task to the caller, cleanup uses edit CAS', async () => {

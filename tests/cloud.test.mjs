@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setImmediate } from 'node:timers/promises'
@@ -28,13 +28,14 @@ test('unconfigured and invalid overrides stay offline, only public project setti
   await assert.rejects(api().login(),/unavailable/)
   for (const change of [
     {url:'https://example.org'}, {url:'https://x.supabase.co/extra'}, {url:'http://x.supabase.co'},
-    {publishableKey:'sb_secret_do-not-distribute'}, {publishableKey:'eyJ.test'}, {private:'no'}
+    {publishableKey:'sb_secret_' + 'x'.repeat(32)}, {publishableKey:'eyJ.test'}, {private:'no'}
   ]) {
     configure({...testConfig,...change})
     assert.equal(api().invalid,true)
     assert.throws(() => readConfig(path), /invalid-config/)
   }
-  writeFileSync(path,'{')
+  writeFileSync(path,'private_test_marker')
+  assert.throws(() => readConfig(path),{message:'invalid-config'})
   assert.equal(api().invalid,true)
 })
 
@@ -87,6 +88,50 @@ test('PKCE callback is single-use, tokens refresh in memory, requests are scoped
   await client.login()
   stop.abort()
   assert.equal(client.pending,false)
+})
+
+test('login, refresh and failing RPC keep credentials out of public state, errors, URLs and files', async t => {
+  const {dir,stop,path} = fixture(t)
+  const local = globalThis.fetch
+  const marker = 'private_test_marker'
+  const requests = [], visible = []
+  t.mock.method(globalThis,'fetch',async (url,options) => {
+    requests.push({url,options})
+    if (url.startsWith(testConfig.url + '/auth/v1/token')) {
+      return Response.json({user:{id:'player'},access_token:marker + requests.length,
+        refresh_token:marker + 'refresh',expires_in:requests.length === 1 ? 1 : 3600})
+    }
+    if (requests.length === 3) return Response.json([])
+    return new Response(marker,{status:502})
+  })
+  const session = {generation:'local'}
+  const cloud = createCloud({session,dir,signal:stop.signal,changed:() => visible.push(cloud.state())})
+  const run = action => cloud.run({action,actor:cloud.state().actor,generation:session.generation})
+  const login = await run('login')
+  const callback = new URL(login.authorizationUrl).searchParams.get('redirect_to')
+  const response = await local(callback + '?code=' + marker)
+  assert.equal(response.status,200)
+  assert.equal(response.headers.get('cache-control'),'no-store')
+  visible.push(login,await response.text())
+  await setImmediate()
+  assert.equal(cloud.state().name,'GitHub')
+  assert.deepEqual(await run('refresh'),{problem:'network'})
+  await run('logout')
+  assert.equal(requests.length,5)
+  const verifier = JSON.parse(requests[0].options.body).code_verifier
+  for (const [i,{url,options}] of requests.entries()) {
+    assert.equal(new URL(url).origin,testConfig.url)
+    assert.ok(!url.includes(marker) && !url.includes(verifier))
+    assert.equal(options.redirect,'error')
+    assert.equal(options.credentials,'omit')
+    assert.equal(options.referrerPolicy,'no-referrer')
+    assert.equal(options.cache,'no-store')
+    assert.equal(options.headers.Authorization,i < 2 ? undefined : 'Bearer ' + marker + '2')
+    if (i > 1) assert.equal(options.body,'{}')
+  }
+  assert.deepEqual(readdirSync(dir),['supabase.json'])
+  visible.push(cloud.state(),readFileSync(path,'utf8'))
+  assert.ok([marker,verifier].every(value => !JSON.stringify(visible).includes(value)))
 })
 
 const payload = 'QUJDRA=='

@@ -399,10 +399,12 @@ test('a changed stage, missing parchment or a late trigger cannot buy anything',
   assert.throws(() => act(target,delivery()),{code:'inactive_goal'})
   assert.equal(theatre.val,2)
   const changed = advanced(t)
-  changed.bind({target,at:new Date(now+1000).toISOString()})
+  const approved = changed.bind({target,at:new Date(now+1000).toISOString()})
   changed.theatre.stage = 1
   changed.a.observe()
   assert.equal(changed.send('get',{goalId}).status,'stage_changed')
+  const restored = game(t,JSON.parse(JSON.stringify(changed.s.record()))).send('get',{goalId})
+  assert.deepEqual(restored.allow,approved.allow)
   assert.throws(() => changed.send('preview',{target,everyMinutes:10,maxActions:1}),{code:'stage_changed'})
   const late = advanced(t)
   late.bind({target,at:new Date(now+1000).toISOString()})
@@ -505,6 +507,27 @@ test('local records survive restart, ignore damaged grants, never follow importe
   assert.deepEqual(send('list'),[])
   assert.deepEqual(events,[['pause','active']])
   assert.equal(s.record().automation,undefined)
+})
+
+test('reopening a goal projects trusted game fields into the panel, tools and duplicate receipt', integration, t => {
+  const {s,bind,act} = game(t)
+  s.tick()
+  bind({...stock,watch:{id:'catnip',amount:10}})
+  const receipt = delivery()
+  const {snapshot} = act('gather',receipt,3)
+  const record = JSON.parse(JSON.stringify(s.record()))
+  const row = record.automation.goals[0]
+  const marker = 'private_test_marker'
+  for (const item of [row,row.watch,row.allow[0],row.last,row.run,row.run.counts]) item[marker] = marker
+  row.allow[0].label = row.last.label = row.reason = marker
+  const next = game(t,record)
+  const view = next.send('get',{goalId})
+  assert.deepEqual(view.round.counts,{gather:3})
+  const duplicate = next.send('act',{id:'gather',goalId,snapshot},receipt)
+  assert.equal(duplicate.duplicate,true)
+  for (const output of [view,duplicate,next.s.state().automation,next.s.record().automation,next.send('list')]) {
+    assert.ok(!JSON.stringify(output).includes(marker))
+  }
 })
 
 test('failed commits prevent execution or disable the goal when the result is uncertain', integration, t => {

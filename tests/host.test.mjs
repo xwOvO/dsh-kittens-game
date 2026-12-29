@@ -48,6 +48,8 @@ test('first use downloads into the digest-named user-data cache and reuses it of
   t.mock.method(globalThis, 'fetch', async (url, options) => {
     assert.ok(url.startsWith(base))
     assert.equal(options.redirect, 'error')
+    assert.equal(options.credentials,'omit')
+    assert.equal(options.headers,undefined)
     const name = url.slice(base.length)
     files.push(name)
     if (interrupt) {
@@ -188,6 +190,8 @@ test('upstream version notices compare version and revision using only public me
   t.mock.method(globalThis,'fetch',async (url,options) => {
     assert.ok(url.startsWith('https://kittensgame.com/web/'))
     assert.equal(options.redirect,'error')
+    assert.equal(options.credentials,'omit')
+    assert.equal(options.headers,undefined)
     requests.push(url)
     return Response.json(url.endsWith('/version.json') ? {version,platform:'web'} : {buildRevision:revision})
   })

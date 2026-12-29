@@ -5,6 +5,7 @@ import { mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync, rmSyn
 import { dirname, join, win32 } from 'node:path'
 import { tmpdir } from 'node:os'
 import { invocation, windowsDsh } from '../scripts/platform.mjs'
+import { containsCredential } from '../scripts/credentials.mjs'
 import { sourceFiles, readSource } from '../engine/source.js'
 import { commit, prepareSource } from '../host/upstream.js'
 
@@ -27,6 +28,18 @@ function writeCheckout(directory, transform) {
   }
   return raw.digest('hex')
 }
+
+test('release checks recognise credentials without rejecting public keys or variable references', () => {
+  const value = 'a'.repeat(32)
+  for (const text of [
+    ...['sk-','ghp_','github_pat_','npm_','sb_secret_','sbp_','AKID','Bearer '].map(prefix => prefix + value),
+    'eyJ' + [value,value,value].join('.'), '-----BEGIN RSA ' + 'PRIVATE KEY-----',
+    'https://user:' + value + '@example.org', 'DEEPSEEK_API_KEY=' + value, 'export PROVIDER_TOKEN=' + value,
+    JSON.stringify({apiKey:value}), JSON.stringify({refresh_token:value}), 'client_secret: "' + value + '"'
+  ]) assert.ok(containsCredential(text))
+  for (const text of ['sb_publishable_' + value,'apikey:config.publishableKey','token:data.access_token',
+    'const key = process.env.PROVIDER_API_KEY','TOKEN=$PROVIDER_API_KEY']) assert.ok(!containsCredential(text))
+})
 
 test('portable UTF-8 fingerprints ignore BOM, CRLF and installation paths but detect code and license changes', t => {
   const mac = directory(t), pc = directory(t)
@@ -63,6 +76,16 @@ test('automatic setup uses the CI revision and never publishes failed or unverif
   fail = false
   await assert.rejects(prepare(), /校验/)
   assert.deepEqual(readdirSync(dir), [])
+})
+
+test('setup errors never reflect transport diagnostics into the game panel', async t => {
+  const dir = directory(t)
+  const shutdown = new AbortController()
+  t.mock.method(globalThis,'fetch',async () => {
+    throw new Error('private_test_marker',{cause:{code:'private_test_marker'}})
+  })
+  await assert.rejects(prepareSource(shutdown.signal,join(dir,'kittens')),
+    error => /GitHub/.test(error.message) && !error.message.includes('private_test_marker'))
 })
 
 test('closing during a download cancels pending requests and cleans the staging directory', async t => {
