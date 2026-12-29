@@ -69,6 +69,19 @@ function* stock(g, workshop) {
   }
 }
 
+// Share the exact thresholds of the game's quick-craft buttons with
+// authorized batch quotes. Their minimums can exceed the displayed percent.
+export function craftBatches(g,name) {
+  const max = g.workshop.getCraftAllCount(name)
+  const batches = []
+  for (const [minimum,percent] of [[1,1],[25,5],[100,10]]) {
+    const count = Math.max(minimum,Math.floor(max * percent / 100))
+    if (max >= count) batches.push({percent,count})
+  }
+  if (max > 0) batches.push({percent:'all',count:max})
+  return batches
+}
+
 // Agent reads do not need tooltips, logs, display strings or UI actions.
 export function inventory(g) {
   const main = [], crafts = []
@@ -112,27 +125,24 @@ function resources(runtime, actions, focus) {
       actions.set('hide:' + r.name, ({checked}) => setChecked(r.isHidden,checked,value => g.resPool.setResourceIsHidden(r.name,value)))
     }
     if (recipe) {
-      const max = g.workshop.getCraftAllCount(r.name)
       const hidden = r.name === 'wood' ? !!r.isHiddenFromCrafting : row.hidden
       const shortcuts = []
       const multiplier = 1 + g.getResCraftRatio(r.name)
       const output = n => '+' + g.getDisplayValueExt(n * multiplier, false, false, 0)
       const recipeId = 'recipe:' + r.name
       if (focus === recipeId) detail = craftDetail(runtime,recipe,1,recipeId)
-      for (const [minimum, percent] of [[1, 1], [25, 5], [100, 10]]) {
-        const count = Math.max(minimum, Math.floor(max * percent / 100))
-        if (max < count) continue
+      for (const {percent,count} of craftBatches(g,r.name)) {
         const id = 'quick:' + r.name + ':' + percent
+        if (percent === 'all') {
+          if (focus === id) detail = craftDetail(runtime,recipe,count,id)
+          shortcuts.push({id,label:t('resources.craftTable.all'), title:output(count)})
+          actions.set(id, () => g.craftAll(r.name))
+          continue
+        }
         const amount = output(count)
         shortcuts.push({ id, label: g.opts.usePercentageConsumptionValues ? percent + '%' : amount, title: percent + '% · ' + amount })
         if (focus === id) detail = craftDetail(runtime,recipe,count,id)
         actions.set(id, () => g.craft(r.name, count))
-      }
-      if (max > 0) {
-        const id = 'quick:' + r.name + ':all'
-        if (focus === id) detail = craftDetail(runtime,recipe,max,id)
-        shortcuts.push({ id, label: t('resources.craftTable.all'), title: output(max) })
-        actions.set(id, () => g.craftAll(r.name))
       }
       crafts.push({ ...row, hidden, shortcuts, engineered: g.workshop.getEffectEngineer(r.name) !== 0 })
       actions.set('hideCraft:' + r.name, ({checked}) => setChecked(hidden,checked,value => {
@@ -307,7 +317,7 @@ const goalLabels = {
   budget_exhausted:['已用完操作额度','Action limit reached'],
   stage_changed:['建筑阶段已变化','Building stage changed'], uncertain:['请先核对存档','Check the save before retrying']
 }
-export function automationPanel({language},goals,reviews = new Map()) {
+export function automationPanel({language,g},goals,reviews = new Map()) {
   const zh = ['zh','zht'].includes(language)
   const count = goals.filter(g => g.status === 'active').length
   const paused = goals.filter(g => g.status === 'paused' || g.status === 'offline').length
@@ -318,15 +328,25 @@ export function automationPanel({language},goals,reviews = new Map()) {
     cancel:zh ? '取消委托' : 'Cancel',
     hint:zh ? '可在 DSH 自动化任务中暂停或恢复。删除任务会撤销委托。' :
       'Pause or resume in DSH Automations. Deleting the task revokes authorization.',
-    rows:goals.map(({id,allow,targetValue,status,used,maxActions,last,at,everyMinutes,noticeVersion,strategy}) => {
-      const interval = zh ? '每 ' + everyMinutes + ' 分钟' : 'Every ' + everyMinutes + ' min'
+    rows:goals.map(({id,allow,targetValue,status,used,maxActions,last,at,everyMinutes,noticeVersion,strategy,condition,watch,fired}) => {
+      let interval = zh ? '每 ' + everyMinutes + ' 分钟' : 'Every ' + everyMinutes + ' min'
+      if (condition) {
+        interval = zh ? '资源条件' : 'Resource condition'
+        if (watch) {
+          const r = g.resPool.get(watch.id)
+          const threshold = watch.when === 'full' ? (zh ? '满仓' : 'full') :
+            (watch.when === 'at_most' ? '≤ ' : '≥ ')+watch.amount+(watch.when === 'percent' ? '%' : '')
+          interval = plain(r.title || r.name)+' '+threshold
+          if (status === 'active') interval += fired ? (zh ? ' · 已触发' : ' · Triggered') : (zh ? ' · 监测中' : ' · Watching')
+        } else if (status === 'active') interval += zh ? ' · 等待模型设置' : ' · Awaiting setup'
+      }
       const summary = strategy?.trim().replace(/\s+/g,' ')
       const name = summary ? summary.slice(0,60) + (summary.length > 60 ? '…' : '') :
         allow[0].label + (targetValue ? ' ≥ ' + targetValue : '')
       const title = name + ' · ' + goalLabels[status][zh ? 0 : 1]
       const limit = (zh ? '操作 ' : 'Actions ') + used + ' / ' + maxActions
-      const change = last ? '\n' + date(last.time) + ' · ' + last.label + ' × ' + last.count : ''
-      const legacy = status === 'active' && ![3,4,5].includes(noticeVersion) ? (zh ?
+      const change = last ? '\n' + date(last.time) + ' · ' + last.label + ' × ' + (last.batch || last.count) : ''
+      const legacy = status === 'active' && ![3,4,5,6].includes(noticeVersion) ? (zh ?
         '\n旧版委托 · 如原会话无法恢复，请取消后重新创建。' :
         '\nLegacy task · If its session cannot resume, cancel and recreate it.') : ''
       const task = strategy ? ' · Kittens · ' + id.slice(0,8) : ''

@@ -62,7 +62,8 @@ export function createService({ dir = dataDirectory(), source, workerFactory, on
     })
   }
   // DSH emits a global change signal without a task ID. Limit every read
-  // to our validated bindings, and never start the game for such a signal.
+  // to our validated bindings. Only live resource triggers need a running
+  // game before the first panel opens.
   // Capture each change immediately but apply results in notification order.
   async function syncSchedules() {
     if (!getSchedule || closed || !routes?.length) return
@@ -85,12 +86,18 @@ export function createService({ dir = dataDirectory(), source, workerFactory, on
         return {...goal,status,revokedMessageId:status === 'paused' ? row.messageId : goal.revokedMessageId}
       }).filter(isBound)
       onBindings?.(routes)
+      // Do not wait for initialization inside the sync queue: its first
+      // step is another schedule check using the Worker's validated save.
+      if (routes.some(g => g.condition === true && g.noticeVersion === 6 && g.status === 'active')) {
+        void initialize().catch(() => {
+          if (!closed) console.warn('Kittens · 无法启动资源监测，请打开游戏检查存档。')
+        })
+      }
     })
     return syncing
   }
 
-  async function send(op,payload) {
-    if (!getSchedule) return post(op,payload)
+  function initialize() {
     // Reconcile on first use after a restart, before returning a panel
     // frame or accepting an Agent operation. Do not poll on game ticks.
     if (!initialized) {
@@ -101,7 +108,12 @@ export function createService({ dir = dataDirectory(), source, workerFactory, on
       initialized = init
       init.catch(() => { if (initialized === init) initialized = undefined })
     }
-    await initialized
+    return initialized
+  }
+
+  async function send(op,payload) {
+    if (!getSchedule) return post(op,payload)
+    await initialize()
     const decision = op === 'request' && ['reviewAutomation','answer'].includes(payload.op)
     if (decision || op === 'automation' && payload.command === 'preview') await syncSchedules()
     if (decision || op === 'automation' && payload.delivery) {

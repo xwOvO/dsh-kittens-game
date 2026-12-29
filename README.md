@@ -19,7 +19,11 @@ Open the **kittens** tab. The plugin downloads the game files from the [original
 
 ### Schedule game tasks
 
-Open **Agent tasks → New task** in the game footer. Describe your strategy, such as “Keep enough food for winter. Work toward Rocketry when supplies are stable. Stop once researched.” Choose a single time or a recurring interval. Select **Review permissions**, check your text and the scope, then select **Authorize and create**.
+Open **Agent tasks → New task** in the game footer. Describe your strategy, such as “Keep enough food for winter. Work toward Rocketry when supplies are stable. Stop once researched.” Choose **Run once**, **Repeat** or **Resource condition**. Select **Review permissions**, check your text and the scope, then select **Authorize and create**.
+
+To automate hunting, select **Resource condition** and write “Send all hunters whenever catpower is full.” On its first turn the model sets one condition and can act immediately if it holds. Check the resource and threshold in **Agent tasks**. The game watches locally and triggers again after the condition clears and becomes true again. You can close the panel. Active watches launch the game in the background when DSH restarts. DSH spaces deliveries at least 60 seconds apart and retains a weekly fallback.
+
+New tasks can send all hunters, trade all or craft in bulk. A batch counts as one click and may spend all available inputs. Include any reserves you want the model to keep in your strategy.
 
 DSH creates a separate Standard session for each task on its first run. The plugin loads the [game Skill](./skills/kittens-game/SKILL.md) and three game tools only for verified task turns. The model reads your original strategy and live game state. It can read ten focused guides and decide how to manage production, jobs, construction, research, crafting, trade, religion and space. It can also inspect challenges, achievements, stats and the queue. A one-time task runs one turn. Each turn allows up to 20 actions. Recurring tasks stop after at most 200 actions.
 
@@ -31,7 +35,7 @@ Ordinary chats do not load the game Skill or tools. The plugin adds no preset. M
 
 Pausing a schedule in DSH marks the game task as **Paused** and invalidates pending approvals. Resume to continue on the next delivery with the same strategy and remaining budget. Deleting the schedule revokes authorization and frees its slot. Cancelling under **Agent tasks** revokes authorization and pauses the matching DSH schedule. Re-enabling that schedule cannot restore a cancelled grant.
 
-Keep DSH running. Each check may use model credits, even while waiting for resources. The action limit does not cap the number of checks. Scheduled play requires scheduling and per-turn tool support, tested on DSH 0.4.0-rc.1.
+Keep DSH running. Local monitoring uses no model credits. Each model wake-up may use credits, even if no action is taken. The action limit does not cap wake-ups. Scheduled play requires scheduling and per-turn tool support, tested on DSH 0.4.0-rc.1.
 
 ## Saves
 

@@ -67,8 +67,8 @@ async function start() {
     session = new Session(source, record, (record, previous) => store.commit(record, previous),
       createBulletins(store,shutdown.signal), signal => readGoldPrice(AbortSignal.any([shutdown.signal, signal])))
     publishBindings()
-    session.automation.connect((event,goal) => {
-      if (!shutdown.signal.aborted) parentPort.postMessage({automation:{event,goal}})
+    session.automation.connect((event,goal,previous) => {
+      if (!shutdown.signal.aborted) parentPort.postMessage({automation:{event,goal,previous}})
     })
     cloud = createCloud({session,dir:workerData.dir,signal:shutdown.signal,changed:() => updates.advance()})
     updates = createUpdates(session, cloud)

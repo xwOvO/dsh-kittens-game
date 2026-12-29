@@ -3,7 +3,7 @@ import { paneKey } from '../engine/adapter.js'
 import { check, GameError } from '../engine/agent.js'
 import { createSchedule, pauseSchedule } from './schedule.js'
 
-const fields = new Set(['strategy','at','everyMinutes'])
+const fields = new Set(['strategy','at','everyMinutes','condition'])
 const lifetime = 120_000
 
 // A pane can confirm only the exact preview the host still has on file.
@@ -19,13 +19,17 @@ export function panelRequests(getSchedule,send) {
       if (op === 'previewAutomation') {
         pending.delete(pane)
         check(draft && typeof draft.strategy === 'string' && Object.keys(draft).every(k => fields.has(k)),'invalid_scope')
+        if (draft.condition !== undefined) {
+          check(draft.condition === true && draft.everyMinutes === undefined && draft.at === undefined,'invalid_scope')
+          check(typeof schedule.submit === 'function','schedule_unavailable')
+        }
         const spec = await send('preview','panel',draft)
         check(spec.generation === generation,'scope_changed')
         const key = randomUUID()
         pending.set(pane,{key,spec,draft,expires:Date.now()+lifetime})
         if (pending.size > 32) pending.delete(pending.keys().next().value)
-        const {strategy,at,everyMinutes,maxActions} = spec
-        return {review:{strategy,at,everyMinutes,maxActions,token:key}}
+        const {strategy,at,everyMinutes,maxActions,condition} = spec
+        return {review:{strategy,at,everyMinutes,maxActions,...(condition && {condition}),token:key}}
       }
       const entry = pending.get(pane)
       check(op === 'createAutomation' && confirmed === true && draft === undefined &&

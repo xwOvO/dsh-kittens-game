@@ -5,7 +5,7 @@ import { plain } from './adapter.js'
 import { check, cost, describeAction, gameButton, inspectGame, protectedResources, purchaseRisk } from './agent.js'
 import { catalog } from './catalog.js'
 import { identity } from './census.js'
-import { queueState, snapshot } from './snapshot.js'
+import { craftBatches, queueState, snapshot } from './snapshot.js'
 
 const groups = {
   policies:['Science',g => g.science.policies],
@@ -182,6 +182,54 @@ function mainPlan(g,item,base) {
   }
 }
 
+// One native batch is one click. Resolve the amount and full price here
+// and again just before clicking. Never synthesize a modifier, repeat an
+// unbounded number of calls, or accept a quantity supplied by the model.
+function batchPlans(g,item,base,view,village,add) {
+  const {id,kind,name,meta} = base
+  if (!item.enabled) return
+  const offer = (key,batch,prices,plan) => {
+    if (!Number.isSafeInteger(batch) || batch <= 0 || !prices.length ||
+        prices.some(p => !Number.isFinite(p.amount) || p.amount < 0) || !prices.some(p => p.amount > 0)) return
+    const risk = purchaseRisk(g,id,meta,prices)
+    add({id:id+'/'+key,label:item.label,enabled:true},{...plan,prices,batch,confirmation:risk})
+  }
+  const spend = (key,batch,prices) => {
+    const charge = prices.find(p => p.amount > 0)
+    if (!charge) return
+    offer(key,batch,prices,{spent:charge.id,read:resource(g,charge.id),
+      verify:(before,after) => after < before &&
+        Math.abs(before-after-charge.amount) <= 1e-8 * Math.max(1,before)})
+  }
+  if (id === 'village:huntBtn') {
+    const price = 100 - g.getEffect('huntCatpowerDiscount')
+    if (!(price > 0) || g.challenges.isActive('pacifism')) return
+    for (const [key,divisor] of [['allLink0',1],['halfLink0',2],['fifthLink0',5]]) {
+      if (!item.links.some(l => l.id === id+'/'+key && !l.disabled)) continue
+      const n = Math.floor(g.village.getMaxHuntAmt()/divisor)
+      spend(key,n,[{id:'manpower',amount:price*n}])
+    }
+  } else if (kind === 'tradeBtn' && item.links.some(l => l.id === id+'/100' && !l.disabled)) {
+    const d = g.diplomacy
+    const n = d.getMaxTradeAmt(meta)
+    if (!meta.unlocked || !n || !d.hasMultipleResources(meta,n)) return
+    spend('100',n,[{id:'manpower',amount:d.getManpowerCost()*n},{id:'gold',amount:d.getGoldCost()*n},
+      {id:meta.buys[0].name,amount:meta.buys[0].val*n*d.getTradeVolume()}])
+  } else if (kind === 'craft' && meta.unlocked && g.bld.get('workshop').on > 0) {
+    const r = g.resPool.get(name)
+    if (!r.unlocked || !r.craftable) return
+    for (const {percent,count} of craftBatches(g,name)) {
+      const prices = g.workshop.getCraftPrice(meta).map(p => ({id:p.name,amount:p.val*count}))
+      const output = count*(1+g.getResCraftRatio(name))
+      const food = prices.find(p => p.id === 'catnip')?.amount
+      const blocked = !Number.isFinite(output) || output <= 0 || r.maxValue > 0 && r.value+output > r.maxValue ?
+        'capacity' : food && g.resPool.get('catnip').value-food < (village.catnipReserve || 0) ? 'winter_reserve' : undefined
+      offer(percent,count,prices,{read:resource(g,name),amount:output,blocked,
+        command:{op:'act',id:'quick:'+name+':'+percent,view}})
+    }
+  }
+}
+
 // Ignore cosmetic switches and unbounded buy-all shortcuts. All amounts and
 // directions come from the actual control, including the original stage.
 function sidePlan(g,base,link) {
@@ -341,7 +389,7 @@ function commonFacts(runtime,state,args) {
 // narrows a long page to one button and its side controls. Never pass a
 // model-supplied view, command, selection, count modifier or handler through.
 export function gameplay(session,args,goal,validating = false) {
-  check(goal?.noticeVersion === 5,'outside_goal')
+  check([5,6].includes(goal?.noticeVersion),'outside_goal')
   const {runtime} = session
   const {g,t} = runtime
   const target = args.target?.split('/')[0]
@@ -364,17 +412,17 @@ export function gameplay(session,args,goal,validating = false) {
     const prices = (plan.prices || !basic) ? (plan.prices || item.prices || []).map(p => cost(g,p.id,p.amount)) : basic.prices
     const value = plan.read()
     const confirmation = plan.confirmation
-    const refused = goal.declined?.includes(id) ||
+    const refused = goal.declined?.includes(id) || plan.batch && goal.declined?.includes(id.split('/')[0]) ||
       id.startsWith('queue:add:') && goal.declined?.includes(id.slice('queue:add:'.length))
     const reason = refused && 'player_declined' || basic?.blocked || plan.blocked || (plan.spent && !plan.all && !prices.some(p => p.id === plan.spent && p.amount > 0) && 'unverified_cost') ||
       (prices.some(p => !Number.isFinite(p.amount) || p.amount < 0 || p.missing > 0) && 'reserve_limit')
     const choice = {id,label,enabled:!!enabled,permitted:true,stage,value,prices,checked,
-      blocked:reason || undefined,requiresConfirmation:confirmation,amount:plan.amount,all:plan.all,estimate:plan.estimate}
+      blocked:reason || undefined,requiresConfirmation:confirmation,batch:plan.batch,amount:plan.amount,all:plan.all,estimate:plan.estimate}
     state.choices.push(choice)
     if (!enabled || !Number.isFinite(value)) return
     const command = plan.command ?? {op:'act',id,stage,view,selection:plan.selection,
       checked:checked === undefined ? undefined : !checked}
-    const key = JSON.stringify([id,command,plan.identity,plan.amount,plan.estimate,confirmation,choice.blocked,
+    const key = JSON.stringify([id,command,plan.identity,plan.batch,plan.amount,plan.estimate,confirmation,choice.blocked,
       prices.map(p => [p.id,p.amount])])
     plans.set(id,{...plan,key,choice,command,value,label,verify:plan.verify || up})
   }
@@ -393,6 +441,10 @@ export function gameplay(session,args,goal,validating = false) {
         if (!plan) continue
         add(item,plan)
         const main = state.choices.at(-1)
+        if (goal.noticeVersion === 6 && (item.id === 'village:huntBtn' || ['craft','tradeBtn'].includes(base.kind))) {
+          if (target) batchPlans(g,item,base,view,state.village,add)
+          else main.controls = true
+        }
         if (base.meta?.on !== undefined) main.on = base.meta.on
         if (item.activity) main.activity = item.activity
         for (const link of item.links) {

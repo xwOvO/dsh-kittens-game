@@ -24,8 +24,8 @@ export function taskBindings(goals,{cold = false} = {}) {
   if (!Array.isArray(goals)) return []
   return goals.slice(0,16).filter(g => isBound(g) && !(cold && g.pending) &&
     [g.owner,g.id,g.scheduleId].every(k => typeof k === 'string' && k.length && k.length <= 256))
-    .map(({owner,id,scheduleId,target,at,everyMinutes,noticeVersion,strategyHash,status,revokedMessageId}) =>
-      ({owner,id,scheduleId,target,at,everyMinutes,noticeVersion,strategyHash,status,revokedMessageId}))
+    .map(({owner,id,scheduleId,target,at,everyMinutes,condition,noticeVersion,strategyHash,status,revokedMessageId}) =>
+      ({owner,id,scheduleId,target,at,everyMinutes,condition,noticeVersion,strategyHash,status,revokedMessageId}))
 }
 
 export function bindingStatus(row) {
@@ -168,7 +168,7 @@ function targetFacts(g, action, choice, goal) {
   result.unlocked = !!meta.unlocked
   if (goal?.noticeVersion >= 4) {
     const info = meta.stages?.[stage] || meta
-    if (goal.noticeVersion === 5 && meta.stages) result.stages = meta.stages.map((m,index) => ({
+    if (goal.noticeVersion >= 5 && meta.stages) result.stages = meta.stages.map((m,index) => ({
       index,label:plain(m.label),description:plain(m.description),unlocked:!!m.stageUnlocked,
       effects:Object.fromEntries(Object.entries(m.effects || {}).filter(([,n]) => Number.isFinite(n)))
     }))

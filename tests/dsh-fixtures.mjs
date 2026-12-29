@@ -58,12 +58,24 @@ export function apply(ctx) {
   // Only in the disposable fixture: stage a real DSH delivery in the reserved
   // inbox without waking a model. Replay its turn through the native registry.
   ctx.on('agent/created',({agent}) => {
-    if (agent.session.id !== reserved) return
+    if (agent.session.id !== reserved) {
+      if (!watchingCancel) return
+      const record = JSON.parse(readFileSync(join(home,'dsh-kittens-game/current.json'),'utf8'))
+      if (!record.automation.goals.some(g => g.condition && g.owner === agent.session.id)) return
+      reserved = agent.session.id
+    }
     agent.followup = input => {
       delivered = input
       agent.inbox.append('next-turn',input)
     }
   },{global:true})
+
+  const toolsFor = agent => async (name,args) => {
+    const batch = await registry.execute({agent,signal:AbortSignal.timeout(4000),calls:[{
+      id:randomUUID(),type:'tool_call',name,arguments:JSON.stringify(args)
+    }]})
+    return batch.results[0].result.value
+  }
 
   async function exerciseSchedule() {
     const record = JSON.parse(readFileSync(join(home,'dsh-kittens-game/current.json'),'utf8'))
@@ -101,12 +113,7 @@ export function apply(ctx) {
       if (registry.getRegistration(name,ordinary)) throw new Error('Ordinary session saw '+name)
     }
     if (await skills.get('kittens-game',{scope:ordinary,cwd:home})) throw new Error('Skill leaked to adjacent chat')
-    const call = async (name,args) => {
-      const batch = await registry.execute({agent,signal:AbortSignal.timeout(4000),calls:[{
-        id:randomUUID(),type:'tool_call',name,arguments:JSON.stringify(args)
-      }]})
-      return batch.results[0].result.value
-    }
+    const call = toolsFor(agent)
     const names = registry.getAll(agent).map(t => t.name).sort()
     if (names.join() !== 'kittens_act,kittens_goal,kittens_inspect,skill') throw new Error('Unexpected game tools: '+names.join())
     if (neighbor.join() !== registry.getAll(ordinary).map(t => t.name).sort().join()) throw new Error('Neighbor tools changed')
@@ -149,7 +156,43 @@ export function apply(ctx) {
     writeFileSync(join(home,'test-delivery'),'ok')
   }
 
+  async function exerciseWatch() {
+    const record = JSON.parse(readFileSync(join(home,'dsh-kittens-game/current.json'),'utf8'))
+    const {id:goalId,owner,scheduleId,strategy} = record.automation.goals.find(g => g.condition)
+    let row
+    for (let i=0;i<140;i++) {
+      row = await schedule.view({id:scheduleId})
+      if (reserved === owner && delivered?.id && delivered.id === row.lastDelivery?.messageId) break
+      await new Promise(resolve => setTimeout(resolve,50))
+    }
+    if (reserved !== owner || !delivered?.id || delivered.id !== row.lastDelivery?.messageId ||
+        row.everySeconds !== 604800 || row.prompt.includes('喵力') ||
+        !JSON.stringify(delivered).includes('Initial delivery.')) throw new Error('Missing resource setup delivery')
+    const agent = ctx.agents.get(owner), s = agent.session
+    const call = toolsFor(agent)
+    s.append('turn/start',{turn:1})
+    s.append('step/start',{turn:1,step:1})
+    agent.inbox.clear()
+    s.append('user/message',delivered,{surfaceOp:'append'})
+    const names = registry.getAll(agent).map(t => t.name).sort()
+    if (names.join() !== 'kittens_act,kittens_goal,kittens_inspect,skill') throw new Error('Unexpected watch tools')
+    const setup = await call('kittens_inspect',{goalId})
+    if (setup?.result?.blocked !== 'watch_required' || setup.result.goal.strategy !== strategy ||
+        !setup.result.goal.batches || !setup.result.goal.condition) throw new Error('Failed setup inspection: '+setup?.code)
+    const watch = await call('kittens_goal',{goalId,operation:'watch',resource:'manpower',when:'full'})
+    if (watch?.result?.watch?.id !== 'manpower') throw new Error('Failed setup: '+watch?.code)
+    const waiting = await call('kittens_inspect',{goalId})
+    if (waiting?.result?.blocked !== 'condition_not_met') throw new Error('Expected a locked, empty catpower store')
+    const act = await call('kittens_act',{goalId,snapshot:waiting.result.snapshot,id:'gather'})
+    if (act?.code !== 'condition_not_met') throw new Error('Acted before resource condition')
+    s.append('step/end',{turn:1,step:1})
+    s.append('turn/end',{turn:1,reason:{kind:'completed'}})
+    if (registry.getAll(agent).some(t => t.name.startsWith('kittens_')) ||
+        await skills.get('kittens-game',{scope:agent,cwd:home})) throw new Error('Resource tools lingered')
+  }
+
   async function changeSchedule(action) {
+    if (action === 'watch') return exerciseWatch()
     if (action === 'rerun') {
       const prior = pendingTask
       await exerciseSchedule()
@@ -236,7 +279,7 @@ export function apply(ctx) {
       writeFileSync(join(home,'test-automation'),'ok')
       ctx.effect(() => {
         const timer = setInterval(() => {
-          for (const action of ['run','pause','resume','delete','rerun']) {
+          for (const action of ['run','pause','resume','delete','rerun','watch']) {
             const flag = join(home,'test-'+action)
             if (!existsSync(flag)) continue
             unlinkSync(flag)

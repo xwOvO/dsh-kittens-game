@@ -32,15 +32,18 @@ const definitions = {
       job:{type:'string'},trait:{type:'string'},queueSource:{type:'string',enum:catalogs}}
   },
   kittens_act: {
-    description:'Execute an enabled, permitted game action using this goal’s fresh inspection. If requiresConfirmation is present this only proposes one action. Never retry uncertain writes.',
+    description:'Execute an enabled, permitted choice from this goal’s fresh inspection. For batch choices omit count and check batch size and total prices. A confirmation only proposes the action. Never retry uncertain writes.',
     required:['goalId','snapshot','id'],
     properties:{snapshot:{type:'string'},id,count:{type:'integer',minimum:1,maximum:20,
-      description:'1–20 for gather, and for refine or craft:* in strategy or research tasks. Otherwise 1.'},goalId}
+      description:'1–20 for gather, or for ordinary refine and craft main buttons in strategy or research tasks. Omit for batches, side controls and proposals.'},goalId}
   },
   kittens_goal: {
-    description:'Review this task. For strategy tasks complete stops future deliveries after verified success. Cancel if impossible. When waiting, just end the turn.',
+    description:'For a resource trigger only, set one persistent watch when watch_required. E.g. resource manpower, when full. Reinspect before acting. For continuing care end the turn without completing. Complete only on verified final success.',
     required:['operation','goalId'],
-    properties:{operation:{type:'string',enum:['status','complete','cancel']},goalId}
+    properties:{operation:{type:'string',enum:['status','complete','cancel','watch']},goalId,
+      resource:{type:'string',description:'Watch only. Exact resource ID.'},
+      when:{type:'string',enum:['full','at_least','at_most','percent']},
+      amount:{type:'number',description:'Omit for full. Threshold in units, or 0 < amount <= 100 for percent of live capacity.'}}
   }
 }
 
@@ -53,11 +56,13 @@ function caller(exec) {
 }
 
 const recovery = {
+  watch_required:'Read goal.strategy. Use kittens_goal watch with the exact resource and condition, then inspect again.',
+  condition_not_met:'Do not act or poll. End this turn and wait for the next resource event.',
   review_pending:'Wait for the player in Agent tasks. Do not retry or approve.',
   player_required:'This older task cannot request approval. Leave this action for the player.',
   player_declined:'Respect the player’s decision. Replan without this action.',
   quote_changed:'The live control changed. Inspect again and reconsider.',
-  invalid_count:'Use 1–20 for gather, or refine and craft:* in strategy or research tasks. Otherwise omit count.',
+  invalid_count:'Use 1–20 for gather or ordinary refine and craft main buttons in strategy or research tasks. Omit count for a batch, side control or proposal.',
   invalid_arguments:'Use the delivered goalId and check the tool schema.',
   not_quoted:'Inspect the exact target first. Use only enabled, permitted IDs in choices. Before Workshop use refine for wood.',
   unknown_action:'Use exact IDs from choices.',
@@ -80,7 +85,7 @@ async function dispatch(ctx,send,name,args,exec,onSingleTurn,active) {
   check(!active || active(exec.agent,args.goalId),'scheduled_turn_required')
   if (goal.noticeVersion >= 4 && goal.at) onSingleTurn?.(exec.agent,owner,goal.id,delivery)
   if (name === 'kittens_inspect') {
-    if (goal.noticeVersion !== 5) {
+    if (![5,6].includes(goal.noticeVersion)) {
       check(Object.keys(args).every(k => ['goalId','tab','target','catalog'].includes(k)) &&
         (!args.tab || tabs.slice(0,4).includes(args.tab)) &&
         (!args.catalog || catalogs.slice(0,5).includes(args.catalog)),'outside_goal')
@@ -93,6 +98,11 @@ async function dispatch(ctx,send,name,args,exec,onSingleTurn,active) {
     return send('inspect',owner,args,delivery)
   }
   if (name === 'kittens_goal') {
+    if (args.operation === 'watch') {
+      check(goal.noticeVersion === 6 && goal.condition && args.resource && args.when,'outside_goal')
+      return send('watch',owner,args,delivery)
+    }
+    check(Object.keys(args).length === 2,'invalid_arguments')
     if (args.operation === 'status') return goal.noticeVersion >= 4 ? send('get',owner,args,delivery) : goal
     if (args.operation === 'complete') check(goal.noticeVersion >= 4,'outside_goal')
     return send(args.operation,owner,args,delivery)
@@ -132,7 +142,8 @@ function modelResult(result,{operation,tab,target,catalog}) {
   if (current.noticeVersion >= 4) {
     const {id,strategy,at,everyMinutes,status,used,maxActions,round,last} = current
     const goal = {id,at,everyMinutes,status,used,maxActions,round}
-    if (current.noticeVersion === 5) Object.assign(goal,{gameplay:true,review:current.review,declined:current.declined})
+    if (current.noticeVersion >= 5) Object.assign(goal,{gameplay:true,review:current.review,declined:current.declined})
+    if (current.noticeVersion === 6) Object.assign(goal,{batches:true,condition:current.condition,watch:current.watch})
     if (last && goal.gameplay && (operation === 'status' || result.choices && !tab && !target && !catalog)) {
       const {snapshot,...receipt} = last
       goal.last = receipt
@@ -150,6 +161,7 @@ function modelResult(result,{operation,tab,target,catalog}) {
         'challenges','reserves','reports','queue']) extra[key] = result[key]
       if (goal.gameplay && target) {
         const relevant = new Set(['catnip',result.target?.id?.split(':')[1]])
+        if (goal.watch) relevant.add(goal.watch.id)
         for (const item of [result.target,...choices]) {
           for (const price of item?.prices ?? []) relevant.add(price.id)
           if (item?.all) relevant.add(item.all)
@@ -208,7 +220,8 @@ export function gameTools(ctx,send,onSingleTurn,active) {
 }
 
 export async function gameNotification(ctx,notification,signal) {
-  // Retry only revocation. Never retry a wake-up or a game operation.
+  // Only revocation is retried here. The Worker checks live stock and
+  // the current receipt again before issuing any new resource observation.
   for (const delay of notification.event === 'pause' ? [0,1000,5000,30000] : [0]) {
     if (delay) await wait(delay,undefined,{signal,ref:false}).catch(() => {})
     if (signal.aborted) return

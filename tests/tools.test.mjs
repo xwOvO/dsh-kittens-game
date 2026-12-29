@@ -213,6 +213,36 @@ test('scheduled tools cannot create goals, execute standalone or enter through a
   assert.deepEqual(writes,[])
 })
 
+test('only a resource grant may watch and only the current, idle schedule may be woken',async () => {
+  const {goal,spec,call,request,schedule,observations} = fixture()
+  const args = {operation:'watch',goalId:goal.id,resource:'manpower',when:'full'}
+  for (const noticeVersion of [5,6]) {
+    Object.assign(goal,spec,{noticeVersion,watch:undefined})
+    await createSchedule(schedule,goal)
+    assert.equal((await call('goal',args)).code,'outside_goal')
+    assert.equal((await call('goal',{...args,operation:'complete'})).code,'invalid_arguments')
+  }
+  assert.equal((await request({...preview,draft:{...preview.draft,condition:true}})).error,'invalid_scope')
+  Object.assign(goal,{condition:true,everyMinutes:10080,watch:{id:'manpower',when:'full'}})
+  const row = await createSchedule(schedule,goal)
+  for (const extra of [{when:'eval'},{amount:NaN},{script:'gather'},{interval:1},{action:'gather'}]) {
+    assert.equal((await call('goal',{...args,...extra})).code,'invalid_arguments')
+  }
+  const notify = (previous='message') => notifySchedule(schedule,{event:'ready',goal,previous})
+  await notify('stale')
+  for (const patch of [{executionActive:true},{status:'paused'},{prompt:'copied'},
+    {deliveryFloorEndsAt:new Date(Date.now()+60000).toISOString()}]) {
+    schedule.row = {...row,...patch}
+    await notify()
+  }
+  assert.deepEqual(observations,[])
+  schedule.row = row
+  await notify()
+  assert.deepEqual(observations,[{id:goal.scheduleId,text:'Resource condition observed. Recheck live inventory.'}])
+  delete schedule.submit
+  assert.equal((await request({...preview,draft:{strategy:spec.strategy,condition:true}})).error,'schedule_unavailable')
+})
+
 test('a single strategy ends on its verified turn only, and the same session resumes without the skill',async () => {
   const {exec,goal,schedule,services} = fixture()
   const {agent} = exec

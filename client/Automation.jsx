@@ -4,11 +4,11 @@ import { Game } from './Controls.jsx'
 function initial() {
   const date = new Date(Date.now()+3600000)
   const at = new Date(date.getTime()-date.getTimezoneOffset()*60000).toISOString().slice(0,16)
-  return {strategy:'',once:false,minutes:15,at}
+  return {strategy:'',mode:'repeat',minutes:15,at}
 }
 
 function Editor({options,form,setForm,en}) {
-  const {strategy,once,minutes,at} = form
+  const {strategy,mode,minutes,at} = form
   const change = patch => setForm({...form,...patch})
   return <>
     <label className="kg-strategy">{en ? 'Game strategy' : '游戏策略'}
@@ -21,19 +21,23 @@ function Editor({options,form,setForm,en}) {
       '写下目标、偏好和停止条件。模型每轮读取存档，自主决定操作或等待。'}</small>
     <div className="kg-goal-grid">
       <label>{en ? 'Schedule' : '执行方式'}
-        <select value={once ? 'once' : 'repeat'} onChange={e => change({once:e.target.value === 'once'})}>
+        <select value={mode} onChange={e => change({mode:e.target.value})}>
           <option value="repeat">{en ? 'Repeat' : '定期执行'}</option>
           <option value="once">{en ? 'Run once' : '定时执行一次'}</option>
+          <option value="condition">{en ? 'Resource condition' : '资源条件'}</option>
         </select>
       </label>
-      {once ? <label>{en ? 'Local date and time' : '本地日期和时间'}
+      {mode === 'condition' ? <small>{en ? 'For example, send all hunters whenever catpower is full.' :
+        '例如「每次喵力满时，派出全部猎人打猎」。'}</small> : mode === 'once' ? <label>{en ? 'Local date and time' : '本地日期和时间'}
         <input type="datetime-local" required value={at} onChange={e => change({at:e.target.value})}/>
       </label> : <label>{en ? 'Interval (minutes)' : '执行间隔（分钟）'}
         <input type="number" min="1" max="10080" step="1" required value={minutes} onChange={e => change({minutes:e.target.value})}/>
       </label>}
     </div>
-    <small className="kg-muted">{en ? 'DSH uses the time above. Your strategy and game state will be shared with the model in a separate task session.' :
-      '实际调度以这里的时间为准。执行时，策略原文和游戏状态会发给独立任务会话中的模型。'}</small>
+    {mode === 'condition' && <p>{en ? 'The model sets one resource condition on the first turn. The game watches locally, even with the panel closed.' :
+      '创建后模型会先读取策略，设置一个资源条件。游戏在本地监测，关闭面板后也能运行。'}</p>}
+    <small className="kg-muted">{en ? 'Your strategy and game state will be shared with the model in a separate task session.' :
+      '执行时，策略原文和游戏状态会发给独立任务会话中的模型。'}</small>
   </>
 }
 
@@ -42,10 +46,16 @@ function Review({review,options,en}) {
   return <div className="kg-goal-review">
     <strong>{en ? 'Your strategy' : '游戏策略'}</strong>
     <div className="kg-strategy-text" tabIndex={0}>{strategy}</div>
-    <strong>{at ? new Date(at).toLocaleString()+(en ? ' · One turn' : ' · 仅执行一轮') :
+    <strong>{review.condition ? (en ? 'Resource condition' : '资源条件') :
+      at ? new Date(at).toLocaleString()+(en ? ' · One turn' : ' · 仅执行一轮') :
       en ? 'Every '+everyMinutes+' min' : '每 '+everyMinutes+' 分钟执行一轮'}</strong>
     <p>{en ? 'The model manages production, jobs, research, crafting, trade, faith and space in this save. It interprets your strategy and decides when to stop.' :
       '模型可管理当前存档的生产、岗位、科技、合成、贸易、信仰和太空发展。策略中的限制和停止条件由模型判断。'}</p>
+    {review.condition && <p>{en ?
+      'Wake now to set one watch, then each time it becomes true. DSH deliveries are at least 60 seconds apart. A weekly fallback may also wake the model. Active watches start the game in the background when DSH launches.' :
+      '立即唤醒模型设置一个条件，此后每次从不满足变为满足时唤醒。DSH 两次投递至少间隔 60 秒，另有每周一次备用唤醒。DSH 重启时会在后台启动游戏以继续监测。'}</p>}
+    <p>{en ? 'A single action can send all hunters, trade all or craft in bulk. This can spend all available inputs.' :
+      '允许全部打猎、全部交易和批量合成。一次批量点击计为一次操作，可能用尽相关资源。'}</p>
     <p>{en ? 'Review sales, stage changes, policies, sacrifices, rare resources, queues and resets here, one action at a time. Only you can answer game prompts.' :
       '出售、切换建筑阶段、政策、献祭、稀有资源支出、队列和重置等操作，需要你在「Agent 委托」逐次确认。游戏本身的弹窗仍由你处理。'}</p>
     <p>{at ? (en ? 'Up to '+maxActions+' actions, at most 15 minutes late.' :
@@ -102,6 +112,7 @@ function Decision({goal,en,busy,run}) {
 }
 
 const errors = {
+  condition_not_met:['资源条件已不满足，本次未执行。','The resource condition no longer holds. No action was taken.'],
   review_expired:['确认已失效，本次未执行。','Approval expired. No action was taken.'],
   quote_changed:['价格、对象或状态已变化，本次未执行。','The price, target or state changed. No action was taken.'],
   unavailable:['操作已不可用。','This action is no longer available.'],
@@ -133,9 +144,10 @@ export function Automation() {
   const reset = () => { setReview(); setForm(); setError(''); clearError() }
   function preview(e) {
     e.preventDefault()
-    const {strategy,once,at,minutes} = form
+    const {strategy,mode,at,minutes} = form
     if (!strategy.trim() || busy) return
-    const draft = once ? {strategy,at:new Date(at).toISOString()} : {strategy,everyMinutes:Number(minutes)}
+    const draft = mode === 'condition' ? {strategy,condition:true} :
+      mode === 'once' ? {strategy,at:new Date(at).toISOString()} : {strategy,everyMinutes:Number(minutes)}
     run({op:'previewAutomation',draft})
   }
   async function run(cmd) {
