@@ -459,18 +459,20 @@ export function boot(source, { save, language = 'zh', startup = true, bulletins,
         resumeAfterPrompt()
       }
     },
-    serialize() {
+    serialize({portable = false} = {}) {
       if (g.currentSaveIsBroken) throw new Error('存档损坏，已停止写入')
-      g.save()
-      return storage[saveKey]
+      const data = g.save()
+      // Web saveExport serializes the full object. Its localStorage writer
+      // drops null fields and can use a different compression format.
+      return portable ? g.compressLZData(JSON.stringify(data)) : storage[saveKey]
     },
-    checkpoint() {
+    checkpoint(options) {
       // Backing up a future replacement must neither count as a save nor
       // postpone the next autosave if the replacement is cancelled or fails.
       const { ticksBeforeSave } = g
       const { saved } = signals
       const previous = storage[saveKey]
-      try { return this.serialize() }
+      try { return this.serialize(options) }
       finally {
         g.ticksBeforeSave = ticksBeforeSave
         signals.saved = saved
@@ -478,7 +480,7 @@ export function boot(source, { save, language = 'zh', startup = true, bulletins,
         else storage[saveKey] = previous
       }
     },
-    exportSave() { return g.compressLZData(JSON.stringify(g.save())) },
+    exportSave() { return this.serialize({portable:true}) },
     dispose() { bulletinEpoch++; cancelQuote(); for (const id of timers) stop(id) }
   }
 }

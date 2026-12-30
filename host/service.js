@@ -10,6 +10,7 @@ export const endpoint = 'kittens/run'
 export function createService({ dir = dataDirectory(), source, workerFactory, onAutomation, getSchedule, onBindings } = {}) {
   let css, routes, worker, sequence = 0, closed = false
   let initialized, retry, syncing = Promise.resolve(), ready = false
+  let lastSync, changing, changedAgain
   const waiting = new Map()
   function fail(error) {
     for (const item of waiting.values()) item.reject(error)
@@ -49,6 +50,7 @@ export function createService({ dir = dataDirectory(), source, workerFactory, on
         routes = undefined
         initialized = undefined
         ready = false
+        lastSync = undefined
         syncing = Promise.resolve()
         clearTimeout(retry)
         worker = null
@@ -64,7 +66,7 @@ export function createService({ dir = dataDirectory(), source, workerFactory, on
   // DSH emits a global change signal without a task ID. Limit every read
   // to our validated bindings. Only live resource triggers need a running
   // game before the first panel opens.
-  // Capture each change immediately but apply results in notification order.
+  // Even overlapping reads must reach the single writer in order.
   async function syncSchedules() {
     if (!getSchedule || closed || !routes?.length) return
     const current = worker
@@ -76,7 +78,16 @@ export function createService({ dir = dataDirectory(), source, workerFactory, on
       if (schedule && rows.some(row => row.state === 'unavailable')) {
         retry = setTimeout(() => syncSchedules().catch(() => {}),5000).unref()
       }
-      if (current) return post('schedules',rows)
+      if (current) {
+        // Only skip an identical, successfully applied projection. Revisions,
+        // message IDs and admission floors participate even if status is equal.
+        const key = JSON.stringify(rows)
+        if (key === lastSync) return
+        lastSync = undefined
+        await post('schedules',rows)
+        if (current === worker) lastSync = key
+        return
+      }
       // While the game is closed, only update discovery in memory. The
       // single writer rechecks DSH before its first frame or tool call.
       routes = routes.map(goal => {
@@ -95,6 +106,23 @@ export function createService({ dir = dataDirectory(), source, workerFactory, on
       }
     })
     return syncing
+  }
+
+  // Read the first notification immediately. If more arrive before the
+  // refresh settles, read the latest state again before releasing writers.
+  function schedulesChanged() {
+    if (changing) {
+      changedAgain = true
+      return changing
+    }
+    return changing = (async () => {
+      try {
+        do {
+          changedAgain = false
+          await syncSchedules()
+        } while (changedAgain && !closed)
+      } finally { changing = undefined }
+    })()
   }
 
   function initialize() {
@@ -123,19 +151,20 @@ export function createService({ dir = dataDirectory(), source, workerFactory, on
       let barrier
       do {
         barrier = syncing
-        await barrier
-      } while (barrier !== syncing)
+        await Promise.all([barrier,changing])
+      } while (barrier !== syncing || changing)
     }
     const value = await post(op,payload)
     if (op === 'automation' && payload.command === 'bind') await syncSchedules()
     return value
   }
   const automation = (command, owner, args, delivery) => send('automation',{command,owner,args,delivery})
-  const panel = panelRequests(getSchedule,automation)
+  const panel = panelRequests(getSchedule,automation,syncSchedules)
   return {
     // Never expose these private adapters through ctx.kittens or a raw RPC.
     automation,
     syncSchedules,
+    schedulesChanged,
     async restoreSchedules() {
       if (!worker && !routes) {
         const record = await savedAutomation(dir)
@@ -172,7 +201,7 @@ export function createService({ dir = dataDirectory(), source, workerFactory, on
         if (cmd.op === 'stylesheet') {
           css ??= await readFile(new URL('../dist/client.css',import.meta.url),'utf8')
           result = {ok:true,value:css}
-        } else if (['automationOptions','previewAutomation','createAutomation'].includes(cmd.op)) {
+        } else if (['automationOptions','previewAutomation','createAutomation','editAutomation'].includes(cmd.op)) {
           if (cmd.clicks) await send('request',{...cmd,op:'clicks'})
           const delegation = await panel(cmd)
           const frame = await send('request',{...cmd,op:'state'})

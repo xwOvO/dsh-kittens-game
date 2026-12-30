@@ -137,9 +137,14 @@ async function firstVillage({s,g,web,ui,same,commands}) {
     return same(progress)
   }
   assert.deepEqual((await same(progress)).tabs,['Bonfire'])
+  // Opening and closing the plugin's own task panel must add no game clicks.
+  await ui.locator('footer').getByRole('button',{name:/Agent/}).click()
+  await ui.locator('dialog[open] .kg-modal-heading .kg-close').click()
+  await ui.locator('dialog[open]').waitFor({state:'hidden'})
   await web.evaluate(()=>{for(let i=0;i<130;i++)game.bldTab.children[0].domNode.click()})
   await ui.locator('[data-action=gather]').evaluate(el=>{for(let i=0;i<130;i++)el.click()})
   await until(()=>commands.filter(c=>c.op==='act' && c.id==='gather').length===130)
+  await same(progress)
   await tick(1)
   // The original tests Control/Command modifiers; Command also produces a
   // normal primary click on macOS rather than opening its context menu.
@@ -385,7 +390,7 @@ async function carriedCoins({g,web,ui,same,tab}) {
 
 async function hodlMarket({g,web,ui,same,tab}) {
   // Use the same cached quote in both offline pages and click the rendered
-  // controls. A different live feed must not change the UI or settlement.
+  // controls without contacting the price provider.
   await same(g => {
     g.calendar.cryptoPrice = 975
     g.server.bcoinPrice = 3210.12345

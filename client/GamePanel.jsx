@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState, useContext, useCallback, useMemo } from 'react'
-import { Game, Commands, External, Links, Log, Main, Prices, Resources, Tooltip, TooltipReader } from './Controls.jsx'
+import { Game, Commands, External, Links, Log, Main, Modal, Prices, Resources, Tooltip, TooltipReader } from './Controls.jsx'
 import { Automation } from './Automation.jsx'
 import { Cloud } from './Cloud.jsx'
 import { modifiers, useSession } from './useSession.js'
@@ -85,31 +85,6 @@ function Header({ open, cloud }) {
       </a>}
     </Links></div>
   </header>
-}
-
-function Modal({ title, close, cancel = close, visualOnly, textInput, children }) {
-  const { state, error, clearError } = useContext(Game)
-  const ref = useRef(null)
-  useEffect(() => {
-    const dialog = ref.current
-    dialog.showModal()
-    // React's autoFocus runs while the dialog is still closed.
-    if (textInput?.current) {
-      textInput.current.focus()
-      textInput.current.select()
-    }
-    return () => dialog.close()
-  }, [textInput])
-  const dismiss = fn => {
-    if (visualOnly) ref.current?.close()
-    fn()
-  }
-  return <dialog ref={ref} className="kg-modal" data-game-ui-only={visualOnly ? '' : undefined}
-    onCancel={e => { e.preventDefault(); dismiss(cancel) }} aria-label={title}>
-    <div className="kg-modal-heading"><strong>{title}</strong><button onClick={() => dismiss(close)}>{state.labels['ui.close']}</button></div>
-    {children}
-    {error && <div role="alert" className="kg-negative">{error} <button onClick={clearError}>×</button></div>}
-  </dialog>
 }
 
 function BatchSize({ value, change }) {
@@ -276,7 +251,7 @@ function Options({ theme, setHostTheme, close, cancel }) {
         {flags(true)}
         <div><label><BatchSize value={opts.batchSize} change={n => update('batchSize',n)}/> {l['ui.option.batch.size']}</label></div>
         <div><button className="kg-relock" onClick={() => update('relockSchemes',true)}>{l['ui.option.scheme.relock']}</button></div>
-        {typeof opts.onlineBulletin === 'boolean' && <label>
+        {typeof opts.onlineBulletin === 'boolean' && <label data-game-ui-only="">
           <input type="checkbox" checked={opts.onlineBulletin} onChange={e => update('onlineBulletin',e.target.checked)}/>
           {en ? 'Sync the official bulletin for the Silent Hills badge (anonymous read from kittensgame.com)'
             : '同步官网公告，用于判定 Silent Hills 徽章（匿名读取 kittensgame.com）'}
@@ -320,7 +295,7 @@ function Proposal() {
     <b>Agent · {p.label}</b>
     <div>{p.reason}</div><Prices prices={p.prices}/>
     <div className="kg-actions">
-      <button onClick={() => review(false)}>{chinese(state.language) ? '驳回' : 'Reject'}</button>
+      <button data-game-ui-only="" onClick={() => review(false)}>{chinese(state.language) ? '驳回' : 'Reject'}</button>
       <button onClick={() => review(true)}>{chinese(state.language) ? '执行一次' : 'Run once'}</button>
     </div>
   </div>
@@ -473,7 +448,8 @@ export function GamePanel({ request, css }) {
           <Resources/><React.Fragment key={state.pageGeneration}><Main/><Log centered={centered} center={center}/></React.Fragment>
         </div>
         <footer><Links>
-          {state.automation && <button data-game-ui-only="" onClick={() => dialog('automation')}>{state.automation.title}</button>}
+          {state.automation && <button data-game-ui-only="" className={state.automation.pending && 'kg-pending'}
+            title={state.automation.pending} onClick={() => dialog('automation')}>Agent</button>}
           <External href="https://wiki.kittensgame.com/">wiki</External>
           <External href="https://discord.gg/2arBf9K">Discord</External>
           <button onClick={() => dialog('credits')}>credits</button>
@@ -484,9 +460,7 @@ export function GamePanel({ request, css }) {
           visualOnly close={endReader}><TooltipReader id={target.id}/></Modal>}
         {modal === 'options' && <Options theme={activeTheme} setHostTheme={setHostTheme} close={() => dialog('')} cancel={() => dialog('', false)}/>}
         {state.prompt ? <Prompt key={state.prompt.id}/> :
-          modal === 'automation' ? state.automation && <Modal title={state.automation.title} close={() => dialog('')} visualOnly>
-            <Automation key={state.generation}/>
-          </Modal> :
+          modal === 'automation' ? state.automation && <Automation key={state.generation} close={() => dialog('')}/> :
           modal && modal !== 'cloud' && modal !== 'options' && <Modal title={modal === 'app' ? state.labels['menu.getTheApp'] : 'Kittens Game'} close={() => dialog('')}>
             {modal === 'app' ? <Links>
               <External href="https://play.google.com/store/apps/details?id=com.nuclearunicorn.kittensgame">Android</External>

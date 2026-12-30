@@ -23,7 +23,7 @@ const catalogs = ['buildings','tech','upgrades','craft','job','policies','perks'
   'zigguratUpgrades','transcendenceUpgrades','pacts','spaceMission','spaceBuilding','chronoforge','voidSpace','challenge']
 const definitions = {
   kittens_inspect: {
-    description:'Read skill kittens-game. Start with just goalId for player strategy and live state. Use guide for a playbook, catalog for IDs, target for one button and its side controls, tab for choices.',
+    description:'Read skill kittens-game. Start with just goalId for strategy, inventory and quick actions. Use tab (including Bonfire) for all page choices, target for one button and side controls, resource for a production report, catalog for IDs, guide for a playbook.',
     required:['goalId'],
     properties:{tab:{type:'string',enum:tabs},catalog:{type:'string',enum:catalogs},target:id,goalId,
       guide:{type:'string',enum:guides,description:'Read this chapter with just goalId.'},
@@ -82,7 +82,7 @@ async function dispatch(ctx,send,name,args,exec,onSingleTurn,active) {
   const goal = await send('get',owner,{goalId:args.goalId})
   const delivery = await deliveryFor(schedule,{...goal,owner},exec)
   exec.signal.throwIfAborted()
-  check(!active || active(exec.agent,args.goalId),'scheduled_turn_required')
+  check(!active || active(exec.agent,args.goalId,delivery),'scheduled_turn_required')
   if (goal.noticeVersion >= 4 && goal.at) onSingleTurn?.(exec.agent,owner,goal.id,delivery)
   if (name === 'kittens_inspect') {
     if (![5,6].includes(goal.noticeVersion)) {
@@ -137,7 +137,7 @@ function researchPage({snapshot,tab,village,resources,choices,ticksPerSecond}) {
     }))}
 }
 
-function modelResult(result,{operation,tab,target,catalog}) {
+function modelResult(result,{operation,tab,target,catalog,resource,queueSource}) {
   const current = result.goal || result
   if (current.noticeVersion >= 4) {
     const {id,strategy,at,everyMinutes,status,used,maxActions,round,last} = current
@@ -151,16 +151,20 @@ function modelResult(result,{operation,tab,target,catalog}) {
     if (operation === 'status') return goal.gameplay ? {...goal,strategy} : {...goal,strategy,last}
     if (operation) return goal
     if (result.choices) {
-      if (!tab && !target && !catalog) goal.strategy = strategy
+      if (!tab && !target && !catalog && !resource && !queueSource) goal.strategy = strategy
       const {snapshot,calendar,village,resources,choices,ticksPerSecond,tabs,blocked} = result
       // Catalog and focused lookups can otherwise repeat a whole late-game
       // inventory for every ingredient or disabled prerequisite.
       if (goal.gameplay && catalog && !target && !tab) return {goal,catalog:result.catalog,blocked}
+      if (goal.gameplay && resource && !target && !tab && !queueSource) {
+        return {goal,blocked,calendar,ticksPerSecond,resource:result.resource,
+          resources:resources.filter(r => r.id === resource)}
+      }
       const extra = {}
       if (goal.gameplay) for (const key of ['world','resource','census','engineers','trade','religion','space','time',
         'challenges','reserves','reports','queue']) extra[key] = result[key]
       if (goal.gameplay && target) {
-        const relevant = new Set(['catnip',result.target?.id?.split(':')[1]])
+        const relevant = new Set(['catnip',resource,result.target?.id?.split(':')[1]])
         if (goal.watch) relevant.add(goal.watch.id)
         for (const item of [result.target,...choices]) {
           for (const price of item?.prices ?? []) relevant.add(price.id)
@@ -168,7 +172,7 @@ function modelResult(result,{operation,tab,target,catalog}) {
         }
         extra.resources = resources.filter(r => relevant.has(r.id))
       }
-      return {goal,snapshot,calendar,village,resources,choices,ticksPerSecond,tabs,blocked,...extra,
+      return {goal,snapshot,calendar,village,resources,choices,ticksPerSecond,tabs:target && goal.gameplay ? undefined : tabs,blocked,...extra,
         tab:result.tab,target:result.target,catalog:result.catalog}
     }
     const {snapshot,...receipt} = result
@@ -194,7 +198,7 @@ function modelResult(result,{operation,tab,target,catalog}) {
 
 // Native definitions use plain JSON Schema, keeping the installed plugin
 // independent of a second, potentially incompatible copy of the DSH runtime.
-export function gameTools(ctx,send,onSingleTurn,active) {
+export function gameTools(ctx,send,onSingleTurn,active,enter) {
   return Object.entries(definitions).map(([name,{description,properties,required = []}]) => {
     const parameters = {type:'object',properties,required,additionalProperties:false}
     return {
@@ -205,6 +209,11 @@ export function gameTools(ctx,send,onSingleTurn,active) {
         try {
           check(valid(parameters,args), 'invalid_arguments')
           check(!active || active(exec.agent,args.goalId),'scheduled_turn_required')
+          if (enter && !args.guide) {
+            const admitted = await enter(exec.signal)
+            exec.signal.throwIfAborted()
+            check(admitted && active(exec.agent,args.goalId),'scheduled_turn_required')
+          }
           const result = await dispatch(ctx,send,name,args,exec,onSingleTurn,active)
           // Drop optional undefined properties before the host JSON boundary.
           return JSON.parse(JSON.stringify({ok:true,result:modelResult(result,args)}))

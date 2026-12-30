@@ -27,7 +27,7 @@ npm run dev
 
 其他插件可通过 `ctx.kittens.inspect(tab)` 读取状态，用 `ctx.kittens.propose(...)` 提议操作。只有用户确认后才会执行。
 
-Agent 通过 [Skill](./skills/kittens-game/SKILL.md) 学习使用 `kittens_inspect`、`kittens_act` 和 `kittens_goal`。新增动作或目标前请阅读 [DSH 委托接口与扩展指南](./docs/dsh-automation.md)。创建入口位于 [游戏面板](./client/Automation.jsx)，由 [宿主](./host/panel.js) 处理预览和授权。[投递识别](./host/intent.js) 只接受已绑定任务的宿主消息，普通对话不得加载工具。
+Agent 通过 [Skill](./skills/kittens-game/SKILL.md) 学习使用 `kittens_inspect`、`kittens_act` 和 `kittens_goal`。新增动作或目标前请阅读 [Agent 委托指南](./docs/dsh-automation.md)。创建入口位于 [游戏面板](./client/Automation.jsx)，由 [宿主](./host/panel.js) 处理预览和授权。[投递识别](./host/intent.js) 只接受已绑定任务的宿主消息，普通对话不得加载工具。
 
 ## 测试
 

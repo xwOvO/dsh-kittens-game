@@ -1,5 +1,6 @@
+import { snapshotLifetime } from '../engine/agent.js'
 import { bundledSkill, gameTools } from './tools.js'
-import { instruction } from './schedule.js'
+import { instruction, updatedSchedule } from './schedule.js'
 
 // Never inspect chat content, including a user's copy of a real reminder.
 // A mixed schedule batch belongs to the host, not to the game.
@@ -8,7 +9,7 @@ function gameDelivery(message,owner,bindings) {
   const parts = message.content
   if (!Array.isArray(parts) || parts.length !== 1 || parts[0]?.type !== 'text') return
   const text = parts[0].text
-  if (typeof text !== 'string' || !text.includes('Kittens goal ')) return
+  if (typeof text !== 'string' || text.startsWith('[SCHEDULE CHANGE]') || !text.includes('Kittens goal ')) return
   try {
     const batch = /^reminders_json: (.+)$/m.exec(text)
     const reminders = batch ? JSON.parse(batch[1]) : [{
@@ -25,6 +26,26 @@ function gameDelivery(message,owner,bindings) {
 
 export function gameMessage(...args) {
   return !!gameDelivery(...args)
+}
+
+// A pause followed by resume leaves two updates beside the next reminder.
+// Never remove inbox items, accept two deliveries or mix tasks or user input.
+function gameTurn(inbox,owner,bindings) {
+  let reminder, updated
+  for (const message of [...(inbox?.nextStep ?? []),...(inbox?.nextTurn ?? [])]) {
+    if (message?.source?.kind !== 'schedule') return
+    const id = updatedSchedule(message)
+    if (id) {
+      if (updated && updated !== id) return
+      updated = id
+    } else {
+      if (reminder) return
+      reminder = message
+    }
+  }
+  if (!reminder) return
+  const goal = gameDelivery(reminder,owner,bindings)
+  if (goal && (!updated || updated === goal.scheduleId)) return {goal,messageId:reminder.id}
 }
 
 // Select a temporary execution host on this Agent only. Filtering the actual
@@ -44,10 +65,57 @@ function gameHost(agent,allowed) {
   }
 }
 
+// Give each verified game turn a chance to inspect, decide and act before the
+// next one reads the same save. This is not a grant: dispatch must still check
+// the live turn, receipt, quote and permissions after waiting. A stalled model
+// loses its place after the lifetime of an unused quote.
+function gameTurns() {
+  const pending = new Map()
+  let current, timer
+  function take(turn) {
+    current = turn
+    clearTimeout(timer)
+    timer = setTimeout(() => leave(turn),snapshotLifetime).unref()
+  }
+  function leave(turn) {
+    for (const settle of pending.get(turn) ?? []) settle(false)
+    if (current !== turn) return
+    clearTimeout(timer)
+    current = undefined
+    const next = pending.keys().next().value
+    if (next) {
+      take(next)
+      for (const settle of pending.get(next)) settle(true)
+    }
+  }
+  function enter(turn,signal) {
+    signal.throwIfAborted()
+    if (!current || current === turn) {
+      take(turn)
+      return true
+    }
+    return new Promise(resolve => {
+      const calls = pending.get(turn) ?? new Set()
+      pending.set(turn,calls)
+      const abort = () => settle(false)
+      const settle = admitted => {
+        signal.removeEventListener('abort',abort)
+        calls.delete(settle)
+        if (!calls.size) pending.delete(turn)
+        resolve(admitted)
+      }
+      calls.add(settle)
+      signal.addEventListener('abort',abort,{once:true})
+    })
+  }
+  return {enter,leave}
+}
+
 export function enableGameTurns(ctx,send,bindings) {
   if (!ctx.tools.include || !ctx.tools.getRegistration || !ctx.tools.get || !ctx.tools.setHosts ||
       !ctx.tools.guard || !ctx.agentPresets.composedPreset) return false
   const active = new Map()
+  const queue = gameTurns()
   ctx.tools.include({
     get: (name,agent) => active.get(agent)?.tools.find(t => t.name === name),
     getAll: agent => active.get(agent)?.tools ?? []
@@ -56,6 +124,7 @@ export function enableGameTurns(ctx,send,bindings) {
     const turn = active.get(agent)
     if (!turn) return
     active.delete(agent)
+    queue.leave(turn)
     for (const remove of turn.remove.reverse()) {
       try { remove() } catch { ctx.logger.warn('Kittens · 清理本轮工具时出错。') }
     }
@@ -72,16 +141,16 @@ export function enableGameTurns(ctx,send,bindings) {
     if (event.type === 'turn/end') return release(agent,true)
     release(agent)
     if (agent.options?.subagentDepth || session.header?.delegationDepth) return
-    if (agent.inbox?.nextTurn?.length && agent.inbox?.nextStep?.length) return
-    const queue = agent.inbox?.nextTurn?.length ? agent.inbox.nextTurn : agent.inbox?.nextStep
-    const goal = queue?.length === 1 && gameDelivery(queue[0],session.id,bindings)
-    if (!goal) return
-    const turn = {remove:[],goalId:goal.id,messageId:queue[0].id,tools:[],ready:false}
+    const delivery = gameTurn(agent.inbox,session.id,bindings)
+    if (!delivery) return
+    const {goal,messageId} = delivery
+    const turn = {remove:[],goalId:goal.id,messageId,tools:[],ready:false}
     const allowed = new Map()
     // Revoke without restoring the normal tool set to a game turn that
     // may still be running. Only turn/end or disposal lifts the guard.
     turn.revoke = () => {
       turn.ready = false
+      queue.leave(turn)
       turn.single = undefined
       turn.tools = []
       allowed.clear()
@@ -103,7 +172,9 @@ export function enableGameTurns(ctx,send,bindings) {
       const skill = ctx.tools.getRegistration('skill',agent)
       if (!skill || !['standard','ptc'].includes(ctx.agentPresets.composedPreset(agent.ctx))) return
       const tools = gameTools(ctx,send,(_agent,_owner,_id,delivery) => { turn.single = delivery },
-        (caller,id) => caller === agent && active.get(agent) === turn && id === goal.id && turn.ready)
+        (caller,id,proof) => caller === agent && active.get(agent) === turn && id === goal.id &&
+          turn.ready && (!proof || proof.messageId === turn.messageId),
+        signal => queue.enter(turn,signal))
       if (tools.some(t => ctx.tools.getRegistration(t.name,agent))) return
       turn.tools = tools
       for (const t of [skill,...tools]) {

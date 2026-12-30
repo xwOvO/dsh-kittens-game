@@ -181,7 +181,7 @@
   display:flex; justify-content:space-between; border-bottom:1px solid var(--kg-rule); margin-bottom:7px;
 }
 .kg-root .kg-cloud-title button { color:var(--kg-muted); padding:0 4px; }
-.kg-root .kg-cloud fieldset { border:0; margin:0; padding:0; min-width:0; }
+.kg-root :is(.kg-cloud,.kg-goal) fieldset { border:0; margin:0; padding:0; min-width:0; }
 .kg-root .kg-cloud fieldset :is(a,button) { text-decoration:underline; white-space:nowrap; }
 .kg-root .kg-cloud table { width:100%; font:inherit; border-collapse:collapse; color:inherit; }
 .kg-root .kg-cloud :is(th,td) { padding:0 5px 0 0; text-align:left; border:0; }
@@ -590,6 +590,7 @@
 .kg-root .kg-slot button { margin-left:4px; text-decoration:underline; }
 .kg-root .kg-slot[data-limited=true] { color:var(--kg-danger); }
 .kg-root footer { position: absolute; right: 6px; bottom: 9px; background-color: var(--kg-bg); }
+.kg-root footer .kg-pending::after { content:" ●"; font-size:9px; color:var(--kg-signal); }
 .kg-root .kg-tooltip {
   position: absolute;
   max-height: calc(100% - 12px);
@@ -658,19 +659,6 @@
 .kg-root .kg-connect .kg-directory { display: block; padding: 8px 10px; border: 1px solid var(--kg-rule); font-size: 13px; user-select: all; }
 .kg-root .kg-connect a { user-select: text; }
 .kg-root .kg-standard { padding: 4px 14px; border: 1px solid var(--kg-rule); border-radius: 3px; }
-.kg-root .kg-goal { font:14px/1.5 var(--kg-btn-font); }
-.kg-root .kg-goal fieldset { margin:0; padding:0; min-width:0; border:0; }
-.kg-root .kg-modal .kg-strategy textarea { display:block; min-height:6em; margin:6px 0; padding:8px; font:inherit; }
-.kg-root .kg-strategy-text { white-space:pre-wrap; overflow-wrap:anywhere; overflow:auto; max-height:25vh; margin:8px 0 16px; padding:10px; border:1px solid var(--kg-rule); }
-.kg-root .kg-goal .kg-pair p { overflow-wrap:anywhere; min-width:0; }
-.kg-root .kg-goal-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,205px),1fr)); gap:12px 18px; margin:14px 0; }
-.kg-root .kg-goal-grid label { display:grid; gap:4px; align-content:start; }
-.kg-root .kg-goal-grid :is(input,select) { min-width:0; width:100%; height:32px; }
-.kg-root .kg-goal .kg-actions { margin-bottom:0; }
-.kg-root .kg-goal .kg-actions:first-child { margin:0 0 14px; }
-.kg-root .kg-goal .kg-actions button:first-child { border-color:var(--kg-active); }
-.kg-root .kg-goal .kg-pair { align-items:center; flex-wrap:wrap; }
-.kg-root .kg-goal .kg-pair .kg-actions { margin:0 0 6px; }
 .kg-root .kg-modal p { white-space: pre-line; margin-block: 12px; }
 .kg-root .kg-modal textarea { width: 100%; resize: vertical; min-height: 175px; font: 12px/1.5 monospace; }
 .kg-root .kg-error { position: absolute; background: var(--kg-surface); padding: 10px; border: 1px solid var(--kg-danger); bottom: 25px; left: 20px; max-width: 90%; z-index: 10; }
@@ -894,5 +882,52 @@
   & .kg-msg[data-tone=urgent] { font-weight:700;text-decoration:underline dotted; }
 }
 
-.kg-root .kg-decision { flex:1 0 100%; overflow-wrap:anywhere; margin:4px 0 10px; padding:10px; border:1px solid var(--kg-active); }
-.kg-root .kg-goal .kg-decision .kg-actions { margin:8px 0 0; flex-wrap:wrap; }
+/* The Agent dialog keeps its heading and actions visible while the task
+   list, form or permission details scroll independently. */
+.kg-root .kg-modal.kg-goal {
+  --kg-rule:color-mix(in srgb,var(--kg-ink) 20%,transparent);
+  padding:0; overflow:hidden; background:var(--kg-bg); font:14px/1.5 var(--kg-btn-font);
+  &[open], & form { display:flex; flex-direction:column; min-height:0; }
+  &::backdrop { background:#0004; }
+  &.kg-goal-list { width:min(720px,94%); height:450px; }
+  &.kg-goal-editor { width:min(448px,94%); }
+  & .kg-actions { margin:0 0 0 auto; gap:6px; justify-content:end; }
+  & .kg-modal-heading, & .kg-task-footer { margin:0; padding:16px; gap:10px; align-items:center; }
+  & .kg-modal-heading strong { font:600 20px var(--kg-btn-font); margin-right:auto; outline:none; }
+  & button:not(.kg-standard) {
+    display:inline-flex; gap:5px; align-items:center; padding:0 10px; min-height:32px; font-size:13px; text-decoration:none;
+  }
+  & button.kg-close { padding:6px; margin-right:-6px; color:var(--kg-muted); }
+  & button:hover, & button[aria-pressed=true] { background:var(--kg-hover); color:var(--kg-ad-hover-ink,var(--kg-ink)); }
+  & button.kg-task-primary { padding:0 12px; background:var(--kg-active); color:var(--kg-bg); }
+  & .kg-task-primary:disabled { opacity:.42; }
+  & .kg-task-primary:focus-visible { outline-color:var(--kg-bg); outline-offset:-3px; }
+  & .kg-task-body { overflow:auto; padding:6px 16px 18px; }
+  & > [role=alert] { padding:10px 16px; }
+  & .kg-task-filters { display:flex; gap:8px; padding:0 16px 8px; }
+  & .kg-task-filters button { min-height:28px; }
+  &.kg-goal-list .kg-task-body { flex:1; padding-block:0; }
+  & .kg-task-empty { display:grid; place-content:center; justify-items:center; gap:20px; min-height:100%; }
+  & article { padding:14px 0; }
+  & .kg-pair { flex-wrap:wrap; align-items:start; }
+  & .kg-task-summary { flex:1 1 230px; }
+  & .kg-task-summary strong { margin-right:10px; font-size:15px; }
+  & [data-status=active] { color:var(--kg-running); }
+  & article p { margin:5px 0; font-size:13px; }
+  & .kg-decision, & .kg-strategy-text { margin-top:10px; padding:10px; border:1px solid var(--kg-rule); }
+  & .kg-decision > small { display:block; margin:4px 0; }
+  & fieldset > label { display:grid; gap:10px; margin-bottom:20px; }
+  & fieldset :is(input,textarea,select) { font:inherit; border-radius:0; min-width:0; }
+  & fieldset > label :is(input,textarea) {
+    width:100%; padding:6px 10px;
+    &:not(:focus) { background:color-mix(in srgb,var(--kg-ink) 3%,var(--kg-bg)); }
+    &:focus-visible { outline:1px solid var(--kg-active); outline-offset:-1px; }
+  }
+  & fieldset > label textarea { min-height:112px; padding:10px 12px; line-height:1.6; }
+  & .kg-schedule { margin:10px 0; border:1px solid var(--kg-rule); }
+  & .kg-schedule :is(label,small) { display:flex; flex-wrap:wrap; align-items:center; padding:8px 12px; }
+  & .kg-schedule label + *, & .kg-task-footer { border-top:1px solid var(--kg-rule); }
+  & .kg-schedule :is(select,input) { margin-left:auto; font-size:13px; text-align:right; border:0; min-height:32px; }
+  & .kg-task-title, & .kg-strategy-text { margin-bottom:16px; }
+  & .kg-strategy-text { white-space:pre-wrap; overflow:auto; max-height:25vh; }
+}

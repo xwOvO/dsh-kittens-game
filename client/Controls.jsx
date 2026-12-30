@@ -13,6 +13,40 @@ const intent = ({checked, quantity, selection, stage}) => ({
   ...(stage !== undefined && {stage})
 })
 
+export function Modal({ title, close, cancel = close, visualOnly, textInput, children, className = '', actions, iconClose }) {
+  const { state, error, clearError } = useContext(Game)
+  const ref = useRef(null)
+  useEffect(() => {
+    const dialog = ref.current
+    dialog.showModal()
+    // React's autoFocus runs while the dialog is still closed.
+    if (textInput?.current) {
+      textInput.current.focus()
+      textInput.current.select()
+    }
+    return () => dialog.close()
+  }, [textInput])
+  const dismiss = fn => {
+    if (visualOnly) ref.current?.close()
+    fn()
+  }
+  const closeLabel = state.labels['ui.close']
+  return <dialog ref={ref} className={('kg-modal '+className).trim()} data-game-ui-only={visualOnly ? '' : undefined}
+    onCancel={e => { e.preventDefault(); dismiss(cancel) }} aria-label={title}>
+    <div className="kg-modal-heading">
+      <strong tabIndex={iconClose ? -1 : undefined}>{title}</strong>
+      {actions}
+      <button className={iconClose ? 'kg-close' : undefined} onClick={() => dismiss(close)} aria-label={closeLabel}>
+        {iconClose ? <svg aria-hidden="true" width="18" height="18" viewBox="0 0 18 18">
+          <path d="M3 3l12 12M15 3L3 15" fill="none" stroke="currentColor" strokeWidth="1.3"/>
+        </svg> : closeLabel}
+      </button>
+    </div>
+    {children}
+    {error && <div role="alert" className="kg-negative">{error} <button onClick={clearError}>×</button></div>}
+  </dialog>
+}
+
 export function Links({ children, separator = ' | ', wrap = false }) {
   const Item = wrap ? 'span' : React.Fragment
   return React.Children.toArray(children).map((child, i) =>

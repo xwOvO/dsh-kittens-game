@@ -1,6 +1,7 @@
 import { catalog } from './catalog.js'
 import { identity } from './census.js'
 import { buildingStage, describeQueue, plain } from './adapter.js'
+import { taskPrefix } from './agent.js'
 import { setChecked } from './definitions.js'
 import { resourceDetail, craftDetail, calendarDetail, pollutionNotice, toolbarDetail } from './details.js'
 
@@ -309,7 +310,7 @@ export function snapshot(runtime, view = {}) {
 // snapshots and the private Worker protocol out of browser frames.
 const goalLabels = {
   ended:['本轮已结束','Turn ended'],
-  active:['已授权','Authorized'], completed:['已完成','Completed'], cancelled:['已取消','Cancelled'],
+  active:['已开启','Active'], completed:['已完成','Completed'], cancelled:['已取消','Cancelled'],
   paused:['已暂停','Paused'], offline:['调度暂不可用，已暂停执行','Scheduler unavailable, execution suspended'],
   deleted:['DSH 任务已删除，授权已撤销','DSH task deleted, authorization revoked'],
   changed:['DSH 任务已变更，授权已撤销','DSH task changed, authorization revoked'],
@@ -317,18 +318,14 @@ const goalLabels = {
   budget_exhausted:['已用完操作额度','Action limit reached'],
   stage_changed:['建筑阶段已变化','Building stage changed'], uncertain:['请先核对存档','Check the save before retrying']
 }
-export function automationPanel({language,g},goals,reviews = new Map()) {
+export function automationPanel({language,g},{goals,reviews,schedules}) {
   const zh = ['zh','zht'].includes(language)
-  const count = goals.filter(g => g.status === 'active').length
-  const paused = goals.filter(g => g.status === 'paused' || g.status === 'offline').length
   const date = time => new Date(time).toLocaleString(zh ? 'zh-CN' : 'en')
   return {
-    title:(zh ? 'Agent 委托' : 'Agent tasks') + ' · ' + count + (paused ? (zh ? ' · 暂停 ' : ' · Paused ')+paused : '') +
-      (reviews.size ? (zh ? ' · 待确认 ' : ' · Review ')+reviews.size : ''),
-    cancel:zh ? '取消委托' : 'Cancel',
-    hint:zh ? '可在 DSH 自动化任务中暂停或恢复。删除任务会撤销委托。' :
-      'Pause or resume in DSH Automations. Deleting the task revokes authorization.',
-    rows:goals.map(({id,allow,targetValue,status,used,maxActions,last,at,everyMinutes,noticeVersion,strategy,condition,watch,fired}) => {
+    title:zh ? 'Agent 委托' : 'Agent tasks',
+    pending:reviews.size ? (zh ? '待确认操作 · ' : 'Pending approvals · ')+reviews.size : undefined,
+    rows:goals.map(goal => {
+      const {id,title:taskTitle,allow,targetValue,status,used,maxActions,last,at,everyMinutes,noticeVersion,strategy,condition,watch,fired} = goal
       let interval = zh ? '每 ' + everyMinutes + ' 分钟' : 'Every ' + everyMinutes + ' min'
       if (condition) {
         interval = zh ? '资源条件' : 'Resource condition'
@@ -343,14 +340,16 @@ export function automationPanel({language,g},goals,reviews = new Map()) {
       const summary = strategy?.trim().replace(/\s+/g,' ')
       const name = summary ? summary.slice(0,60) + (summary.length > 60 ? '…' : '') :
         allow[0].label + (targetValue ? ' ≥ ' + targetValue : '')
-      const title = name + ' · ' + goalLabels[status][zh ? 0 : 1]
+      const title = taskTitle ? taskTitle.slice(taskPrefix.length) : name
       const limit = (zh ? '操作 ' : 'Actions ') + used + ' / ' + maxActions
       const change = last ? '\n' + date(last.time) + ' · ' + last.label + ' × ' + (last.batch || last.count) : ''
       const legacy = status === 'active' && ![3,4,5,6].includes(noticeVersion) ? (zh ?
         '\n旧版委托 · 如原会话无法恢复，请取消后重新创建。' :
         '\nLegacy task · If its session cannot resume, cancel and recreate it.') : ''
-      const task = strategy ? ' · Kittens · ' + id.slice(0,8) : ''
-      return {id,status,title,review:reviews.get(id)?.panel,details:(at ? date(at) : interval) + ' · ' + limit + task + change + legacy}
+      const task = strategy && !taskTitle ? ' · Kittens · ' + id.slice(0,8) : ''
+      const details = (taskTitle ? name + '\n' : '') + (at ? date(at) : interval) + ' · ' + limit + task + change + legacy
+      const canPause = status === 'active' && schedules.get(goal)?.state !== 'ended'
+      return {id,status,title,label:goalLabels[status][zh ? 0 : 1],canPause,review:reviews.get(id)?.panel,details}
     })
   }
 }

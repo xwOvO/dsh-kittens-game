@@ -1,14 +1,13 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { gameplay, receiptLabel, validatePlay } from './gameplay.js'
 import { plain } from './adapter.js'
-import { actionQuote, bindingStatus, blocked, boundStatuses, check, describeAction, GameError, inspectGame, isBound,
-  researchActions, validateAction } from './agent.js'
+import { actionQuote, bindingStatus, blocked, boundStatuses, check, describeAction, GameError, inspectGame, isBound, snapshotLifetime,
+  researchActions, taskBindings, taskTitle, validateAction } from './agent.js'
 
 const maxGoals = 8
 const maxSnapshots = 32
 const maxSteps = 20
 const strategyLimits = {maxLength:4000,maxSteps,maxActions:200}
-const snapshotLifetime = 120_000
 const grace = 15 * 60_000
 
 function resourceLimit(g, rule) {
@@ -138,7 +137,7 @@ function status(g, goal, now) {
   if (goal.used >= goal.maxActions) return 'budget_exhausted'
 }
 
-function publicGoal({owner, pending, run, fired, ...goal},delivery) {
+function publicGoal({owner, pending, run, fired, title, ...goal},delivery) {
   if (goal.noticeVersion >= 4 && delivery && run?.time !== delivery.time) run = {time:delivery.time,used:0}
   if (run) goal.round = {
     time:run.time, used:run.used, limit:maxSteps, remaining:Math.min(maxSteps-run.used,goal.maxActions-goal.used),
@@ -230,6 +229,7 @@ function restored(g, data) {
         (!run || identifier(run.messageId) && Number.isSafeInteger(run.time) && Number.isSafeInteger(run.used) &&
           run.used >= 0 && run.used <= maxSteps && run.used <= used), 'invalid_goal')
       const goal = {...restoredScope(g,row),noticeVersion,owner,id,scheduleId,used,status:row.pending ? 'uncertain' : row.status}
+      if (noticeVersion >= 4 && row.title && taskTitle(row.title) === row.title) goal.title = row.title
       if (identifier(row.revokedMessageId)) goal.revokedMessageId = row.revokedMessageId
       if (row.pending) goal.pending = true
       if (noticeVersion >= 5) {
@@ -291,8 +291,12 @@ export class Automation {
   }
 
   checkpoint() {
+    // Persist the grant and game together without moving Web's next autosave.
+    const {g} = this.session.runtime
+    const {ticksBeforeSave} = g
     try { this.session.save(undefined,'manual') }
     catch (cause) { throw new GameError('save_failed',{cause}) }
+    finally { g.ticksBeforeSave = ticksBeforeSave }
   }
 
   invalidate(goal) {
@@ -360,10 +364,26 @@ export class Automation {
     return publicGoal(goal)
   }
 
-  stop(id, generation) {
+  panelGoal(id, generation) {
     const goal = this.goals.find(row => row.id === id)
-    check(generation === this.session.generation && isBound(goal), 'goal_not_found')
+    check(generation === this.session.generation && goal, 'goal_not_found')
+    return goal
+  }
+
+  stop(id, generation) {
+    const goal = this.panelGoal(id,generation)
+    check(isBound(goal), 'goal_not_found')
     return this.finish(goal,'cancelled')
+  }
+
+  removeRecord({id,generation}) {
+    const goal = this.panelGoal(id,generation)
+    // Only drop history. Live permissions must first be revoked by reconciliation.
+    check(!isBound(goal),'schedule_changed')
+    const previous = this.goals
+    this.goals = previous.filter(item => item !== goal)
+    try { this.checkpoint() }
+    catch (error) { this.goals = previous; throw error }
   }
 
   // No second clock. Observe only armed goals, on the existing game tick.
@@ -372,6 +392,7 @@ export class Automation {
     if (!this.goals.length || blocked(s) || now < this.nextCheck) return
     this.nextCheck = now + 1000
     const g = s.runtime.g
+    const rearm = []
     for (const goal of this.goals) {
       if (goal.status !== 'active') continue
       // A failed native reset may restore the old runtime without a
@@ -389,7 +410,7 @@ export class Automation {
         if (row?.state !== 'active' || goal.review) continue
         if (goal.watch) {
           if (!satisfied(g,goal.watch)) {
-            if (goal.fired) { delete goal.fired; this.checkpoint() }
+            if (goal.fired) rearm.push([goal,goal.fired])
             continue
           }
           if (goal.fired) continue
@@ -407,6 +428,16 @@ export class Automation {
       else if (!this.ready.has(goal.id)) {
         this.ready.add(goal.id)
         this.emit('ready',goal)
+      }
+    }
+    // These transitions only arm a future notification. Keep the two
+    // durable checkpoints bracketing an actual game action independent.
+    if (rearm.length) {
+      for (const [goal] of rearm) delete goal.fired
+      try { this.checkpoint() }
+      catch (error) {
+        for (const [goal,messageId] of rearm) goal.fired = messageId
+        throw error
       }
     }
   }
@@ -449,7 +480,7 @@ export class Automation {
     return { ...spec, saveId:this.saveId, generation:s.generation }
   }
 
-  bind(owner, {spec, scheduleId, goalId}) {
+  bind(owner, {spec, scheduleId, goalId, title}) {
     check(identifier(scheduleId) && identifier(goalId) &&
       !this.goals.some(g => g.id === goalId || g.scheduleId === scheduleId),'invalid_binding')
     const { generation, saveId, ...approved } = spec
@@ -458,6 +489,10 @@ export class Automation {
     check(saveId === this.saveId && generation === this.session.generation &&
       JSON.stringify(current) === JSON.stringify(spec), 'scope_changed')
     const goal = { ...approved, id:goalId, scheduleId, owner, status:'active', used:0 }
+    if (title !== undefined) {
+      check(goal.noticeVersion >= 4 && taskTitle(title) === title,'invalid_name')
+      goal.title = title
+    }
     const previous = this.goals
     this.goals = [goal, ...previous.filter(isBound),
       ...previous.filter(g => !isBound(g)).slice(0,8)]
@@ -583,7 +618,7 @@ export class Automation {
           if (done && ['unavailable','reserve_limit','winter_reserve','capacity','quote_changed','gather_cooldown'].includes(error.code)) break
           throw error
         }
-        s.execute({ op:'act', generation:s.generation, id, stage:action.stage, view:{ tab:action.tab } }, true)
+        s.execute({ op:'act', generation:s.generation, id, stage:action.stage, view:{ tab:action.tab }, clicks:1 }, true)
         const after = describeAction(g,id).value
         check(!s.runtime.signals.prompt && (action.spent ? after < action.value : after > action.value), 'effect_unverified')
         done++
@@ -776,6 +811,12 @@ export class Automation {
         return goal.status === 'active' ? this.finish(goal,'cancelled') : publicGoal(goal)
       }
       case 'options': return this.options(args.generation)
+      case 'panelBinding': {
+        const [binding] = taskBindings([this.panelGoal(args.id,args.generation)])
+        check(binding,'goal_not_found')
+        return binding
+      }
+      case 'removeRecord': return this.removeRecord(args)
       case 'preview': return this.preview(args)
       case 'bind': return this.bind(owner,args)
       case 'inspect': return this.inspect(owner,args,busy,delivery)

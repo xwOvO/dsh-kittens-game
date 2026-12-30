@@ -84,6 +84,7 @@ export function apply(ctx) {
     reserved = owner
     pendingTask = scheduleId
     const row = await schedule.view({id:scheduleId})
+    if (row.title !== 'kittensgame · 照顾村庄') throw new Error('Missing reviewed task name')
     if (row.prompt.includes('过冬') || row.title.includes('过冬')) throw new Error('Strategy in scheduler input')
     if (row.target.kind !== 'new_once' || row.target.sessionId !== owner || row.target.create.agentPreset !== 'standard' ||
       row.everySeconds !== 604800 || ctx.agents.get(owner)) throw new Error('Expected a reserved Standard Session')
@@ -96,6 +97,7 @@ export function apply(ctx) {
       receipt.target.kind !== 'session' || receipt.target.sessionId !== owner) throw new Error('No verified DSH receipt')
     const agent = ctx.agents.get(owner)
     const s = agent.session
+    if (ctx.sessionTitle.get(s)?.title !== row.title) throw new Error('Task and session titles differ')
     const normal = registry.getAll(agent).map(t => t.name).sort()
     const neighbor = registry.getAll(ordinary).map(t => t.name).sort()
     if (normal.length <= 4) throw new Error('No ordinary tools to isolate')
@@ -169,6 +171,9 @@ export function apply(ctx) {
         row.everySeconds !== 604800 || row.prompt.includes('喵力') ||
         !JSON.stringify(delivered).includes('Initial delivery.')) throw new Error('Missing resource setup delivery')
     const agent = ctx.agents.get(owner), s = agent.session
+    if (row.title !== 'kittensgame · 喵力满仓打猎' || ctx.sessionTitle.get(s)?.title !== row.title) {
+      throw new Error('Unexpected resource task or session name')
+    }
     const call = toolsFor(agent)
     s.append('turn/start',{turn:1})
     s.append('step/start',{turn:1,step:1})

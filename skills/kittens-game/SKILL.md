@@ -20,6 +20,7 @@ description: 仅用于已授权的 Kittens Game 委托投递。根据实时存�
 
 ## 查询与决策
 
+- 只传 `goalId` 时返回策略、库存、全局概况和快捷操作。查询建筑用 `tab:"Bonfire"` 或具体 `target`。单查产量用 `resource`，只返回资源报告。查人口明细用 `tab:"Village"`。只使用本次查询明确返回的选项和快照。
 - 读 `calendar`、`village`、`world`、`resources`、`tabs` 和 `goal.round.remaining`。优先发现会危及人口、库存底线、能源和挑战条件的操作。已达目标就不要重复购买。库存、产量、价格和解锁以本轮返回值为准。
 - `kittens_inspect({goalId,tab:"Space"})` 查询页面，不会切换玩家视图。核对返回的 `tab`，未开放页可能回落到 Bonfire。`Queue` 是独立的队列视图。`Achievements`、`Stats` 只读。
 - `kittens_inspect({goalId,catalog:"spaceMission"})` 查精确 ID。用 `target:"spaceMission:orbitalLaunch"` 看详细说明、数值、效果、前置与解锁。沿 `unlocksFrom` 追溯缺少的条件，检查 `unlocks` 和实际按钮。目录含未解锁项目。`basePrices` 仅供估算。
@@ -47,7 +48,7 @@ description: 仅用于已授权的 Kittens Game 委托投递。根据实时存�
 
 - 仅从刚返回的 `choices` 选择 `enabled`、`permitted` 均为真且没有 `blocked` 的项。调用 `kittens_act({goalId,snapshot,id})`。只有无需确认的采集、精炼和普通合成主按钮可附加 `count` 重复点击，最多 20 次。每次写入后重新查询，旧快照不可复用。
 - 有 `goal.batches` 时，查询狩猎、交易或合成主按钮的 `target`，可发现带 `batch` 的批量选项。核对实际数量、整批 `prices` 和资源底线，谨慎选择全部。批量选项只点击一次，省略 `count`。回执中 `count` 为点击次数，`batch` 为队数、商队数或合成次数。批量变化时重新查询和评估。
-- 出现 `requiresConfirmation` 时先衡量风险、其他路线和玩家偏好。确有必要才用同一工具提交一次，不能自行确认。返回 `confirmationRequired` 或 `goal.review` 时，向玩家说明原因、代价和风险，指引去游戏底部「Agent 委托」核对，立即结束本轮。此时没有完成该操作。即使玩家策略写着全部同意也不能绕过。
+- 出现 `requiresConfirmation` 时先衡量风险、其他路线和玩家偏好。确有必要才用同一工具提交一次，不能自行确认。返回 `confirmationRequired` 或 `goal.review` 时，向玩家说明原因、代价和风险，指引去游戏右下角「Agent」核对，立即结束本轮。此时没有完成该操作。即使玩家策略写着全部同意也不能绕过。
 - 核对 `saved`、`count`、`before`、`after`、`spentResource` 和实际库存。不同动作衡量不同量，如岗位人数、开工数量或消耗资源。`unchanged` 表示未见变化。随机交易、探险和狩猎须重新检查收益，资源扣除无法证明收获。遇到过期或变价先重新检查。写入不确定时禁止重试。
 - `kittens_goal({goalId,operation:"status"})` 查策略、审核状态、进度和额度。每轮最多 20 次操作，累计上限见 `goal.maxActions`。需要生产、入住、旅行或下一季时直接结束本轮，不轮询。有 `at` 的单次任务只运行本轮，可零操作。周期任务只在核实最终目标后用 `complete` 结束。持续照料不要因暂时达标结束。确实无法继续才用 `cancel`。用玩家的语言简报已证实的变化、瓶颈和下一步。
 

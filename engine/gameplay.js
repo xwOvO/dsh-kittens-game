@@ -192,7 +192,7 @@ function batchPlans(g,item,base,view,village,add) {
     if (!Number.isSafeInteger(batch) || batch <= 0 || !prices.length ||
         prices.some(p => !Number.isFinite(p.amount) || p.amount < 0) || !prices.some(p => p.amount > 0)) return
     const risk = purchaseRisk(g,id,meta,prices)
-    add({id:id+'/'+key,label:item.label,enabled:true},{...plan,prices,batch,confirmation:risk})
+    add({id:id+'/'+key,label:item.label,enabled:true,buttonLink:kind !== 'craft'},{...plan,prices,batch,confirmation:risk})
   }
   const spend = (key,batch,prices) => {
     const charge = prices.find(p => p.amount > 0)
@@ -395,6 +395,9 @@ export function gameplay(session,args,goal,validating = false) {
   const target = args.target?.split('/')[0]
   const focus = target && metadata(g,target)
   const tab = args.tab || focus?.tab || (args.queueSource ? 'Queue' : 'Bonfire')
+  const overview = !args.tab && !target && tab === 'Bonfire'
+  const census = !target || !/^(village|job):/.test(target) ||
+    args.census !== undefined || args.job || args.trait
   const view = {tab:tab === 'Queue' ? 'Bonfire' : tab}
   if (tab === 'Village') Object.assign(view,{census:args.census,job:args.job,trait:args.trait})
   const {page} = catalog(runtime,view,() => true)
@@ -422,6 +425,9 @@ export function gameplay(session,args,goal,validating = false) {
     if (!enabled || !Number.isFinite(value)) return
     const command = plan.command ?? {op:'act',id,stage,view,selection:plan.selection,
       checked:checked === undefined ? undefined : !checked}
+    // Only button links stop propagation to Web's document click counter.
+    // Quick crafting uses the resource table, even for a whole batch.
+    if (!item.buttonLink) command.clicks = 1
     const key = JSON.stringify([id,command,plan.identity,plan.batch,plan.amount,plan.estimate,confirmation,choice.blocked,
       prices.map(p => [p.id,p.amount])])
     plans.set(id,{...plan,key,choice,command,value,label,verify:plan.verify || up})
@@ -430,11 +436,14 @@ export function gameplay(session,args,goal,validating = false) {
     state.tab = 'Queue'
     state.queue = queuePlans(runtime,args,add)
   } else {
-    if (!validating) Object.assign(state,details(runtime,page))
+    if (!validating && (page.tab !== 'Village' || census)) Object.assign(state,details(runtime,page))
     for (const section of page.sections) {
-      if (section.census) censusPlans(g,section,add)
+      if (section.census && census) censusPlans(g,section,add)
       for (const item of section.items) {
         if (target && item.id !== target) continue
+        // Only quote actions included in this projection. Explicit tab or
+        // target queries still expose the full set and all prices.
+        if (overview && item.id !== 'gather' && item.id !== 'refine') continue
         if (/^(autoPinnedButton:|challenge:effects)/.test(item.id)) continue
         const base = metadata(g,item.id)
         const plan = mainPlan(g,item,base)
@@ -451,7 +460,8 @@ export function gameplay(session,args,goal,validating = false) {
           const side = sidePlan(g,base,link)
           if (!side) continue
           if (!target) { main.controls = true; break }
-          add({id:link.id,label:item.label+' · '+(side.destination || link.label),enabled:!link.disabled,stage:item.stage,checked:link.checked},side)
+          add({id:link.id,label:item.label+' · '+(side.destination || link.label),enabled:!link.disabled,stage:item.stage,
+            checked:link.checked,buttonLink:true},side)
         }
       }
     }

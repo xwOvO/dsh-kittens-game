@@ -107,7 +107,7 @@ export function createCloud({session,dir,signal,changed,connect = createSupabase
         const rt = session.runtime
         check(!rt.signals.prompt)
         const label = row?.label ?? labelOf(cmd.label)
-        const save = rt.g.compressLZData(JSON.stringify(rt.g._parseLSSaveData(rt.checkpoint())))
+        const save = rt.checkpoint({portable:true})
         check(save && save.length <= maxSize, 'size')
         const {year,day} = rt.g.calendar
         const rows = await api.rpc('push',{...params,p_label:label,p_save:save,p_year:year,p_day:Math.floor(day)})

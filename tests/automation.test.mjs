@@ -4,9 +4,12 @@ import assert from 'node:assert/strict'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { setImmediate } from 'node:timers/promises'
+import { runInContext } from 'node:vm'
 import { Session } from '../engine/session.js'
 import { describeAction, researchActions } from '../engine/agent.js'
 import { createService, endpoint } from '../host/service.js'
+import { createCloud } from '../host/cloud.js'
 import { storeAt } from '../host/storage.js'
 import { instruction, notifySchedule } from '../host/schedule.js'
 import { gameTools } from '../host/tools.js'
@@ -256,6 +259,7 @@ test('gather stops at stock, per-delivery and total limits, with replay protecti
   assert.throws(() => send('act',step),{code:'invalid_delivery'})
   assert.equal(send('act',step,receipt).count,20)
   assert.equal(send('act',step,receipt).duplicate,true)
+  assert.equal(g.stats.getStat('totalClicks').val,20)
   assert.deepEqual(inspect().goal.round,{time:receipt.time,used:20,limit:20,remaining:0,counts:{gather:20}})
   assert.throws(() => act('gather',receipt),{code:'round_limit'})
   assert.throws(() => act('gather',{...receipt,messageId:'repeated'}),{code:'duplicate_delivery'})
@@ -634,6 +638,12 @@ test('local records survive restart, ignore damaged grants, never follow importe
   assert.ok(created.automation.saveId)
   assert.ok(pending.automation.goals[0].pending)
   assert.equal(after.automation.goals[0].pending,undefined)
+  for (const record of [created,pending,after]) {
+    const data = s.runtime.g._parseLSSaveData(record.save)
+    assert.equal(data.automation,undefined)
+    assert.equal(data.game.automation,undefined)
+    assert.ok(!JSON.stringify(data).includes(created.automation.saveId))
+  }
   assert.throws(() => a.request({command:'get',owner:'other',args:{goalId}}),{code:'goal_not_found'})
   const next = game(t,after)
   next.s.tick()
@@ -655,6 +665,13 @@ test('local records survive restart, ignore damaged grants, never follow importe
   assert.deepEqual(send('list'),[])
   assert.deepEqual(events,[['pause','active']])
   assert.equal(s.record().automation,undefined)
+  // An imported game cannot grant authority even if it embeds a valid
+  // copy of this plugin's local task metadata.
+  const imported = s.runtime.g._parseLSSaveData(after.save)
+  imported.automation = after.automation
+  s.importSave(s.runtime.g.compressLZData(JSON.stringify(imported)))
+  assert.deepEqual(send('list'),[])
+  assert.equal(s.runtime.g._parseLSSaveData(s.runtime.exportSave()).automation,undefined)
 })
 
 test('reopening a goal projects trusted game fields into the panel, tools and duplicate receipt', integration, t => {
@@ -684,15 +701,20 @@ test('failed commits prevent execution or disable the goal when the result is un
     if (fail && --fail === 0) throw new Error('no space')
   })
   s.tick()
+  g.ticksBeforeSave = 17
   bind(stock)
+  assert.equal(g.ticksBeforeSave,17)
   fail = 1
   assert.throws(() => act('gather',delivery()))
+  assert.equal(g.ticksBeforeSave,17)
+  assert.equal(g.stats.getStat('totalClicks').val,0)
   assert.equal(g.resPool.get('catnip').value,0)
   assert.ok(s.saveError)
   assert.throws(() => act('gather',delivery()),{code:'save_failed'})
   s.save()
   fail = 2
   assert.throws(() => act('gather',delivery()))
+  assert.equal(g.stats.getStat('totalClicks').val,1)
   assert.equal(g.resPool.get('catnip').value,1)
   assert.equal(send('get',{goalId}).status,'uncertain')
   assert.deepEqual(events,[['pause','uncertain']])
@@ -734,6 +756,84 @@ test('real Worker starts headless, reopens durable goals, isolates RPC and honor
   await assert.rejects(send('act',{...step,snapshot:fresh.snapshot},delivery()),{code:'inactive_goal'})
 })
 
+async function panelRequest(service,op,args = {}) {
+  const res = await service.fetch(new Request('http://localhost/api/'+endpoint,{
+    method:'POST',headers:{'content-type':'application/json'},
+    body:JSON.stringify({type:'client-request',method:endpoint,rpcId:'1',payload:{after:'',pane:'pane',op,...args}})
+  }))
+  const {result} = await res.json()
+  assert.ok(result.ok,result.error?.message)
+  return result.value
+}
+
+test('panel edits use the current binding and DSH revision and delete only after confirmation',integration,async t => {
+  const dir = mkdtempSync(join(tmpdir(),'kittens-panel-edits-'))
+  const writes = []
+  let row, conflict = false
+  const schedule = {
+    view:async ({id}) => {
+      assert.equal(id,scheduleId)
+      return row
+    },
+    edit:async change => {
+      writes.push(change)
+      assert.equal(change.id,scheduleId)
+      assert.equal(change.expectedUpdatedAt,row.updatedAt)
+      if (conflict) {
+        row = {...row,updatedAt:'v2'}
+        return {code:'conflict'}
+      }
+      if (change.action === 'delete') {
+        row = {code:'schedule_not_found'}
+        return {deleted:true}
+      }
+      row = {...row,status:change.patch.active ? 'active' : 'paused',updatedAt:'rev-'+writes.length}
+      return row
+    }
+  }
+  const service = createService({dir,source:source.root,workerFactory:offlineWorker,getSchedule:() => schedule})
+  t.after(async () => { await service.close(); rmSync(dir,{recursive:true,force:true}) })
+  const {generation} = (await panelRequest(service,'state')).state
+  const spec = await service.automation('preview',owner,freePlay)
+  const bind = async () => {
+    row = {id:scheduleId,kind:'every',everySeconds:600,status:'active',updatedAt:'v1',
+      target:{kind:'session',sessionId:owner},prompt:instruction({...spec,id:goalId})}
+    await service.automation('bind',owner,{goalId,scheduleId,spec})
+  }
+  const edit = (action,extra) => panelRequest(service,'editAutomation',{id:goalId,generation,action,...extra})
+  await bind()
+  assert.equal((await edit('delete')).delegation.error,'invalid_scope')
+  assert.equal((await edit('clear',{confirmed:true})).delegation.error,'schedule_changed')
+  assert.equal((await edit('pause',{generation:'stale'})).delegation.error,'goal_not_found')
+  assert.equal((await edit('pause',{id:'other'})).delegation.error,'goal_not_found')
+  assert.equal((await edit('resume')).delegation.error,'schedule_changed')
+  assert.deepEqual(writes,[])
+  conflict = true
+  assert.equal((await edit('pause')).delegation.error,'schedule_changed')
+  assert.equal(writes.length,1)
+  conflict = false
+  const paused = await edit('pause',{scheduleId:'other',owner:'other',patch:{active:true}})
+  assert.equal(paused.state.automation.rows[0].status,'paused')
+  assert.deepEqual(writes.at(-1),{id:scheduleId,action:'update',patch:{active:false},expectedUpdatedAt:'v2'})
+  assert.deepEqual(service.bindings(),[])
+  const resumed = await edit('resume')
+  assert.equal(resumed.state.automation.rows[0].status,'active')
+  assert.equal(service.bindings().length,1)
+  assert.equal(JSON.stringify(resumed).includes(owner),false)
+  const deleted = await edit('delete',{confirmed:true})
+  assert.deepEqual(writes.at(-1),{id:scheduleId,action:'delete',expectedUpdatedAt:'rev-3'})
+  assert.deepEqual(deleted.state.automation.rows,[])
+  assert.equal(storeAt(dir).read().automation,undefined)
+  assert.deepEqual(service.bindings(),[])
+  await bind()
+  row.prompt = 'Changed externally'
+  const changed = await edit('delete',{confirmed:true})
+  assert.equal(changed.delegation.error,'schedule_changed')
+  assert.equal(changed.state.automation.rows[0].status,'changed')
+  assert.deepEqual((await edit('clear',{confirmed:true})).state.automation.rows,[])
+  assert.equal(writes.length,4)
+})
+
 test('a panel can authorize a one-shot, restore its reservation cold, and cancel before first delivery', integration, async t => {
   const dir = mkdtempSync(join(tmpdir(),'kittens-panel-'))
   let row, paused = false
@@ -757,22 +857,15 @@ test('a panel can authorize a one-shot, restore its reservation cold, and cancel
     onAutomation:event => notifySchedule(schedule,event)})
   let service = open()
   t.after(async () => { await service.close(); rmSync(dir,{recursive:true,force:true}) })
-  const rpc = async (op,args = {}) => {
-    const res = await service.fetch(new Request('http://localhost/api/'+endpoint,{
-      method:'POST',headers:{'content-type':'application/json'},
-      body:JSON.stringify({type:'client-request',method:endpoint,rpcId:'1',payload:{after:'',pane:'pane',op,...args}})
-    }))
-    const {result} = await res.json()
-    assert.ok(result.ok,result.error?.message)
-    return result.value
-  }
+  const rpc = (op,args) => panelRequest(service,op,args)
   const {generation,automation} = (await rpc('state')).state
   assert.deepEqual(automation.rows,[])
   const {options} = (await rpc('automationOptions',{generation})).delegation
-  assert.deepEqual(options,{maxLength:4000,maxSteps:20,maxActions:200})
+  assert.deepEqual(options,{maxLength:4000,maxSteps:20,maxActions:200,maxNameLength:106})
   const at = new Date(Date.now()+3600000).toISOString()
-  const draft = {strategy,at}
+  const draft = {name:'  冬季粮食检查  ',strategy,at}
   const {review} = (await rpc('previewAutomation',{generation,draft})).delegation
+  assert.equal(review.title,'冬季粮食检查')
   assert.equal(review.strategy,strategy)
   assert.equal(review.maxActions,20)
   assert.equal(row,undefined)
@@ -783,6 +876,12 @@ test('a panel can authorize a one-shot, restore its reservation cold, and cancel
   const created = await rpc('createAutomation',submit)
   assert.equal(created.delegation.created,true)
   assert.equal(row.scheduledAt,at)
+  assert.equal(row.title,'kittensgame · '+review.title)
+  assert.ok(!row.prompt.includes('冬季粮食检查'))
+  const [task] = created.state.automation.rows
+  assert.equal(task.title,review.title)
+  assert.match(task.details,/先照顾村民/)
+  assert.ok(!task.details.includes(task.id.slice(0,8)))
   assert.ok(!JSON.stringify(created).includes('dsh-owner'))
   assert.ok(!JSON.stringify(created).includes('dsh-schedule'))
   assert.equal((await rpc('createAutomation',submit)).delegation.error,'preview_expired')
@@ -793,10 +892,12 @@ test('a panel can authorize a one-shot, restore its reservation cold, and cancel
   service = open()
   const [restored] = service.bindings()
   assert.equal(restored.id,id)
+  assert.equal(restored.title,undefined)
   assert.equal(row.prompt,instruction(restored))
   const state = (await rpc('state')).state
   assert.notEqual(state.generation,generation)
   assert.equal(state.automation.rows[0].status,'active')
+  assert.equal(state.automation.rows[0].title,task.title)
   await rpc('stopAutomation',{id,generation:state.generation})
   assert.deepEqual(service.bindings(),[])
   assert.equal(paused,true)
@@ -839,6 +940,140 @@ const scheduleRow = (state,details = {}) => ({id:goalId,owner,scheduleId,state,m
 const onFull = {strategy:'每次喵力满时，帮我派出全部猎人打猎。',condition:true}
 const huntAll = 'village:huntBtn/allLink0'
 const watchPower = {goalId,resource:'manpower',when:'full'}
+
+test('manual and automatic cloud backups carry only the Web export, even with a pending approval',integration,async t => {
+  let now = Date.now()
+  t.mock.method(Date,'now',() => now)
+  const {s,g,act,send,panel,decide,events} = gameplay(t)
+  runInContext('Date.now = () => 1796000000000',s.runtime.ctx)
+  g.opts.forceLZ = true
+  g.resPool.get('manpower').value = 1000
+  assert.equal(act(huntAll).batch,10)
+  const expected = s.execute({op:'export',generation:s.generation})
+  const uploads = []
+  let login
+  const cloud = createCloud({session:s,signal:new AbortController().signal,changed(){},
+    connect(dir,signal,callback) {
+      login = callback
+      return {configured:true,name:'Test',async rpc(name,params) {
+        if (name === 'saves') return []
+        if (name === 'load') {
+          const save = uploads.at(-1).p_save
+          return {save,checksum:createHash('sha256').update(save).digest('hex')}
+        }
+        assert.equal(name,'push')
+        uploads.push(params)
+        return [{slot:1,label:'Main',revision:uploads.length,version:uploads.length,archived:false,
+          year:params.p_year,day:params.p_day,bytes:params.p_save.length,saved_at:new Date().toISOString()}]
+      }}
+    }})
+  login(null)
+  await setImmediate()
+  const run = (action,params) => cloud.run({action,actor:cloud.state().actor,generation:s.generation,
+    slot:1,revision:uploads.length,...params})
+  assert.equal(await run('push',{label:'Main'}),undefined)
+  assert.equal(await run('auto',{enabled:true}),undefined)
+  now += 15*60_000
+  const id = 'queue:add:buildings:field'
+  const proof = delivery()
+  const {snapshot} = send('inspect',{goalId,target:id},proof)
+  assert.equal(send('act',{goalId,id,snapshot},proof).confirmationRequired,true)
+  const {token} = panel()
+  const local = s.runtime.readSave()
+  g.ticksBeforeSave = 9
+  cloud.tick()
+  await setImmediate()
+  assert.equal(uploads.length,2)
+  assert.equal(s.runtime.readSave(),local)
+  assert.equal(g.ticksBeforeSave,9)
+  assert.equal(panel().token,token)
+  const task = send('get',{goalId})
+  assert.equal(task.strategy,strategy)
+  assert.equal(task.used,1)
+  assert.ok(uploads.every(params => params.p_save === expected))
+  const data = g._parseLSSaveData(expected)
+  assert.equal(data.calendar.weather,null)
+  const outgoing = JSON.stringify([data,uploads])
+  for (const marker of [strategy,owner,id,snapshot,token,task.last.snapshot,s.automation.saveId]) {
+    assert.ok(!outgoing.includes(JSON.stringify(marker)))
+  }
+  g.resPool.get('manpower').value = 500
+  assert.equal(await run('load',{confirmed:true,localRevision:s.revision,version:2}),undefined)
+  assert.equal(s.runtime.g.resPool.get('manpower').value,0)
+  assert.deepEqual(events,[['pause','active']])
+  assert.deepEqual(send('list'),[])
+  assert.throws(() => decide(true,token),{code:'review_expired'})
+  assert.equal(s.runtime.g.time.queue.queueLength(),0)
+})
+
+test('overviews and resource reports stay compact, full page and target quotes stay available',integration,async t => {
+  const {send,proof,g} = gameplay(t)
+  g.resPool.get('manpower').value = 1000
+  const goal = send('get',{goalId})
+  const row = {id:scheduleId,kind:'every',everySeconds:600,status:'active',
+    prompt:instruction(goal),target:{kind:'session',sessionId:owner},lastDelivery:{
+      messageId:proof.messageId,scheduledAt:new Date(proof.time).toISOString(),targetSessionId:owner}}
+  const [tool] = gameTools({get:() => ({view:async () => row})},
+    (op,caller,args,receipt) => send(op,args,receipt))
+  const session = {id:owner,seq:2,readEvents:async () => [
+    {type:'turn/start'},{type:'user/message',data:{id:proof.messageId,source:{kind:'schedule'}}}]}
+  const inspect = async args => {
+    const response = await tool.execute({goalId,...args},{agent:{session},signal:AbortSignal.timeout(4000)})
+    assert.equal(response.ok,true,response.code)
+    return response.result
+  }
+  const summary = await inspect()
+  const full = await inspect({tab:'Bonfire'})
+  const size = view => Buffer.byteLength(JSON.stringify(view))
+  assert.ok(size(summary) < size(full)/2)
+  assert.deepEqual(summary.resources,full.resources)
+  assert.equal(summary.goal.strategy,strategy)
+  assert.ok(summary.choices.some(c => c.id === 'gather'))
+  const field = 'buildings:field'
+  assert.ok(full.choices.some(c => c.id === field))
+  assert.throws(() => send('act',{goalId,id:field,snapshot:summary.snapshot},proof),{code:'not_quoted'})
+  const hunt = await inspect({target:'village:huntBtn'})
+  assert.equal(hunt.census,undefined)
+  assert.ok(hunt.choices.find(c => c.id === huntAll).prices.some(p => p.id === 'manpower'))
+  assert.ok((await inspect({tab:'Village'})).census.rows.length)
+  const report = await inspect({resource:'manpower'})
+  assert.equal(report.snapshot,undefined)
+  assert.deepEqual(report.resources.map(r => r.id),['manpower'])
+  assert.ok(report.resource.lines.length)
+})
+
+test('rearm eight watches with a single checkpoint and roll back all latches on a failed save',integration,t => {
+  const {s,g,a,send,events} = game(t,{save:advancedSave()})
+  s.tick()
+  const power = g.resPool.get('manpower')
+  power.value = power.maxValue
+  for (let i = 0; i < 8; i++) {
+    const id = goalId+i, task = scheduleId+i
+    const spec = send('preview',{...onFull,strategy:onFull.strategy+i})
+    send('bind',{spec,goalId:id,scheduleId:task})
+    a.reconcile([scheduleRow('active',{id,scheduleId:task})])
+    send('watch',{...watchPower,goalId:id},{...delivery(),scheduleId:task})
+  }
+  const saved = []
+  s.persist = record => {
+    saved.push(record)
+    if (saved.length === 1) throw new Error('disk unavailable')
+  }
+  const now = Date.now()
+  power.value = 0
+  assert.throws(() => a.observe(now),{code:'save_failed'})
+  assert.ok(a.goals.every(goal => goal.fired === 'message'))
+  s.save()
+  assert.ok(saved[1].automation.goals.every(goal => goal.fired === 'message'))
+  a.observe(now+1001)
+  a.observe(now+2002)
+  assert.equal(saved.length,3)
+  assert.ok(saved[2].automation.goals.every(goal => !goal.fired))
+  assert.equal(events.length,0)
+  power.value = power.maxValue
+  a.observe(now+3003)
+  assert.equal(events.length,8)
+})
 
 test('a conditional task sets a live capacity watch, wakes on edges and hunts all via one real control',integration,t => {
   const {s,a,g,send,bind,events} = game(t,{save:advancedSave()})
@@ -973,6 +1208,7 @@ test('numeric thresholds are inclusive and a pending approval cannot outlive the
 
 test('batch quotes enforce live prices and click limits, including craft, trade and protected materials',integration,t => {
   const {g,send,proof,inspect,act,panel,decide} = gameplay(t)
+  const clicks = g.stats.getStat('totalClicks').val
   const trade = 'tradeBtn:nagas/100'
   const initial = inspect({target:trade})
   const n = g.diplomacy.getMaxTradeAmt(g.diplomacy.get('nagas'))
@@ -986,6 +1222,7 @@ test('batch quotes enforce live prices and click limits, including craft, trade 
   assert.equal(manpower.value,amount/2)
   manpower.value = amount
   assert.equal(act(trade).batch,n)
+  assert.equal(g.stats.getStat('totalClicks').val,clicks)
   const craft = 'craft:beam/all'
   const resource = g.resPool.get('wood')
   resource.value = 175*250+3
@@ -996,6 +1233,7 @@ test('batch quotes enforce live prices and click limits, including craft, trade 
   resource.value += 175
   assert.throws(() => send('act',{goalId,id:craft,snapshot:before.snapshot},proof),{code:'quote_changed'})
   assert.equal(act(craft).batch,251)
+  assert.equal(g.stats.getStat('totalClicks').val,clicks+1)
   assert.equal(resource.value,3)
   const beam = g.workshop.getCraft('beam')
   beam.prices = [{name:'timeCrystal',val:1}]
@@ -1009,6 +1247,7 @@ test('batch quotes enforce live prices and click limits, including craft, trade 
   assert.equal(crystals.value,251)
   assert.equal(act(craft).confirmationRequired,true)
   decide(false)
+  assert.equal(g.stats.getStat('totalClicks').val,clicks+1)
   const recipe = inspect({target:'craft:beam'}).choices.filter(c => c.id === 'craft:beam' || c.batch)
   assert.ok(recipe.length > 1 && recipe.every(c => c.blocked === 'player_declined'))
 })
@@ -1068,6 +1307,7 @@ test('revocation dismisses only the native continuation of the bound task, inclu
   const {a,s,g,act,decide,send,proof,events} = gameplay(t,{once:true})
   g.opts.noConfirm = false
   a.reconcile([scheduleRow('ended',{delivered:true})])
+  assert.equal(s.state().automation.rows[0].canPause,false)
   act('policies:liberty')
   decide(true)
   const prompt = s.runtime.signals.prompt
@@ -1095,7 +1335,7 @@ test('an edited or deleted task cannot reactivate, take up a slot or receive a p
   const second = {...freePlay,strategy:'Keep food in reserve'}
   send('bind',{spec:send('preview',second),goalId:'second',scheduleId:'other'})
   a.reconcile([scheduleRow('changed'),scheduleRow('deleted',{id:'second',scheduleId:'other'})])
-  assert.equal(s.state().automation.title.endsWith(' · 0'),true)
+  assert.ok(s.state().automation.rows.every(row => !row.canPause && row.status !== 'active'))
   assert.deepEqual(events,[])
   const next = game(t,s.record())
   next.a.connect(() => assert.fail('must not edit a repurposed or deleted task'))
@@ -1159,7 +1399,7 @@ test('real Worker synchronizes only bound IDs, rechecks delayed approvals and re
   store.lock()
   try { store.commit(game(t,{save:advancedSave()}).s.record()) }
   finally { store.unlock() }
-  let row, service, reads = 0, fail = false, delayRead
+  let row, service, reads = 0, reconciliations = 0, fail = false, delayRead
   const schedule = {
     view:async ({id}) => {
       assert.equal(id,scheduleId)
@@ -1172,7 +1412,16 @@ test('real Worker synchronizes only bound IDs, rechecks delayed approvals and re
     },
     edit:() => assert.fail('external changes must not trigger a write')
   }
-  const open = () => createService({dir,source:source.root,workerFactory:offlineWorker,getSchedule:() => schedule,
+  const open = () => createService({dir,source:source.root,getSchedule:() => schedule,
+    workerFactory:options => {
+      const worker = offlineWorker(options)
+      const post = worker.postMessage.bind(worker)
+      worker.postMessage = message => {
+        if (message.op === 'schedules') reconciliations++
+        return post(message)
+      }
+      return worker
+    },
     onAutomation:() => assert.fail('unexpected notification')})
   service = open()
   t.after(async () => { await service.close(); rmSync(dir,{recursive:true,force:true}) })
@@ -1194,6 +1443,10 @@ test('real Worker synchronizes only bound IDs, rechecks delayed approvals and re
     prompt:instruction({...spec,id:goalId}),status:'active',updatedAt:'1',
     lastDelivery:{messageId:proof.messageId,targetSessionId:owner,scheduledAt:new Date(proof.time).toISOString()}}
   await send('bind',{spec,goalId,scheduleId})
+  const initialReads = reads, initialPosts = reconciliations
+  await Promise.all(Array.from({length:80},() => service.schedulesChanged()))
+  assert.equal(reads-initialReads,2)
+  assert.equal(reconciliations,initialPosts,'unchanged schedule should not wake the Worker')
   const propose = async receipt => {
     const {snapshot} = await send('inspect',{goalId,tab:'Queue',queueSource:'buildings'},receipt)
     await send('act',{goalId,id:'queue:add:buildings:field',snapshot},receipt)
@@ -1252,9 +1505,11 @@ test('real Worker synchronizes only bound IDs, rechecks delayed approvals and re
   const slow = delayRead = {...Promise.withResolvers(),started:Promise.withResolvers()}
   const earlier = rpc('reviewAutomation',{id:goalId,generation:live,token:pending,accept:true})
   await slow.started.promise
+  const refreshing = service.schedulesChanged()
   delayRead = undefined
   row = {...row,updatedAt:'8',status:'paused'}
-  const later = service.syncSchedules()
+  const later = service.schedulesChanged()
+  assert.equal(refreshing,later,'an overlapping edit must be checked by the trailing read')
   slow.resolve()
   const [decision] = await Promise.all([earlier,later])
   assert.equal(decision.value.delegation.error,'review_expired')

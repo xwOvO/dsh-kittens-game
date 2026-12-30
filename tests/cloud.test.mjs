@@ -141,8 +141,7 @@ const row = {slot:1,label:'Main',revision:1,version:1,archived:false,year:1,day:
 async function player(t) {
   const session = {
     generation:'local',revision:0,
-    runtime:{signals:{},checkpoint:() => payload,g:{calendar:{year:1,day:0},
-      _parseLSSaveData:() => ({}),compressLZData:() => payload}},
+    runtime:{signals:{},checkpoint:({portable}) => portable && payload,g:{calendar:{year:1,day:0}}},
     execute(cmd) { this.imported = cmd; this.generation = 'restored' }
   }
   const uploads = []

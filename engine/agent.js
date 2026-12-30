@@ -14,6 +14,18 @@ export function check(ok, code) {
   if (!ok) throw new GameError(code)
 }
 
+export const snapshotLifetime = 120_000
+
+// DSH limits the complete title to 120 UTF-16 code units. A pasted title
+// from the task list should retain just one copy of the display prefix.
+export const taskPrefix = 'kittensgame · '
+export const maxNameLength = 120 - taskPrefix.length
+export function taskTitle(value) {
+  if (typeof value !== 'string' || /[\p{Cc}\p{Zl}\p{Zp}]/u.test(value)) return
+  const name = value.trim().replace(/^(?:kittensgame\s*·\s*)+/i,'')
+  if (name && name.length <= maxNameLength) return taskPrefix + name
+}
+
 // A pause keeps the strategy, budget and slot, but grants no game actions.
 export const boundStatuses = ['active','paused','offline']
 export const isBound = goal => boundStatuses.includes(goal?.status)

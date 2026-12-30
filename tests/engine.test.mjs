@@ -5,6 +5,7 @@ import { dirname, join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { readSource } from '../engine/source.js'
 import { Session } from '../engine/session.js'
+import { readGoldPrice } from '../host/market.js'
 import { root, source, integration, advancedSave } from './source.mjs'
 
 function game(t, record, persist, readGold) {
@@ -598,6 +599,29 @@ test('HODL follows Web defaults, preserves imported holdings and settles only on
     assert.deepEqual(held(),[0,7 + 2 * 12345.125 + 3 * 975])
     assert.throws(() => toggle('false'))
   }
+})
+
+test('HODL displays, trades and saves the full XAU/USD price per blackcoin', integration, async t => {
+  let price = 3200
+  const read = signal => readGoldPrice(signal,async () => Response.json({symbol:'XAU',currency:'USD',price}))
+  const {s,send} = game(t,{save:advancedSave()},undefined,read)
+  const {g} = s.runtime
+  g.opts.hodl = true
+  g.science.get('antimatter').researched = true
+  const relics = g.resPool.get('relic'), coins = g.resPool.get('blackcoin')
+  relics.value = 6400
+  coins.value = 0
+  const view = {tab:'Trade'}
+  await g.server.fetchBcoinPrice()
+  assert.equal(s.state(view).sections.find(row => row.id === 'leviathans').quote.value,'3200')
+  send('act',{view,id:'buyBcoin:leviathans'})
+  assert.deepEqual([relics.value,coins.value],[0,2])
+  price = 3300.125
+  await g.server.fetchBcoinPrice()
+  send('act',{view,id:'sellBcoin:leviathans'})
+  assert.deepEqual([relics.value,coins.value],[6600.25,0])
+  const data = g._parseLSSaveData(s.runtime.exportSave())
+  assert.equal(data.server.bcoinPrice,price)
 })
 
 test('only Web HODL requests fetch gold on the original clock, with callbacks and save fallback', integration, async t => {

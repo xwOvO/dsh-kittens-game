@@ -45,9 +45,10 @@ test('README language variants link to each other and keep the same sections', (
   const zh = readFileSync(new URL('../README.zh.md', import.meta.url), 'utf8')
   assert.match(en, /^English \| \[中文\]\(README\.zh\.md\)$/m)
   assert.match(zh, /^\[English\]\(README\.md\) \| 中文$/m)
-  const headings = text => [...text.matchAll(/^## (.+)$/gm)].map(match => match[1])
-  assert.equal(headings(en).length, 6)
-  assert.equal(headings(zh).length, headings(en).length)
+  for (const readme of [en, zh]) {
+    assert.equal(readme.match(/^## .+$/gm).length, 7)
+    assert.match(readme, /^## Agent\b/m, 'Agent should have its own section')
+  }
   assert.equal(pkg.files.includes('README.zh.md'), true, 'ship the Chinese README in the package')
 })
 

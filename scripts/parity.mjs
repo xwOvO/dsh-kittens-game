@@ -3,6 +3,7 @@
 // memory. No game files are served, copied into the plugin or sent over the
 // network, and neither side opens a user's save directory.
 import assert from 'node:assert/strict'
+import { isDeepStrictEqual } from 'node:util'
 import { runInContext } from 'node:vm'
 import { reference, freezeGame } from '../tests/reference.mjs'
 import { Session } from '../engine/session.js'
@@ -140,6 +141,115 @@ async function compareEarlyVillage() {
     assert.deepEqual(Array.from(g.village.sim.kittens,k=>k.exp),survivors)
     assert.deepEqual(survivors,[0])
     console.log('Web and plugin agree · assignment and starvation before Civil Service')
+  } finally { plugin.runtime.dispose(); await web.context().close() }
+}
+
+// Compare every saved field, including the absence of extra plugin data.
+// Give both games the same Web-generated ID, defaults, clock and random stream.
+async function compareDelegatedSaves(save) {
+  const web = await reference(browser,save,errors)
+  const plugin = new Session(source,save && {save})
+  const execute = cmd => plugin.execute({...cmd,generation:plugin.generation})
+  const sync = async fn => {
+    await web.evaluate(fn)
+    runInContext('('+fn+')()',plugin.runtime.ctx)
+  }
+  const webExport = () => web.evaluate(() => {
+    game.saveExport()
+    return document.querySelector('#exportData').value
+  })
+  const webImport = data => web.evaluate(data => {
+    game.saveImportText(data,error => { if (error) throw error })
+    game.timer.updateScheduledEvents()
+    if (game.currentSaveIsBroken) throw new Error('Web rejected the save')
+  },data)
+  const decode = data => JSON.parse(JSON.stringify(plugin.runtime.g._parseLSSaveData(data)))
+  const compareData = (original,exported,step) => {
+    const expected = decode(original), actual = decode(exported)
+    const keys = new Set([...Object.keys(expected),...Object.keys(actual)])
+    const differences = [...keys].filter(key => !isDeepStrictEqual(expected[key],actual[key]))
+    assert.deepEqual(differences,[],step)
+  }
+  const compare = async step => {
+    const original = await webExport()
+    const exported = execute({op:'export'})
+    compareData(original,exported,step)
+    return {original,exported}
+  }
+  try {
+    const ticks = await freezeGame(web)
+    for (let i=0; i<ticks; i++) plugin.tick()
+    await sync(() => { Date.now = () => 1796000000000 })
+    // Web fills lastBackup and default options on its first import.
+    await webImport(await webExport())
+    const initial = await webExport()
+    await webImport(initial)
+    execute({op:'import',save:initial,confirmed:true})
+    await compare('Web import')
+    await sync(() => {
+      // Enemy spawns from the initial, unseeded tick survive import in
+      // memory but aren't in Web saves. Start with identical encounters.
+      for (const biome of game.village.map.biomes) biome.fauna = []
+      let seed = 41
+      Math.random = () => ((seed = (Math.imul(1664525,seed)+1013904223) >>> 0)/4294967296)
+    })
+
+    const goalId = 'parity-goal', scheduleId = 'parity-schedule', owner = 'parity-owner'
+    const delivery = {scheduleId,messageId:'parity-message',time:Date.now()}
+    const request = (command,args) => plugin.automation.request({command,owner,args,delivery})
+    const play = (id,count = 1) => {
+      const {snapshot} = request('inspect',{goalId,target:id})
+      return request('act',{goalId,snapshot,id,count})
+    }
+    const timing = save ? {condition:true} : {everyMinutes:15}
+    const spec = request('preview',{strategy:'parity-strategy',...timing})
+    request('bind',{goalId,scheduleId,title:'kittensgame · parity-title',spec})
+    for (const tab of plugin.runtime.g.tabs.filter(tab => tab.visible)) {
+      request('inspect',{goalId,tab:tab.tabId})
+    }
+    await compare('binding and read-only inspections')
+    await sync(() => { game.ticksBeforeSave = 2 })
+    if (save) {
+      await sync(() => {
+        const power = game.resPool.get('manpower')
+        power.value = power.maxValue
+      })
+      plugin.automation.reconcile([{id:goalId,scheduleId,owner,state:'active',messageId:delivery.messageId}])
+      request('watch',{goalId,resource:'manpower',when:'full'})
+      const hunts = await web.evaluate(() => game.village.getMaxHuntAmt())
+      assert.ok(hunts > 0)
+      await web.evaluate(() => {
+        game.ui.activeTabId = 'Village'
+        game.ui.render()
+        game.ui.update()
+        game.villageTab.huntBtn.huntAllHref.link.click()
+      })
+      assert.equal(play('village:huntBtn/allLink0').batch,hunts)
+    } else {
+      await web.evaluate(() => {
+        for (let i=0; i<14; i++) game.bldTab.children[0].domNode.click()
+        game.tick()
+      })
+      assert.equal(play('gather',14).count,14)
+      plugin.tick()
+      await web.evaluate(() => game.bldTab.children.find(b => b.opts.building === 'field').domNode.click())
+      assert.equal(play('buildings:field').count,1)
+    }
+    assert.equal(plugin.runtime.g.ticksBeforeSave,await web.evaluate(() => game.ticksBeforeSave))
+    for (let i=0; i<2; i++) {
+      await web.evaluate(() => game.tick())
+      plugin.tick()
+    }
+    assert.equal(plugin.saveKind,'auto')
+    const local = await web.evaluate(() => localStorage.getItem('com.nuclearunicorn.kittengame.savedata'))
+    assert.ok(local && plugin.runtime.readSave())
+    compareData(local,plugin.runtime.readSave(),'local autosave')
+    const {original,exported} = await compare('delegated actions and autosave')
+    await webImport(exported)
+    execute({op:'import',save:original,confirmed:true})
+    assert.deepEqual(request('list',{}),[])
+    await compare('exchanged saves')
+    console.log('Web and plugin agree · full save exchange after '+(save ? 'hunting at full catpower' : 'delegated gathering and construction'))
   } finally { plugin.runtime.dispose(); await web.context().close() }
 }
 
@@ -525,6 +635,8 @@ try {
   await compareCensusOutcome('birth')
   await compareCensusOutcome('collapsed')
   await compareEarlyVillage()
+  await compareDelegatedSaves()
+  await compareDelegatedSaves(copy)
   await compareImportTiming()
   await compareVillageRngAndExpedition()
 

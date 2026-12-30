@@ -7,7 +7,7 @@ const gate='.kg-root[data-theme=host][data-adaptive-palette]'
 // In particular, there is no requirement that two host surfaces be similar.
 const scopes={
   base:'',
-  surface:' :where(.kg-tooltip,.kg-modal,.kg-connect,.kg-proposal,.kg-error)',
+  surface:' :where(.kg-tooltip,.kg-modal:not(.kg-goal),.kg-connect,.kg-proposal,.kg-error)',
   link:' :where(.kg-side-links button,.kg-enqueue button)',
   hover:' :where(.kg-action:not(.kg-disabled):hover,.kg-data:not(.kg-kitten):nth-of-type(even),.kg-more button:enabled:hover,.kg-more-toggle[aria-expanded=true])',
   required:' :where(.kg-required)',

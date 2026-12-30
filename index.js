@@ -22,7 +22,7 @@ export function apply(ctx) {
     if (!restrict) return
     const warn = () => ctx.logger.warn('Kittens · 委托状态同步失败，请核对游戏面板。')
     const sync = () => { void service.syncSchedules().catch(warn) }
-    scope.on('schedule/changed',sync)
+    scope.on('schedule/changed',() => { void service.schedulesChanged().catch(warn) })
     scope.effect(() => {
       restrictTurns = restrict
       scheduler = scope.schedule
