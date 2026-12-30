@@ -1,6 +1,7 @@
 import { catalog } from './catalog.js'
 import { identity } from './census.js'
 import { buildingStage, describeQueue, plain } from './adapter.js'
+import { timingLabel } from './timing.js'
 import { taskPrefix } from './agent.js'
 import { setChecked } from './definitions.js'
 import { resourceDetail, craftDetail, calendarDetail, pollutionNotice, toolbarDetail } from './details.js'
@@ -325,8 +326,8 @@ export function automationPanel({language,g},{goals,reviews,schedules}) {
     title:zh ? 'Agent 委托' : 'Agent tasks',
     pending:reviews.size ? (zh ? '待确认操作 · ' : 'Pending approvals · ')+reviews.size : undefined,
     rows:goals.map(goal => {
-      const {id,title:taskTitle,allow,targetValue,status,used,maxActions,last,at,everyMinutes,noticeVersion,strategy,condition,watch,fired} = goal
-      let interval = zh ? '每 ' + everyMinutes + ' 分钟' : 'Every ' + everyMinutes + ' min'
+      const {id,title:taskTitle,allow,targetValue,status,used,maxActions,last,at,noticeVersion,strategy,condition,watch,fired} = goal
+      let interval = timingLabel(goal,!zh)
       if (condition) {
         interval = zh ? '资源条件' : 'Resource condition'
         if (watch) {
@@ -349,7 +350,8 @@ export function automationPanel({language,g},{goals,reviews,schedules}) {
       const task = strategy && !taskTitle ? ' · Kittens · ' + id.slice(0,8) : ''
       const details = (taskTitle ? name + '\n' : '') + (at ? date(at) : interval) + ' · ' + limit + task + change + legacy
       const canPause = status === 'active' && schedules.get(goal)?.state !== 'ended'
-      return {id,status,title,label:goalLabels[status][zh ? 0 : 1],canPause,review:reviews.get(id)?.panel,details}
+      const canEdit = noticeVersion >= 4 && !condition && !goal.pending && (canPause || status === 'paused')
+      return {id,status,title,label:goalLabels[status][zh ? 0 : 1],canPause,canEdit,review:reviews.get(id)?.panel,details}
     })
   }
 }

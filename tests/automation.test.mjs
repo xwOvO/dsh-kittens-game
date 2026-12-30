@@ -861,11 +861,11 @@ test('a panel can authorize a one-shot, restore its reservation cold, and cancel
   const {generation,automation} = (await rpc('state')).state
   assert.deepEqual(automation.rows,[])
   const {options} = (await rpc('automationOptions',{generation})).delegation
-  assert.deepEqual(options,{maxLength:4000,maxSteps:20,maxActions:200,maxNameLength:106})
+  assert.deepEqual(options,{maxLength:4000,maxSteps:20,maxActions:200})
   const at = new Date(Date.now()+3600000).toISOString()
-  const draft = {name:'  冬季粮食检查  ',strategy,at}
+  const draft = {strategy,at}
   const {review} = (await rpc('previewAutomation',{generation,draft})).delegation
-  assert.equal(review.title,'冬季粮食检查')
+  assert.equal(review.title,undefined)
   assert.equal(review.strategy,strategy)
   assert.equal(review.maxActions,20)
   assert.equal(row,undefined)
@@ -876,12 +876,11 @@ test('a panel can authorize a one-shot, restore its reservation cold, and cancel
   const created = await rpc('createAutomation',submit)
   assert.equal(created.delegation.created,true)
   assert.equal(row.scheduledAt,at)
-  assert.equal(row.title,'kittensgame · '+review.title)
-  assert.ok(!row.prompt.includes('冬季粮食检查'))
   const [task] = created.state.automation.rows
-  assert.equal(task.title,review.title)
-  assert.match(task.details,/先照顾村民/)
-  assert.ok(!task.details.includes(task.id.slice(0,8)))
+  assert.equal(row.title,'Kittens · '+task.id.slice(0,8))
+  assert.ok(!row.prompt.includes('先照顾村民'))
+  assert.match(task.title,/先照顾村民/)
+  assert.ok(task.details.includes(row.title))
   assert.ok(!JSON.stringify(created).includes('dsh-owner'))
   assert.ok(!JSON.stringify(created).includes('dsh-schedule'))
   assert.equal((await rpc('createAutomation',submit)).delegation.error,'preview_expired')
@@ -1778,4 +1777,115 @@ test('queue changes require individual approvals, recheck membership and keep hi
   const restored = game(t,s.record()).send('get',{goalId})
   assert.equal(restored.used,2)
   assert.equal(restored.last.id,'queue:remove:0')
+})
+
+test('DSH retiming preserves the approved command, legacy display name and spend across a restart',integration,t => {
+  const {s,send,a} = game(t)
+  s.tick()
+  const spec = send('preview',freePlay)
+  send('bind',{spec,goalId,scheduleId,title:'kittensgame · 保留旧委托名'})
+  const proof = delivery()
+  const initial = scheduleRow('active',{updatedAt:'1',timing:{everyMinutes:10}})
+  a.reconcile([initial])
+  const {snapshot} = send('inspect',{goalId},proof)
+  send('act',{id:'gather',snapshot,goalId,count:2},proof)
+  const prompt = instruction(a.goals[0])
+  const rrule = 'DTSTART;TZID=Asia/Shanghai:20300102T143000\nRRULE:FREQ=MINUTELY;INTERVAL=5;COUNT=9'
+  a.reconcile([{...initial,timing:{rrule},updatedAt:'2'}])
+  assert.equal(instruction(a.goals[0]),prompt)
+  assert.throws(() => send('inspect',{goalId},proof),{code:'invalid_delivery'})
+  const restored = game(t,s.record())
+  const task = restored.send('get',{goalId})
+  assert.equal(task.rrule,rrule)
+  assert.equal(task.everyMinutes,undefined)
+  assert.equal(task.used,2)
+  assert.equal(instruction(task),prompt)
+  assert.equal(restored.s.state().automation.rows[0].title,'保留旧委托名')
+  assert.throws(() => restored.send('inspect',{goalId},proof),{code:'invalid_delivery'})
+  restored.a.reconcile([{...initial,timing:{everyMinutes:60},updatedAt:'3'}])
+  assert.equal(restored.send('get',{goalId}).everyMinutes,60)
+  assert.equal(restored.send('get',{goalId}).rrule,undefined)
+  const record = restored.s.record()
+  record.automation.goals[0].strategy = 'tampered'
+  assert.deepEqual(game(t,record).send('list'),[])
+})
+
+test('only the verified last recurring turn can retain an approval after DSH becomes idle',integration,t => {
+  const {a,act,proof,panel,send,decide} = gameplay(t)
+  const last = scheduleRow('ended',{delivered:true,final:true,executing:true,messageId:proof.messageId})
+  a.reconcile([last])
+  act('policies:liberty')
+  const {token} = panel()
+  send('end',{goalId},proof)
+  a.reconcile([{...last,executing:false}])
+  assert.equal(panel().token,token)
+  assert.throws(() => send('inspect',{goalId},{...proof,messageId:'other'}),{code:'invalid_delivery'})
+  decide(false)
+  assert.equal(send('get',{goalId}).status,'ended')
+  assert.throws(() => decide(true,token),{code:'review_expired'})
+  const idle = game(t)
+  idle.bind(freePlay)
+  idle.a.reconcile([{...last,executing:false}])
+  assert.equal(idle.send('get',{goalId}).status,'ended')
+})
+
+test('competing game editors and a DSH edit cannot overwrite each other or replace a binding',integration,async t => {
+  const dir = mkdtempSync(join(tmpdir(),'kittens-amend-'))
+  let service,row,writes = 0
+  const schedule = {
+    async create({title,prompt,target,timing}) {
+      assert.equal(row,undefined)
+      return row = {id:scheduleId,title,prompt,target:{...target,sessionId:owner},
+        kind:timing.kind,everySeconds:timing.every_seconds,updatedAt:'1',status:'active'}
+    },
+    async view({id}) { assert.equal(id,scheduleId); return row },
+    async edit({id,action,expectedUpdatedAt,patch}) {
+      assert.equal(action,'update')
+      assert.equal(id,scheduleId)
+      assert.equal(expectedUpdatedAt,row.updatedAt)
+      assert.deepEqual(Object.keys(patch).sort(),['prompt','timing'])
+      writes++
+      row = {...row,everySeconds:patch.timing.every_seconds,prompt:patch.prompt,updatedAt:String(+row.updatedAt+1)}
+      // DSH publishes the event before the writer sees edit() return.
+      void service.schedulesChanged()
+      await setImmediate()
+      return row
+    }
+  }
+  const open = () => createService({dir,source:source.root,workerFactory:offlineWorker,getSchedule:() => schedule})
+  service = open()
+  t.after(async () => { await service.close(); rmSync(dir,{recursive:true,force:true}) })
+  const {generation} = (await panelRequest(service,'state')).state
+  const rpc = async (op,args={}) => (await panelRequest(service,op,{generation,...args})).delegation
+  const first = await rpc('previewAutomation',{draft:freePlay})
+  assert.ok((await rpc('createAutomation',{token:first.review.token,confirmed:true})).created)
+  const [{id}] = service.bindings()
+  const edit = async (pane,everyMinutes) => {
+    const {editing} = (await rpc('automationOptions',{id,pane})).options
+    const draft = {strategy:'changed '+everyMinutes,everyMinutes}
+    const {review} = await rpc('previewAutomation',{id,pane,version:editing.version,draft})
+    return {pane,action:'update',id,token:review.token,confirmed:true}
+  }
+  const stale = await edit('first',5)
+  row = {...row,everySeconds:1200,updatedAt:'2'}
+  await service.schedulesChanged()
+  assert.equal((await rpc('editAutomation',stale)).error,'schedule_changed')
+  assert.equal(writes,0)
+  const one = await edit('first',60), two = await edit('second',5)
+  assert.equal((await rpc('editAutomation',{...one,id:'other'})).error,'preview_expired')
+  assert.equal((await rpc('createAutomation',one)).error,'preview_expired')
+  const results = await Promise.all([one,two].map(change => rpc('editAutomation',change)))
+  assert.equal(results.filter(result => result.edited).length,1)
+  assert.equal(results.filter(result => result.error === 'schedule_changed').length,1)
+  assert.equal(writes,1)
+  assert.equal((await rpc('editAutomation',one)).error,'preview_expired')
+  await service.close()
+  service = open()
+  const task = await service.automation('get',owner,{goalId:id})
+  assert.equal(task.scheduleId,scheduleId)
+  assert.equal(task.everyMinutes,row.everySeconds/60)
+  assert.equal(task.strategy,'changed '+task.everyMinutes)
+  assert.equal(task.status,'active')
+  assert.equal(row.prompt,instruction(task))
+  assert.ok(!row.prompt.includes(task.strategy))
 })

@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs'
 import { setTimeout as wait } from 'node:timers/promises'
 import { check, GameError } from '../engine/agent.js'
+import { simpleMinutes } from '../engine/timing.js'
 import { deliveryFor, notifySchedule } from './schedule.js'
 
 let skill
@@ -83,7 +84,7 @@ async function dispatch(ctx,send,name,args,exec,onSingleTurn,active) {
   const delivery = await deliveryFor(schedule,{...goal,owner},exec)
   exec.signal.throwIfAborted()
   check(!active || active(exec.agent,args.goalId,delivery),'scheduled_turn_required')
-  if (goal.noticeVersion >= 4 && goal.at) onSingleTurn?.(exec.agent,owner,goal.id,delivery)
+  if (goal.noticeVersion >= 4 && (goal.at || delivery.final)) onSingleTurn?.(exec.agent,owner,goal.id,delivery)
   if (name === 'kittens_inspect') {
     if (![5,6].includes(goal.noticeVersion)) {
       check(Object.keys(args).every(k => ['goalId','tab','target','catalog'].includes(k)) &&
@@ -140,8 +141,8 @@ function researchPage({snapshot,tab,village,resources,choices,ticksPerSecond}) {
 function modelResult(result,{operation,tab,target,catalog,resource,queueSource}) {
   const current = result.goal || result
   if (current.noticeVersion >= 4) {
-    const {id,strategy,at,everyMinutes,status,used,maxActions,round,last} = current
-    const goal = {id,at,everyMinutes,status,used,maxActions,round}
+    const {id,strategy,at,status,used,maxActions,round,last} = current
+    const goal = {id,at,everyMinutes:simpleMinutes(current),status,used,maxActions,round}
     if (current.noticeVersion >= 5) Object.assign(goal,{gameplay:true,review:current.review,declined:current.declined})
     if (current.noticeVersion === 6) Object.assign(goal,{batches:true,condition:current.condition,watch:current.watch})
     if (last && goal.gameplay && (operation === 'status' || result.choices && !tab && !target && !catalog)) {

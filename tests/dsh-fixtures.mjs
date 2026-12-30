@@ -58,6 +58,11 @@ export function apply(ctx) {
   // Only in the disposable fixture: stage a real DSH delivery in the reserved
   // inbox without waking a model. Replay its turn through the native registry.
   ctx.on('agent/created',({agent}) => {
+    if (existsSync(join(home,'test-timed'))) {
+      const record = JSON.parse(readFileSync(join(home,'dsh-kittens-game/current.json'),'utf8'))
+      const goal = record.automation?.goals.find(g => g.owner === agent.session.id)
+      if (goal && ['COUNT','UNTIL','EDIT'].includes(goal.strategy)) return timedAgent(agent,goal)
+    }
     if (agent.session.id !== reserved) {
       if (!watchingCancel) return
       const record = JSON.parse(readFileSync(join(home,'dsh-kittens-game/current.json'),'utf8'))
@@ -77,6 +82,55 @@ export function apply(ctx) {
     return batch.results[0].result.value
   }
 
+  // Drive real clock deliveries in an isolated host. Only the model is
+  // replaced: hold the normal busy slot until its scripted turn ends.
+  function timedAgent(agent,goal) {
+    const session = agent.session
+    let turn = 0
+    const flag = suffix => join(home,'test-'+goal.strategy+'-'+suffix)
+    async function run(input,round) {
+      const id = goal.scheduleId
+      let row
+      for (let i=0;i<100;i++) {
+        row = await schedule.view({id})
+        if (row.lastDelivery?.messageId === input.id) break
+        await new Promise(resolve => setTimeout(resolve,25))
+      }
+      if (row.lastDelivery?.messageId !== input.id || row.target.sessionId !== session.id ||
+          row.status !== (round === 2 ? 'ended' : 'active')) throw new Error('Unexpected timed receipt')
+      session.append('turn/start',{turn:round})
+      session.append('step/start',{turn:round,step:1})
+      agent.inbox.clear()
+      session.append('user/message',input,{surfaceOp:'append'})
+      const call = toolsFor(agent)
+      const goalId = goal.id
+      const inspect = await call('kittens_inspect',{goalId})
+      if (!inspect?.ok || inspect.result.goal.strategy !== goal.strategy) throw new Error('Timed inspect failed')
+      const args = {goalId,snapshot:inspect.result.snapshot,id:'gather'}
+      if (goal.strategy === 'EDIT') {
+        writeFileSync(flag('running'),'ok')
+        for (let i=0;i<200 && !existsSync(flag('continue'));i++) await new Promise(resolve => setTimeout(resolve,50))
+        if (registry.getRegistration('kittens_act',agent)) throw new Error('Running turn kept an edited grant')
+      } else {
+        const act = await call('kittens_act',args)
+        const retry = await call('kittens_act',args)
+        if (!act?.ok || act.result.count !== 1 || !retry?.result?.duplicate || retry.result.goal.used !== round) {
+          throw new Error('Timed action failed or replayed')
+        }
+      }
+      session.append('step/end',{turn:round,step:1})
+      session.append('turn/end',{turn:round,reason:{kind:'completed'}})
+    }
+    let idle
+    agent.followup = input => {
+      agent.inbox.append('next-turn',input)
+      const round = ++turn
+      idle = run(input,round).then(() => writeFileSync(flag(round),'ok'),
+        error => writeFileSync(flag(round),error.message))
+    }
+    agent.whenIdle = () => idle
+  }
+
   async function exerciseSchedule() {
     const record = JSON.parse(readFileSync(join(home,'dsh-kittens-game/current.json'),'utf8'))
     const {id:goalId,owner,scheduleId,strategy} = record.automation.goals[0]
@@ -84,13 +138,13 @@ export function apply(ctx) {
     reserved = owner
     pendingTask = scheduleId
     const row = await schedule.view({id:scheduleId})
-    if (row.title !== 'kittensgame · 照顾村庄') throw new Error('Missing reviewed task name')
+    if (row.title !== 'Kittens · '+goalId.slice(0,8)) throw new Error('Missing generated task name')
     if (row.prompt.includes('过冬') || row.title.includes('过冬')) throw new Error('Strategy in scheduler input')
     if (row.target.kind !== 'new_once' || row.target.sessionId !== owner || row.target.create.agentPreset !== 'standard' ||
       row.everySeconds !== 604800 || ctx.agents.get(owner)) throw new Error('Expected a reserved Standard Session')
     // An unrelated native task deliberately shares the label. No delivery
     // or model will run in this temporary profile.
-    neighborTask ??= await schedule.create({title:row.title,prompt:'An ordinary task about rockets',
+    neighborTask = await schedule.create({title:row.title,prompt:'An ordinary task about rockets',
       timing:{kind:'every',every_seconds:604800},target:{kind:'new_once',create:{agentPreset:'standard'}}})
     const receipt = await schedule.run({id:scheduleId})
     if (!delivered || receipt.lastDelivery?.messageId !== delivered.id ||
@@ -171,7 +225,7 @@ export function apply(ctx) {
         row.everySeconds !== 604800 || row.prompt.includes('喵力') ||
         !JSON.stringify(delivered).includes('Initial delivery.')) throw new Error('Missing resource setup delivery')
     const agent = ctx.agents.get(owner), s = agent.session
-    if (row.title !== 'kittensgame · 喵力满仓打猎' || ctx.sessionTitle.get(s)?.title !== row.title) {
+    if (row.title !== 'Kittens · '+goalId.slice(0,8) || ctx.sessionTitle.get(s)?.title !== row.title) {
       throw new Error('Unexpected resource task or session name')
     }
     const call = toolsFor(agent)

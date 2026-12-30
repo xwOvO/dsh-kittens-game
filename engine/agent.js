@@ -16,10 +16,9 @@ export function check(ok, code) {
 
 export const snapshotLifetime = 120_000
 
-// DSH limits the complete title to 120 UTF-16 code units. A pasted title
-// from the task list should retain just one copy of the display prefix.
+// Preserve valid names from 0.8.1 saves. New tasks use a generated title.
 export const taskPrefix = 'kittensgame · '
-export const maxNameLength = 120 - taskPrefix.length
+const maxNameLength = 120 - taskPrefix.length
 export function taskTitle(value) {
   if (typeof value !== 'string' || /[\p{Cc}\p{Zl}\p{Zp}]/u.test(value)) return
   const name = value.trim().replace(/^(?:kittensgame\s*·\s*)+/i,'')
@@ -42,7 +41,7 @@ export function taskBindings(goals,{cold = false} = {}) {
 
 export function bindingStatus(row) {
   if (row.state === 'unavailable') return 'offline'
-  if (row.state === 'ended' && row.delivered) return 'active'
+  if (row.state === 'ended' && row.delivered && (!row.final || row.executing)) return 'active'
   return row.state
 }
 

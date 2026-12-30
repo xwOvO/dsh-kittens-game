@@ -26,7 +26,7 @@ const release = [
   'skills/kittens-game/references/village.md',
   'skills/kittens-game/references/workshop.md',
   'host/cloud.js', 'host/market.js', 'host/service.js', 'host/storage.js', 'host/supabase.js', 'host/supabase.json',
-  'host/panel.js', 'host/schedule.js', 'host/intent.js', 'host/tools.js', 'engine/agent.js', 'engine/automation.js',
+  'host/panel.js', 'host/schedule.js', 'host/intent.js', 'host/tools.js', 'engine/agent.js', 'engine/automation.js', 'engine/timing.js',
   'host/upstream.js', 'host/worker.js', 'host/updates.js',
   'engine/source.js', 'engine/runtime.js', 'engine/definitions.js', 'engine/adapter.js', 'engine/catalog.js',
   'engine/census.js', 'engine/details.js', 'engine/snapshot.js', 'engine/session.js'

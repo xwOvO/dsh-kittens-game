@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { gameplay, receiptLabel, validatePlay } from './gameplay.js'
 import { plain } from './adapter.js'
+import { readTiming, replaceTiming, timingOf } from './timing.js'
 import { actionQuote, bindingStatus, blocked, boundStatuses, check, describeAction, GameError, inspectGame, isBound, snapshotLifetime,
   researchActions, taskBindings, taskTitle, validateAction } from './agent.js'
 
@@ -16,14 +17,11 @@ function resourceLimit(g, rule) {
   return { id:rule.id, amount:rule.amount }
 }
 
-function timing({at,everyMinutes},restoring) {
-  if (at !== undefined) {
-    check(typeof at === 'string' && /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,3})?(?:Z|[+-]\d\d:\d\d)$/.test(at)
-      && Date.parse(at) > (restoring ? 0 : Date.now()) && everyMinutes === undefined, 'invalid_time')
-    return {at:new Date(at).toISOString()}
-  }
-  check(Number.isSafeInteger(everyMinutes) && everyMinutes >= 1 && everyMinutes <= 10080, 'invalid_interval')
-  return {everyMinutes}
+function timing(args,restoring) {
+  const result = readTiming(args)
+  if (args.at !== undefined) check(result?.at && (restoring || Date.parse(result.at) > Date.now()),'invalid_time')
+  check(result,args.everyMinutes !== undefined ? 'invalid_interval' : 'invalid_rule')
+  return result
 }
 
 // The text is the player's strategy, never a DSH command. The reminder binds
@@ -36,7 +34,7 @@ function strategyScope(args,restoring = false,noticeVersion = 6) {
   // A weekly fallback bounds the number of idle model turns. Only the
   // explicit condition mode grants resource-triggered wake-ups.
   if (args.condition !== undefined) {
-    check(noticeVersion === 6 && args.condition === true && args.at === undefined &&
+    check(noticeVersion === 6 && args.condition === true && Object.keys(timingOf(args)).every(k => k === 'everyMinutes') &&
       (args.everyMinutes === undefined || args.everyMinutes === 10080),'invalid_interval')
   }
   const schedule = args.condition ? {condition:true,everyMinutes:10080} : timing(args,restoring)
@@ -75,6 +73,7 @@ function verifyDelivery(goal,delivery,now) {
   check(delivery?.scheduleId === goal.scheduleId && Number.isSafeInteger(delivery.time) &&
     identifier(delivery.messageId) && delivery.messageId !== goal.revokedMessageId &&
     delivery.time <= now && delivery.time >= (goal.run?.time ?? 0), 'invalid_delivery')
+  if (goal.final) check(delivery.messageId === goal.final,'invalid_delivery')
   if (goal.at) check(delivery.time === Date.parse(goal.at), 'not_due')
   if (goal.run?.time === delivery.time) check(goal.run.messageId === delivery.messageId,'duplicate_delivery')
 }
@@ -98,6 +97,7 @@ function scope(g, {target, stage, targetValue, support, allow = [], reserves = [
     allow = researchActions(g,item)
   }
   const schedule = timing({at,everyMinutes},restoring)
+  if (!once) check(everyMinutes <= 10080,'invalid_interval')
   if (once) {
     check(target !== 'gather', 'single_action_only')
     check(!allow.length && !watch && targetValue === undefined && (maxActions ?? 1) === 1, 'single_action_only')
@@ -137,7 +137,7 @@ function status(g, goal, now) {
   if (goal.used >= goal.maxActions) return 'budget_exhausted'
 }
 
-function publicGoal({owner, pending, run, fired, title, ...goal},delivery) {
+function publicGoal({owner, pending, run, fired, title, approvedTiming, ...goal},delivery) {
   if (goal.noticeVersion >= 4 && delivery && run?.time !== delivery.time) run = {time:delivery.time,used:0}
   if (run) goal.round = {
     time:run.time, used:run.used, limit:maxSteps, remaining:Math.min(maxSteps-run.used,goal.maxActions-goal.used),
@@ -180,7 +180,15 @@ function restoreProgress(g,goal,{run,last,reason}) {
 
 function restoredScope(g,row) {
   if ([4,5,6].includes(row.noticeVersion)) {
-    const spec = strategyScope(row,true,row.noticeVersion)
+    // The original authorization is the hash in the immutable DSH prompt.
+    // Later DSH timing edits have their own, independently checked fields.
+    const spec = strategyScope(row.approvedTiming ? {strategy:row.strategy,...timingOf(row.approvedTiming)} : row,true,row.noticeVersion)
+    if (row.approvedTiming) {
+      const current = timing(row,true)
+      check(!row.condition && !!spec.at === !!current.at,'invalid_goal')
+      spec.approvedTiming = timingOf(spec)
+      replaceTiming(spec,current)
+    }
     check(spec.strategyHash === row.strategyHash && spec.maxActions === row.maxActions &&
       !row.target && !row.support && !row.allow,'invalid_goal')
     if (spec.condition && row.watch) {
@@ -325,20 +333,42 @@ export class Automation {
     for (const row of rows) {
       const goal = this.goals.find(g => g.id === row.id && g.scheduleId === row.scheduleId && g.owner === row.owner)
       if (!isBound(goal)) continue
-      const next = bindingStatus(row)
-      check([...boundStatuses,'ended','deleted','changed'].includes(next),'invalid_schedule')
       const prior = this.schedules.get(goal)
-      if (boundStatuses.includes(next)) this.schedules.set(goal,row)
-      else this.schedules.delete(goal)
+      const retimed = row.timing && goal.noticeVersion >= 4 && !goal.condition &&
+        JSON.stringify(timingOf(goal)) !== JSON.stringify(row.timing)
       // A quick pause and resume can leave the same receipt with a newer
       // DSH revision. Never reuse its tool calls or an old approval token.
       const revised = row.messageId && row.messageId === prior?.messageId &&
-        row.updatedAt !== prior.updatedAt && row.messageId !== goal.revokedMessageId
-      if (next !== goal.status || revised) {
+        (retimed || row.updatedAt !== prior.updatedAt) && row.messageId !== goal.revokedMessageId
+      // A final turn may leave exactly one action for the player. Keep it
+      // available after DSH goes idle, but never revive an earlier review.
+      const awaiting = row.final && !revised && goal.final === row.messageId && (goal.review || goal.pending)
+      const next = awaiting ? 'active' : bindingStatus(row)
+      check([...boundStatuses,'ended','deleted','changed'].includes(next),'invalid_schedule')
+      if (retimed) {
+        const rule = timing(row.timing,true)
+        check(!!goal.at === !!rule.at,'invalid_schedule')
+        goal.approvedTiming ??= timingOf(goal)
+        replaceTiming(goal,rule)
+      }
+      if (row.final && next === 'active') {
+        if (goal.final !== row.messageId) {
+          if (goal.review || goal.pending) this.invalidate(goal)
+          goal.final = row.messageId
+          changed = true
+        }
+      } else if (goal.final) {
+        delete goal.final
+        changed = true
+      }
+      if (boundStatuses.includes(next)) this.schedules.set(goal,row)
+      else this.schedules.delete(goal)
+      if (next !== goal.status || revised || retimed) {
         if (next !== 'active' || revised) {
           const messageId = row.messageId ?? prior?.messageId ?? this.reviews.get(goal.id)?.delivery.messageId ?? goal.run?.messageId
           if (identifier(messageId)) goal.revokedMessageId = messageId
         }
+        if (retimed && !prior && row.messageId && row.messageId === goal.run?.messageId) goal.revokedMessageId = row.messageId
         goal.status = next
         this.invalidate(goal)
         changed = true
@@ -401,7 +431,7 @@ export class Automation {
       if (goal.review && now >= goal.review.expires) {
         this.reviews.delete(goal.id)
         delete goal.review
-        if (goal.at) { this.finish(goal,'ended'); continue }
+        if (goal.at || goal.final) { this.finish(goal,'ended'); continue }
       }
       const terminal = status(g,goal,now)
       if (terminal) { this.finish(goal,terminal); continue }
@@ -464,24 +494,58 @@ export class Automation {
     return publicGoal(goal,delivery)
   }
 
-  options(generation) {
+  editable(id,generation,version) {
+    const goal = this.panelGoal(id,generation)
+    const row = this.schedules.get(goal)
+    check(goal.noticeVersion >= 4 && !goal.condition && ['active','paused'].includes(goal.status) &&
+      !goal.pending && row?.state === goal.status && row.updatedAt &&
+      (version === undefined || version === row.updatedAt),'schedule_changed')
+    return goal
+  }
+
+  options(generation,id) {
     check(this.session.generation === generation,'scope_changed')
-    return {...strategyLimits}
+    if (id === undefined) return {...strategyLimits}
+    const goal = this.editable(id,generation)
+    return {...strategyLimits,editing:{id,version:this.schedules.get(goal).updatedAt,
+      strategy:goal.strategy,...timingOf(goal)}}
   }
 
   preview(args) {
     const s = this.session
     const strategy = Object.hasOwn(args,'strategy')
-    const spec = strategy ? strategyScope(args) : scope(s.runtime.g,args)
-    check(!this.goals.some(row => isBound(row) && (strategy ?
+    const editing = args.editing
+    const current = editing && this.editable(editing.id,s.generation,editing.version)
+    if (current) check(strategy && editing.version && !args.condition,'invalid_scope')
+    const spec = strategy ? strategyScope(args,false,current?.noticeVersion) : scope(s.runtime.g,args)
+    if (current) check(current.used < spec.maxActions,'invalid_budget')
+    check(!this.goals.some(row => row !== current && isBound(row) && (strategy ?
       row.strategy?.trim() === spec.strategy.trim() : row.target === spec.target)),
       'goal_exists')
-    check(this.goals.filter(isBound).length < maxGoals, 'too_many_goals')
-    return { ...spec, saveId:this.saveId, generation:s.generation }
+    check(current || this.goals.filter(isBound).length < maxGoals, 'too_many_goals')
+    return { ...spec, saveId:this.saveId, generation:s.generation,
+      ...(current && {editing:{id:current.id,version:editing.version,used:current.used}}) }
+  }
+
+  // Only the host calls this after a revision-checked DSH update. Retain
+  // the identity, reservation, spent budget, declines and last receipt.
+  amend({spec}) {
+    const {editing,generation,strategy,strategyHash,maxActions} = spec
+    const goal = this.editable(editing.id,generation,editing.version)
+    check(JSON.stringify(this.preview(spec)) === JSON.stringify(spec),'scope_changed')
+    const receipt = this.schedules.get(goal).messageId
+    this.invalidate(goal)
+    if (identifier(receipt)) goal.revokedMessageId = receipt
+    delete goal.approvedTiming
+    replaceTiming(goal,timingOf(spec))
+    Object.assign(goal,{strategy,strategyHash,maxActions})
+    try { this.checkpoint() }
+    catch (error) { goal.status = 'uncertain'; throw error }
+    return publicGoal(goal)
   }
 
   bind(owner, {spec, scheduleId, goalId, title}) {
-    check(identifier(scheduleId) && identifier(goalId) &&
+    check(!spec.editing && identifier(scheduleId) && identifier(goalId) &&
       !this.goals.some(g => g.id === goalId || g.scheduleId === scheduleId),'invalid_binding')
     const { generation, saveId, ...approved } = spec
     const current = this.preview(approved.noticeVersion >= 4 ? approved :
@@ -670,7 +734,7 @@ export class Automation {
       verifyDelivery(goal,delivery,Date.now())
       return this.play(goal,quote,args,delivery,busy,true)
     } catch (error) {
-      if (goal.status === 'active' && goal.at && !goal.pending) this.finish(goal,'ended')
+      if (goal.status === 'active' && (goal.at || goal.final) && !goal.pending) this.finish(goal,'ended')
       throw error
     }
   }
@@ -680,7 +744,7 @@ export class Automation {
     goal.declined.push(id)
     // Other sizes spend the same protected materials for this recipe.
     if (id.startsWith('craft:') && id.includes('/')) goal.declined.push(id.split('/')[0])
-    if (goal.at) this.finish(goal,'ended')
+    if (goal.at || goal.final) this.finish(goal,'ended')
     else this.checkpoint()
   }
 
@@ -732,7 +796,7 @@ export class Automation {
       goal.last = result
       if (goal.condition && !satisfied(s.runtime.g,goal.watch)) delete goal.fired
       delete goal.pending
-      goal.status = status(s.runtime.g,goal,Date.now()) ?? (approved && goal.at ? 'ended' : 'active')
+      goal.status = status(s.runtime.g,goal,Date.now()) ?? (approved && (goal.at || goal.final) ? 'ended' : 'active')
       this.checkpoint()
       if (goal.status !== 'active') this.emit('pause',goal)
       return {...result,saved:true,goal:publicGoal(goal)}
@@ -796,7 +860,7 @@ export class Automation {
       case 'complete':
       case 'end': {
         const goal = this.find(args.goalId,owner)
-        check(goal.noticeVersion >= 4 && (command === 'complete' || goal.at),'outside_goal')
+        check(goal.noticeVersion >= 4 && (command === 'complete' || goal.at || goal.final),'outside_goal')
         if (goal.status !== 'active') return publicGoal(goal)
         verifyDelivery(goal,delivery,Date.now())
         if (goal.review || goal.pending) {
@@ -808,9 +872,11 @@ export class Automation {
       }
       case 'cancel': {
         const goal = this.find(args.goalId,owner)
+        if (delivery) verifyDelivery(goal,delivery,Date.now())
         return goal.status === 'active' ? this.finish(goal,'cancelled') : publicGoal(goal)
       }
-      case 'options': return this.options(args.generation)
+      case 'options': return this.options(args.generation,args.id)
+      case 'amend': return this.amend(args)
       case 'panelBinding': {
         const [binding] = taskBindings([this.panelGoal(args.id,args.generation)])
         check(binding,'goal_not_found')

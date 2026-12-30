@@ -409,27 +409,19 @@ test('a single strategy ends on its verified turn only, and the same session res
   assert.equal(ended.length,1)
 })
 
-const preview = {op:'previewAutomation',draft:{name:'研究火箭学',strategy:'食物充足再研究火箭学，保留冬粮。',everyMinutes:5}}
+const preview = {op:'previewAutomation',draft:{strategy:'食物充足再研究火箭学，保留冬粮。',everyMinutes:5}}
 const confirm = token => ({op:'createAutomation',token,confirmed:true})
 
-test('a player supplies a single-line name and only the reviewed prefixed title reaches DSH', async () => {
+test('automatic task names never include the strategy or an injected client title', async () => {
   const {request,creates,schedule,writes} = fixture()
-  const named = name => request({...preview,draft:{...preview.draft,name}})
-  for (const name of [undefined,null,42,{},'', '   ', 'kittensgame · ', 'a\nb','a\u0000b','a\u2028b','甲'.repeat(107)]) {
-    assert.equal((await named(name)).error,'invalid_name')
-  }
+  assert.equal((await request({...preview,draft:{...preview.draft,name:'name'}})).error,'invalid_scope')
   assert.deepEqual(creates,[])
-  const max = '甲'.repeat(106)
-  const first = (await named(max)).review
-  assert.equal(first.title,max)
-  const {review} = await named('  KittensGame · 喵力满仓打猎  ')
-  assert.equal(review.title,'喵力满仓打猎')
-  assert.equal((await request(confirm(first.token))).error,'preview_expired')
+  const {review} = await request(preview)
+  assert.equal(review.title,undefined)
   assert.ok((await request({...confirm(review.token),title:'replacement',name:'replacement'})).created)
-  assert.equal(schedule.row.title,'kittensgame · '+review.title)
-  assert.equal(writes[0].args.title,schedule.row.title)
-  assert.equal(writes[0].args.spec.title,undefined)
-  assert.ok(!schedule.row.prompt.includes('喵力满仓打猎'))
+  assert.equal(schedule.row.title,'Kittens · '+writes[0].args.goalId.slice(0,8))
+  assert.equal(writes[0].args.title,undefined)
+  assert.ok(!JSON.stringify(schedule.row).includes('火箭学'))
 })
 
 test('panel approval is single-use, tied to its pane, save and exact reviewed scope', async () => {
@@ -453,7 +445,7 @@ test('panel approval is single-use, tied to its pane, save and exact reviewed sc
   assert.equal(creates.length,1)
   assert.equal(writes.length,1)
   assert.equal(writes[0].args.scheduleId,'task')
-  assert.equal(schedule.row.title,'kittensgame · 研究火箭学')
+  assert.equal(schedule.row.title,'Kittens · '+writes[0].args.goalId.slice(0,8))
   assert.ok(schedule.row.prompt.includes(writes[0].args.goalId))
   assert.ok(schedule.row.prompt.includes('skill kittens-game'))
   assert.ok(!JSON.stringify(schedule.row).includes(spec.strategy))
@@ -633,4 +625,57 @@ test('only verified gameplay turns can read fixed guide names, and no model tool
   assert.equal((await call('inspect',{goalId:goal.id,guide:'trade'})).code,'outside_goal')
   assert.equal((await call('inspect',{goalId:goal.id,tab:'Trade'})).code,'outside_goal')
   assert.deepEqual(writes,[])
+})
+
+test('native schedules project only timing from the matching strategy, prompt and session',async () => {
+  const {schedule,exec,spec} = fixture()
+  const goal = {...spec,noticeVersion:6,id:'goal',scheduleId:'task',owner:exec.agent.session.id,status:'active',everyMinutes:10}
+  const base = await createSchedule(schedule,goal)
+  const view = patch => {
+    schedule.row = {...base,...patch}
+    return scheduleSnapshot(schedule,goal)
+  }
+  for (const everyMinutes of [5,10,20,60]) {
+    const row = await view({everySeconds:everyMinutes*60})
+    assert.deepEqual(row.timing,{everyMinutes})
+    assert.equal(row.state,'active')
+  }
+  await assert.rejects(deliveryFor(schedule,goal,exec),{code:'schedule_changed'})
+  const rrule = 'DTSTART;TZID=Asia/Shanghai:20301201T090000\nRRULE:FREQ=HOURLY;COUNT=3'
+  const latest = await view({kind:'rrule',rrule,title:'foreign display text'})
+  assert.deepEqual(latest.timing,{rrule})
+  assert.equal(JSON.stringify(latest).includes('foreign display text'),false)
+  const cron = {expression:'*/10 * * * *',timeZone:'Asia/Shanghai'}
+  assert.deepEqual((await view({kind:'cron',...cron})).timing,{cron:cron.expression,timeZone:cron.timeZone})
+  for (const change of [{kind:'rrule',rrule:rrule+';UNTIL=20301202T000000Z'},
+    {kind:'rrule',rrule:rrule.replace('COUNT=3','COUNT=0')},{everySeconds:59},
+    {target:{kind:'session',sessionId:'other'}},{prompt:'replacement'}]) {
+    assert.equal((await view(change)).state,'changed')
+  }
+  const once = {...goal,at:new Date(Date.now()+60000).toISOString()}
+  const single = await createSchedule(schedule,once)
+  schedule.row = {...single,kind:'rrule',rrule}
+  assert.equal(await scheduleState(schedule,once),'changed')
+  schedule.row.rrule = rrule.replace('HOURLY;COUNT=3','DAILY;COUNT=1')
+  assert.equal((await scheduleSnapshot(schedule,once)).timing.at,once.at)
+  const watch = {...goal,condition:true,everyMinutes:10080}
+  const trigger = await createSchedule(schedule,watch)
+  schedule.row = {...trigger,kind:'rrule',rrule}
+  assert.equal(await scheduleState(schedule,watch),'changed')
+})
+
+test('the last timed receipt can finish its own turn but a manual run after expiry cannot',async () => {
+  const {schedule,exec,spec} = fixture()
+  const rrule = 'DTSTART:20261010T010000Z\nRRULE:FREQ=MINUTELY;UNTIL=20261010T010100Z'
+  const goal = {...spec,id:'goal',owner:exec.agent.session.id,scheduleId:'task',status:'active',rrule}
+  delete goal.everyMinutes
+  const row = await createSchedule(schedule,goal)
+  const scheduledAt = '2026-10-10T01:01:00.000Z'
+  Object.assign(row,{rrule,status:'ended',scheduledAt,executionActive:true})
+  row.lastDelivery.scheduledAt = scheduledAt
+  assert.equal((await scheduleSnapshot(schedule,goal)).final,true)
+  assert.equal((await deliveryFor(schedule,goal,exec)).final,true)
+  row.lastDelivery.scheduledAt = '2026-10-10T01:02:00.000Z'
+  assert.equal((await scheduleSnapshot(schedule,goal)).delivered,false)
+  await assert.rejects(deliveryFor(schedule,goal,exec),{code:'schedule_paused'})
 })

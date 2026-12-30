@@ -1,23 +1,50 @@
 import React, { useContext, useState } from 'react'
+import { simpleMinutes, timingLabel } from '../engine/timing.js'
 import { Game, Modal } from './Controls.jsx'
 
-function initial() {
-  const date = new Date(Date.now()+3600000)
-  const at = new Date(date.getTime()-date.getTimezoneOffset()*60000).toISOString().slice(0,16)
-  return {name:'',strategy:'',mode:'repeat',minutes:15,at}
+function localInput(date) {
+  return new Date(date.getTime()-date.getTimezoneOffset()*60000).toISOString().slice(0,19)
+}
+
+function initial(task = {}) {
+  const at = localInput(new Date(task.at || Date.now()+3600000))
+  const minutes = simpleMinutes(task)
+  const mode = task.at ? 'once' : task.time ? 'calendar' : task.everySeconds ? 'seconds' :
+    !minutes && (task.rrule || task.cron) ? 'custom' : 'repeat'
+  return {strategy:task.strategy ?? '',mode,minutes:minutes ?? 15,at,seconds:task.everySeconds,
+    rule:task.rrule ?? task.cron ?? '',timeZone:task.timeZone ?? Intl.DateTimeFormat().resolvedOptions().timeZone,
+    time:task.time,weekdays:task.weekdays?.join(',')}
+}
+
+function customExample(minutes) {
+  const interval = Number.isSafeInteger(+minutes) && +minutes > 0 && +minutes <= 10080 ? +minutes : 15
+  const start = new Date(Date.now()+interval*60000)
+  const stamp = start.toISOString().slice(0,19).replaceAll(/[-:]/g,'')
+  return 'DTSTART:'+stamp+'Z\nRRULE:FREQ=MINUTELY;INTERVAL='+interval+';COUNT=3'
+}
+
+function formTiming(form,task) {
+  const {mode,at,minutes,rule,timeZone,seconds,time,weekdays} = form
+  if (mode === 'condition') return {condition:true}
+  if (mode === 'once') {
+    if (task?.at && at === localInput(new Date(task.at))) return {at:task.at}
+    return {at:new Date(at).toISOString()}
+  }
+  if (mode === 'custom') return rule.trimStart().startsWith('DTSTART') ? {rrule:rule} : {cron:rule,timeZone}
+  if (mode === 'calendar') return {time,timeZone,...(weekdays !== undefined && {weekdays:weekdays.split(',').map(Number)})}
+  if (mode === 'seconds') return {everySeconds:Number(seconds)}
+  // Editing just the strategy must not reset DSH's original anchor or zone.
+  if (task?.rrule && simpleMinutes(task) === Number(minutes)) return {rrule:task.rrule}
+  return {everyMinutes:Number(minutes)}
 }
 
 function Editor({options,form,setForm,en}) {
-  const {name,strategy,mode,minutes,at} = form
+  const {strategy,mode,minutes,at,rule,timeZone} = form
   const change = patch => setForm({...form,...patch})
+  const choose = mode => change({mode,...(mode === 'custom' && !rule && {rule:customExample(minutes)})})
   return <>
-    <label>{en ? 'Name' : '名称'}
-      <input type="text" autoFocus required value={name} maxLength={options.maxNameLength} autoComplete="off"
-        placeholder={en ? 'For example, grow catnip' : '例如：种猫薄荷'}
-        onChange={e => change({name:e.target.value})}/>
-    </label>
     <label>{en ? 'Content' : '内容'}
-      <textarea rows="4" required value={strategy} maxLength={options.maxLength} autoComplete="off" spellCheck={false}
+      <textarea rows="4" required autoFocus value={strategy} maxLength={options.maxLength} autoComplete="off" spellCheck={false}
         placeholder={en ? 'Describe the task and the result you want.\nFor example, grow some catnip for me.' :
           '说明任务内容和预期结果\n例如：帮我种猫薄荷'}
         onChange={e => change({strategy:e.target.value})}/>
@@ -25,19 +52,42 @@ function Editor({options,form,setForm,en}) {
     {en ? 'Schedule' : '运行时间'}
     <div className="kg-schedule">
       <label>{en ? 'Run' : '执行方式'}
-        <select value={mode} onChange={e => change({mode:e.target.value})}>
+        <select value={mode} onChange={e => choose(e.target.value)}>
           <option value="repeat">{en ? 'Repeat' : '定期执行'}</option>
           <option value="once">{en ? 'Run once' : '定时执行一次'}</option>
-          <option value="condition">{en ? 'Resource condition' : '资源条件'}</option>
+          <option value="custom">{en ? 'Custom rule' : '自定义规则'}</option>
+          {options.editing?.time && <option value="calendar">{en ? 'Calendar' : '按日历执行'}</option>}
+          {options.editing?.everySeconds && <option value="seconds">{en ? 'Interval in seconds' : '按秒间隔'}</option>}
+          {!options.editing && <option value="condition">{en ? 'Resource condition' : '资源条件'}</option>}
         </select>
       </label>
-      {mode === 'condition' ? <small className="kg-muted">{en ?
+      {mode === 'condition' && <small className="kg-muted">{en ?
         'Describe a condition in the task, such as hunting when catpower is full. The model sets one watch. It runs locally with the panel closed.' :
-        '在内容里写明条件，例如「喵力满时帮我打猎」。模型会设置一个资源条件，关闭面板后游戏仍会在本地监测。'}</small> :
-      mode === 'once' ? <label>{en ? 'Local date and time' : '本地日期和时间'}
-        <input type="datetime-local" required value={at} onChange={e => change({at:e.target.value})}/>
-      </label> : <label>{en ? 'Interval (minutes)' : '执行间隔（分钟）'}
-        <input type="number" min="1" max="10080" step="1" required value={minutes} onChange={e => change({minutes:e.target.value})}/>
+        '在内容里写明条件，例如「喵力满时帮我打猎」。模型会设置一个资源条件，关闭面板后游戏仍会在本地监测。'}</small>}
+      {mode === 'once' && <label>{en ? 'Local date and time' : '本地日期和时间'}
+        <input type="datetime-local" step="1" required value={at} onChange={e => change({at:e.target.value})}/>
+      </label>}
+      {mode === 'repeat' && <label>{en ? 'Interval (minutes)' : '执行间隔（分钟）'}
+        <input type="number" min="1" step="1" required value={minutes} onChange={e => change({minutes:e.target.value})}/>
+      </label>}
+      {mode === 'seconds' && <label>{en ? 'Interval (seconds)' : '执行间隔（秒）'}
+        <input type="number" min="60" step="1" required value={form.seconds} onChange={e => change({seconds:e.target.value})}/>
+      </label>}
+      {mode === 'custom' && <>
+        <label>{en ? 'DSH rule' : 'DSH 规则'}
+          <textarea rows="3" required maxLength={8192} value={rule} spellCheck={false} onChange={e => change({rule:e.target.value})}/>
+        </label>
+        <small className="kg-muted">{en ? 'Use DTSTART and RRULE on separate lines, or enter a cron expression. Set COUNT for a fixed number of occurrences or UNTIL for a UTC end time.' :
+          '可粘贴 DSH 的两行规则或 Cron 表达式。RRULE 中用 COUNT 限定次数，或用 UNTIL 指定截止时间（UTC），两者选一。'}</small>
+      </>}
+      {mode === 'calendar' && <>
+        <label>{en ? 'Time' : '时间'}<input type="time" step="any" required value={form.time} onChange={e => change({time:e.target.value})}/></label>
+        {form.weekdays !== undefined && <label>{en ? 'Weekdays (Mon = 1)' : '星期（周一为 1）'}
+          <input required value={form.weekdays} onChange={e => change({weekdays:e.target.value})}/>
+        </label>}
+      </>}
+      {(mode === 'calendar' || mode === 'custom' && !rule.trimStart().startsWith('DTSTART')) && <label>{en ? 'Time zone' : '时区'}
+        <input required value={timeZone} onChange={e => change({timeZone:e.target.value})}/>
       </label>}
     </div>
     <small className="kg-muted">{en ? 'The model receives your task content and game state in a separate session.' :
@@ -46,30 +96,23 @@ function Editor({options,form,setForm,en}) {
 }
 
 function Review({review,options,en}) {
-  const {strategy,at,everyMinutes,maxActions} = review
+  const {strategy,at,maxActions,used} = review
   return <div className="kg-goal-review">
-    <strong>{en ? 'Name' : '名称'}</strong>
-    <div className="kg-task-title">{review.title}</div>
-    <strong>{en ? 'Content' : '内容'}</strong>
+    <strong>{en ? 'Content' : '委托内容'}</strong>
     <div className="kg-strategy-text" tabIndex={0}>{strategy}</div>
-    <strong>{review.condition ? (en ? 'Resource condition' : '资源条件') :
-      at ? new Date(at).toLocaleString()+(en ? ' · One turn' : ' · 仅执行一轮') :
-      en ? 'Every '+everyMinutes+' min' : '每 '+everyMinutes+' 分钟执行一轮'}</strong>
-    <p>{en ? 'The model manages production, jobs, research, crafting, trade, faith and space in this save. It interprets your strategy and decides when to stop.' :
-      '模型可管理当前存档的生产、岗位、科技、合成、贸易、信仰和太空发展。策略中的限制和停止条件由模型判断。'}</p>
+    <p><strong>{at ? new Date(at).toLocaleString()+(en ? ' · One turn' : ' · 仅执行一轮') : timingLabel(review,en)}</strong></p>
     {review.condition && <p>{en ?
-      'Wake now to set one watch, then each time it becomes true. DSH deliveries are at least 60 seconds apart. A weekly fallback may also wake the model. Active watches start the game in the background when DSH launches.' :
-      '立即唤醒模型设置一个条件，此后每次从不满足变为满足时唤醒。DSH 两次投递至少间隔 60 秒，另有每周一次备用唤醒。DSH 重启时会在后台启动游戏以继续监测。'}</p>}
-    <p>{en ? 'A single action can send all hunters, trade all or craft in bulk. This can spend all available inputs.' :
-      '允许全部打猎、全部交易和批量合成。一次批量点击计为一次操作，可能用尽相关资源。'}</p>
-    <p>{en ? 'Review sales, stage changes, policies, sacrifices, rare resources, queues and resets here, one action at a time. Only you can answer game prompts.' :
-      '出售、切换建筑阶段、政策、献祭、稀有资源支出、队列和重置等操作，需要你在「Agent」逐次确认。游戏本身的弹窗仍由你处理。'}</p>
-    <p>{at ? (en ? 'Up to '+maxActions+' actions, at most 15 minutes late.' :
-      '本轮最多操作 '+maxActions+' 次，最多延迟 15 分钟。') :
-      (en ? 'Up to '+options.maxSteps+' actions per turn, '+maxActions+' total. Pause or delete the task under Agent.' :
-        '每轮最多操作 '+options.maxSteps+' 次，累计上限 '+maxActions+' 次。可在「Agent」暂停或删除委托。')}</p>
-    <small className="kg-muted">{en ? 'Keep DSH running. Each wake-up can consume model credits, even when waiting. Action limits do not cap wake-ups.' :
-      '请保持 DSH 运行。每次唤醒都可能消耗模型额度，等待时也可能产生费用。操作上限不限制唤醒次数。'}</small>
+      'One local watch. Wakes on setup, each new match and a weekly fallback, at least 60 seconds apart. Monitoring restarts with DSH.' :
+      '立即设置一个本地监测条件，每次重新满足时触发。两次唤醒至少间隔 60 秒，每周有一次备用唤醒。重启 DSH 后继续监测。'}</p>}
+    <p>{at ? (en ? 'Up to '+maxActions+' actions, at most 15 minutes late.' : '最多操作 '+maxActions+' 次，最多延迟 15 分钟。') :
+      (en ? 'Up to '+options.maxSteps+' actions per turn, '+maxActions+' total.' : '每轮最多 '+options.maxSteps+' 次操作，累计上限 '+maxActions+' 次。')}
+      {used !== undefined && (en ? ' Already used '+used+'. Pending approvals will be cleared.' : '已用 '+used+' 次，保存后待确认操作将取消。')}</p>
+    <p>{en ? 'The agent manages this save and decides when to stop. Bulk actions can use all available resources.' :
+      'Agent 可管理当前存档的生产、岗位、研究、贸易等，并判断何时停止。批量操作可能用尽库存。'}</p>
+    <p>{en ? 'You confirm sales, sacrifices, rare spending, queue changes and resets individually, and handle game prompts.' :
+      '出售、献祭、消耗稀有资源、修改队列和重置等须逐次确认。游戏弹窗由你处理。'}</p>
+    <small className="kg-muted">{en ? 'Keep DSH running. Each wake-up can use model credits, even without an action.' :
+      '请保持 DSH 运行。每次唤醒都可能消耗模型额度，即使没有执行操作。'}</small>
   </div>
 }
 
@@ -122,11 +165,12 @@ const errors = {
   review_expired:['确认已失效，本次未执行。','Approval expired. No action was taken.'],
   quote_changed:['价格、对象或状态已变化，本次未执行。','The price, target or state changed. No action was taken.'],
   unavailable:['操作已不可用。','This action is no longer available.'],
-  invalid_name:['请填写有效的单行名称。','Enter a valid single-line name.'],
+  invalid_rule:['请检查 DSH 规则、时区和起止时间，确保还有下次执行时间。','Check the DSH rule, time zone and dates. A future occurrence is required.'],
+  invalid_budget:['已用次数达到单次委托上限，请保留重复规则。','Too many actions used for a one-time task. Keep a recurring rule.'],
   invalid_strategy:['请填写委托内容。','Enter the task content.'],
   goal_not_found:['委托已结束或存档已变更，请核对委托列表。','The task or save has changed. Check the task list.'],
-  schedule_changed:['DSH 任务状态已变化，请核对后重试。','The DSH task changed. Check its status and try again.'],
-  invalid_interval:['执行间隔应为 1 到 10080 分钟。','Choose an interval from 1 to 10080 minutes.'],
+  schedule_changed:['DSH 任务已变化，请返回委托列表后重试。','The DSH task changed. Return to the task list and try again.'],
+  invalid_interval:['请填写至少 1 分钟的整数间隔。','Enter a whole number of minutes, at least 1.'],
   schedule_unavailable:['当前 DSH 缺少定时任务或按轮加载工具的支持。','This DSH host lacks scheduling or per-turn tool support.'],
   preview_expired:['授权预览已过期，请重新核对。','The preview expired. Review the task again.'],
   scope_changed:['存档或操作范围已变化，请重新核对。','The save or permissions changed. Review the task again.'],
@@ -191,6 +235,7 @@ function TaskRow({goal,en,busy,run}) {
         <p className="kg-muted">{goal.details}</p>
       </div>
       {!deleting && <div className="kg-actions">
+        {goal.canEdit && <button disabled={busy} onClick={() => run({op:'automationOptions',id})}>{en ? 'Edit' : '编辑'}</button>}
         {canPause && <button disabled={busy} onClick={() => edit('pause')}>{en ? 'Pause' : '暂停'}</button>}
         {status === 'paused' && <button disabled={busy} onClick={() => edit('resume')}>{en ? 'Resume' : '恢复'}</button>}
         <button disabled={busy} onClick={() => setDeleting(true)}>{ended ?
@@ -221,14 +266,17 @@ export function Automation({close}) {
   const [busy,setBusy] = useState(false)
   const [error,setError] = useState('')
   const [filter,setFilter] = useState('active')
-  const reset = () => { setReview(); setForm(); setError(''); clearError() }
+  const editing = options?.editing
+  const reset = () => { setOptions(); setReview(); setForm(); setError(''); clearError() }
   function preview(e) {
     e.preventDefault()
-    const {name,strategy,mode,at,minutes} = form
-    if (!name.trim() || !strategy.trim() || busy) return
-    const timing = mode === 'condition' ? {condition:true} :
-      mode === 'once' ? {at:new Date(at).toISOString()} : {everyMinutes:Number(minutes)}
-    run({op:'previewAutomation',draft:{name:name.trim(),strategy,...timing}})
+    if (!form.strategy.trim() || busy) return
+    const draft = {strategy:form.strategy,...formTiming(form,editing)}
+    run({op:'previewAutomation',draft,...(editing && {id:editing.id,version:editing.version})})
+  }
+  function confirm() {
+    const cmd = editing ? {op:'editAutomation',action:'update',id:editing.id} : {op:'createAutomation'}
+    run({...cmd,token:review.token,confirmed:true})
   }
   async function run(cmd) {
     if (busy) return
@@ -237,19 +285,21 @@ export function Automation({close}) {
     clearError()
     try {
       const result = (await send(cmd))?.delegation
-      if (cmd.op === 'createAutomation') setReview()
+      if (cmd.token) setReview()
       if (result?.error) setError(result.error)
       if (result?.options) {
         setOptions(result.options)
-        setForm(initial())
+        setForm(initial(result.options.editing))
       }
       if (result?.review) setReview(result.review)
+      if (result?.edited && cmd.action === 'update') reset()
       if (result?.created) { reset(); setFilter('active') }
     } finally { setBusy(false) }
   }
   const create = () => run({op:'automationOptions'})
   const rows = automation.rows.filter(goal => filter === 'all' || groupOf(goal) === filter)
-  const title = review ? (en ? 'Review permissions' : '核对授权') : form ? (en ? 'New task' : '新建委托') : automation.title
+  const title = review ? (en ? 'Review permissions' : '核对授权') :
+    editing ? (en ? 'Edit task' : '编辑委托') : form ? (en ? 'New task' : '新建委托') : automation.title
   const actions = !form && <button className="kg-task-primary" disabled={busy} onClick={create}>
     <svg aria-hidden="true" width="14" height="14" viewBox="0 0 14 14"><path stroke="currentColor" d="M2 7h10M7 2v10"/></svg>
     {en ? 'New' : '新建'}
@@ -260,8 +310,8 @@ export function Automation({close}) {
       <div className="kg-task-body"><Review review={review} options={options} en={en}/></div>
       <div className="kg-task-footer kg-actions">
         <button disabled={busy} onClick={() => setReview()}>{en ? 'Back' : '返回修改'}</button>
-        <button className="kg-task-primary" disabled={busy} onClick={() => run({op:'createAutomation',token:review.token,confirmed:true})}>
-          {en ? 'Authorize and create' : '确认授权并创建'}</button>
+        <button className="kg-task-primary" disabled={busy} onClick={confirm}>
+          {editing ? (en ? 'Authorize and save' : '确认授权并保存') : (en ? 'Authorize and create' : '确认授权并创建')}</button>
       </div>
     </> : <form onSubmit={preview}>
       <div className="kg-task-body">
@@ -271,7 +321,7 @@ export function Automation({close}) {
       </div>
       <div className="kg-task-footer kg-actions">
         <button type="button" disabled={busy} onClick={reset}>{en ? 'Cancel' : '取消'}</button>
-        <button type="submit" className="kg-task-primary" disabled={busy || !form.name.trim() || !form.strategy.trim()}>
+        <button type="submit" className="kg-task-primary" disabled={busy || !form.strategy.trim()}>
           {en ? 'Review permissions' : '核对授权'}</button>
       </div>
     </form> : <>

@@ -9,6 +9,9 @@ const result = await build({
   minify: true, legalComments: 'none', metafile: true
 })
 for (const file of Object.keys(result.metafile.inputs)) {
+  // Pure timing helpers are shared by the form and the host. All other
+  // engine modules and dependencies must stay out of the browser bundle.
+  if (file.replaceAll('\\','/') === 'engine/timing.js') continue
   if (!/^client\/[\w.-]+$/.test(file.replaceAll('\\','/'))) throw new Error('Unexpected client input ' + file)
 }
 const code = result.outputFiles[0].text

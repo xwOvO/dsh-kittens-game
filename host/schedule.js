@@ -1,5 +1,6 @@
 import { setTimeout as wait } from 'node:timers/promises'
 import { check } from '../engine/agent.js'
+import { readTiming, timingOf } from '../engine/timing.js'
 
 // The schedule is a wake-up, never the authority for an arbitrary game command.
 // Keep the prompt deterministic so a repurposed task cannot reuse a grant.
@@ -48,19 +49,57 @@ export function instruction(goal) {
     'Never create another schedule or request a separate action. Report actual results in the user’s language.'
 }
 
-function matches(row,goal) {
-  return row?.id === goal.scheduleId && (row.target?.kind === 'session' ||
-    [3,4,5,6].includes(goal.noticeVersion) && row.target?.kind === 'new_once' && row.target.create?.agentPreset === 'standard') &&
-    row.target.sessionId === goal.owner && row.prompt === instruction(goal) &&
-    (goal.at ? row.kind === 'at' && row.scheduledAt === goal.at :
-      row.kind === 'every' && row.everySeconds >= goal.everyMinutes * 60)
+// A timing edit can never turn an approved one-shot into a repeating
+// grant, repurpose the instructions, or redirect a reserved session.
+function boundTiming(row,goal) {
+  if (row?.id !== goal.scheduleId || !(row.target?.kind === 'session' ||
+      [3,4,5,6].includes(goal.noticeVersion) && row.target?.kind === 'new_once' && row.target.create?.agentPreset === 'standard') ||
+      row.target.sessionId !== goal.owner || row.prompt !== instruction(goal)) return
+  if (!(goal.noticeVersion >= 4) || goal.condition) {
+    if (goal.at) return row.kind === 'at' && row.scheduledAt === goal.at && {at:goal.at}
+    return row.kind === 'every' && row.everySeconds >= goal.everyMinutes * 60 && {everyMinutes:goal.everyMinutes}
+  }
+  if (goal.at) {
+    if (row.kind === 'at' || row.kind === 'after' ||
+        row.kind === 'rrule' && readTiming({rrule:row.rrule}) && /(?:;|:)COUNT=1(?:;|$)/.test(row.rrule)) {
+      return readTiming({at:row.scheduledAt})
+    }
+    return
+  }
+  switch (row.kind) {
+    case 'every': return readTiming({everySeconds:row.everySeconds})
+    case 'rrule': return readTiming({rrule:row.rrule})
+    case 'cron': return readTiming({cron:row.expression,timeZone:row.timeZone})
+    case 'daily': return readTiming({time:row.time,timeZone:row.timeZone})
+    case 'weekly': return row.weekdays && readTiming({time:row.time,timeZone:row.timeZone,weekdays:row.weekdays})
+  }
+}
+
+export function scheduleTiming(goal) {
+  if (goal.at) return {kind:'at',at:goal.at}
+  if (goal.rrule) return {kind:'rrule',rrule:goal.rrule}
+  if (goal.cron) return {kind:'cron',cron:{expression:goal.cron,time_zone:goal.timeZone}}
+  if (goal.time) {
+    const kind = goal.weekdays ? 'weekly' : 'daily'
+    return {kind,[kind]:{time:goal.time,time_zone:goal.timeZone,...(goal.weekdays && {weekdays:goal.weekdays})}}
+  }
+  return {kind:'every',every_seconds:goal.everySeconds ?? goal.everyMinutes*60}
+}
+
+// DSH marks the task ended on inbox delivery. A manual run after expiry
+// has a different occurrence and must never reopen the grant.
+function finalReceipt(row,owner) {
+  const receipt = row.lastDelivery
+  return row.status === 'ended' && !!row.scheduledAt && row.scheduledAt === receipt?.scheduledAt &&
+    receipt.targetSessionId === owner && !!receipt.messageId &&
+    (row.kind === 'at' || row.kind === 'after' || row.kind === 'rrule' && /(?:;|:)(COUNT|UNTIL)=/.test(row.rrule))
 }
 
 export async function createSchedule(schedule,goal,signal) {
   return schedule.create({
     title:goal.title ?? 'Kittens · ' + (goal.noticeVersion >= 4 ? goal.id.slice(0,8) : goal.allow[0].label),
     prompt:instruction(goal),
-    timing:goal.at ? {kind:'at',at:goal.at} : {kind:'every',every_seconds:goal.everyMinutes*60},
+    timing:scheduleTiming(goal),
     // DSH reserves an id now and creates the Session on first delivery.
     // Never accept a destination from a browser or a user's chat.
     target:{kind:'new_once',create:{agentPreset:'standard'}}
@@ -122,16 +161,20 @@ export async function deliveryFor(schedule,goal,exec) {
   for (const delay of [0,50,150,350]) {
     if (delay) await wait(delay,undefined,{signal:exec.signal})
     const row = await schedule.view({id:goal.scheduleId})
-    check(matches(row,goal),'schedule_changed')
+    const timing = boundTiming(row,goal)
+    // A timing change can race a tool call before the global event. Only
+    // reconciliation may adopt it and invalidate the previous turn.
+    check(timing && (!(goal.noticeVersion >= 4) || goal.condition || goal.at ||
+      JSON.stringify(timingOf(goal)) === JSON.stringify(timing)),'schedule_changed')
     const receipt = row.lastDelivery
     if (messageId !== receipt?.messageId) continue
     check(receipt.messageId !== goal.revokedMessageId,'invalid_delivery')
     check(receipt.targetSessionId === goal.owner,'wrong_destination')
-    if (goal.at) {
-      // A one-shot is already ended by the time its Agent gets to act.
-      check(row.status === 'ended' && receipt.scheduledAt === goal.at,'not_due')
-    } else check(row.status === 'active','schedule_paused')
-    return { scheduleId:row.id, time:Date.parse(receipt.scheduledAt), messageId:receipt.messageId }
+    const final = finalReceipt(row,goal.owner)
+    if (goal.at) check(final && timing.at === goal.at,'not_due')
+    else check(row.status === 'active' || final,'schedule_paused')
+    return {scheduleId:row.id,time:Date.parse(receipt.scheduledAt),messageId:receipt.messageId,
+      ...(final && !goal.at && {final:true})}
   }
   check(false,'unverified_delivery')
 }
@@ -150,13 +193,13 @@ export async function notifySchedule(schedule,{event,goal,previous}) {
     for (let attempt = 0; attempt < 3; attempt++) {
       const row = await schedule.view({id:goal.scheduleId})
       check(row && (!row.code || row.code === 'schedule_not_found'),'schedule_unavailable')
-      if (!matches(row,goal) || row.status !== 'active') return
+      if (!boundTiming(row,goal) || row.status !== 'active') return
       try { return await pauseSchedule(schedule,row,goal.owner) }
       catch (error) { if (error.code !== 'pause_failed' || attempt === 2) throw error }
     }
   } else if (event === 'ready' && (goal.watch || goal.condition) && schedule?.submit) {
     const row = await schedule.view({id:goal.scheduleId})
-    if (!matches(row,goal) || row.status !== 'active') return
+    if (!boundTiming(row,goal) || row.status !== 'active') return
     if (goal.condition && (row.executionActive || row.lastDelivery?.messageId !== previous ||
         Date.parse(row.deliveryFloorEndsAt) > Date.now())) return
     const text = goal.condition ? (goal.watch ? 'Resource condition observed. Recheck live inventory.' :
@@ -182,13 +225,12 @@ export async function scheduleSnapshot(schedule,goal) {
     return {...result,state:'deleted'}
   }
   if (row?.id !== scheduleId || row.code || !['active','paused','ended'].includes(row.status)) return result
-  if (!matches(row,goal)) return {...result,state:'changed'}
+  const timing = boundTiming(row,goal)
+  if (!timing) return {...result,state:'changed'}
   const receipt = row.lastDelivery
-  // A one-shot ends at inbox delivery, before the first tool call and
-  // possibly well before the player responds to an approval request.
-  const delivered = goal.at && row.status === 'ended' && receipt?.scheduledAt === goal.at &&
-    receipt.targetSessionId === owner && !!receipt.messageId
-  return {...result,state:row.status,delivered:!!delivered,
+  const delivered = finalReceipt(row,owner)
+  return {...result,state:row.status,delivered,timing,
+    ...(delivered && !goal.at && {final:true,executing:!!row.executionActive}),
     updatedAt:row.updatedAt,messageId:receipt?.messageId,floor:Date.parse(row.deliveryFloorEndsAt) || 0}
 }
 

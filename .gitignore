@@ -53,6 +53,7 @@
 !/engine/agent.js
 !/engine/gameplay.js
 !/engine/automation.js
+!/engine/timing.js
 !/engine/catalog.js
 !/engine/census.js
 !/engine/definitions.js

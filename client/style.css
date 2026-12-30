@@ -918,16 +918,15 @@
   & .kg-decision > small { display:block; margin:4px 0; }
   & fieldset > label { display:grid; gap:10px; margin-bottom:20px; }
   & fieldset :is(input,textarea,select) { font:inherit; border-radius:0; min-width:0; }
-  & fieldset > label :is(input,textarea) {
-    width:100%; padding:6px 10px;
+  & fieldset > label textarea {
+    min-height:112px; padding:10px 12px; line-height:1.6;
     &:not(:focus) { background:color-mix(in srgb,var(--kg-ink) 3%,var(--kg-bg)); }
     &:focus-visible { outline:1px solid var(--kg-active); outline-offset:-1px; }
   }
-  & fieldset > label textarea { min-height:112px; padding:10px 12px; line-height:1.6; }
   & .kg-schedule { margin:10px 0; border:1px solid var(--kg-rule); }
   & .kg-schedule :is(label,small) { display:flex; flex-wrap:wrap; align-items:center; padding:8px 12px; }
   & .kg-schedule label + *, & .kg-task-footer { border-top:1px solid var(--kg-rule); }
   & .kg-schedule :is(select,input) { margin-left:auto; font-size:13px; text-align:right; border:0; min-height:32px; }
-  & .kg-task-title, & .kg-strategy-text { margin-bottom:16px; }
-  & .kg-strategy-text { white-space:pre-wrap; overflow:auto; max-height:25vh; }
+  & .kg-schedule textarea { min-height:80px; margin-top:8px; font:13px/1.6 monospace; }
+  & .kg-strategy-text { white-space:pre-wrap; overflow:auto; max-height:25vh; margin-bottom:16px; }
 }

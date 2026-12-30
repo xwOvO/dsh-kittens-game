@@ -138,9 +138,10 @@ parentPort.on('message', async ({ seq, op, payload }) => {
         if (fatal) throw fatal
         try {
           value = session.automation.request(payload,cloud.state().busy)
-          if (payload.command === 'bind') publishBindings()
+        } finally {
+          if (['bind','amend'].includes(payload.command)) publishBindings()
+          updates.advance()
         }
-        finally { updates.advance() }
         break
       case 'request':
         if (payload.op === 'reviewAutomation') {

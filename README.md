@@ -21,7 +21,7 @@ Open the **kittens** tab. The plugin downloads the game files from the [original
 
 An agent can look after your village while you’re away. **Keep DSH running** even if you close the game panel.
 
-1. Select **Agent → New** in the bottom-right corner of the game and give your task a name.
+1. Select **Agent → New** in the bottom-right corner of the game.
 2. Under **Content**, describe what you want the agent to do. Choose a schedule under **Run**.
 3. Select **Review permissions**. Check the instructions, timing and permissions, then select **Authorize and create**.
 

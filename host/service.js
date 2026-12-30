@@ -10,7 +10,7 @@ export const endpoint = 'kittens/run'
 export function createService({ dir = dataDirectory(), source, workerFactory, onAutomation, getSchedule, onBindings } = {}) {
   let css, routes, worker, sequence = 0, closed = false
   let initialized, retry, syncing = Promise.resolve(), ready = false
-  let lastSync, changing, changedAgain
+  let lastSync, changing, changedAgain, editing
   const waiting = new Map()
   function fail(error) {
     for (const item of waiting.values()) item.reject(error)
@@ -68,6 +68,9 @@ export function createService({ dir = dataDirectory(), source, workerFactory, on
   // game before the first panel opens.
   // Even overlapping reads must reach the single writer in order.
   async function syncSchedules() {
+    // DSH announces its write before edit() resolves. Wait for the matching
+    // private grant to commit before comparing the new prompt with the save.
+    while (editing) await editing.catch(() => {})
     if (!getSchedule || closed || !routes?.length) return
     const current = worker
     const schedule = getSchedule()
@@ -143,7 +146,8 @@ export function createService({ dir = dataDirectory(), source, workerFactory, on
     if (!getSchedule) return post(op,payload)
     await initialize()
     const decision = op === 'request' && ['reviewAutomation','answer'].includes(payload.op)
-    if (decision || op === 'automation' && payload.command === 'preview') await syncSchedules()
+    if (decision || op === 'automation' && (payload.command === 'preview' ||
+        payload.command === 'options' && payload.args.id !== undefined)) await syncSchedules()
     if (decision || op === 'automation' && payload.delivery) {
       // A pause or deletion may have committed while an older read was
       // outstanding. Drain every already announced change before posting
@@ -151,15 +155,32 @@ export function createService({ dir = dataDirectory(), source, workerFactory, on
       let barrier
       do {
         barrier = syncing
-        await Promise.all([barrier,changing])
-      } while (barrier !== syncing || changing)
+        await Promise.all([barrier,changing,editing?.catch(() => {})])
+      } while (barrier !== syncing || changing || editing)
     }
     const value = await post(op,payload)
     if (op === 'automation' && payload.command === 'bind') await syncSchedules()
     return value
   }
   const automation = (command, owner, args, delivery) => send('automation',{command,owner,args,delivery})
-  const panel = panelRequests(getSchedule,automation,syncSchedules)
+  async function editGrant(write) {
+    // Serialize edits with already started reads. Only use the private
+    // worker channel inside this section, so a change callback cannot
+    // inadvertently wait on itself.
+    while (editing) await editing.catch(() => {})
+    const current = worker
+    const sendEdit = (command,args) => {
+      if (!current || current !== worker) throw new GameError('scope_changed')
+      return post('automation',{command,args,owner:'panel'})
+    }
+    editing = syncing.then(() => write(sendEdit))
+    try { return await editing }
+    finally {
+      editing = undefined
+      await syncSchedules()
+    }
+  }
+  const panel = panelRequests(getSchedule,automation,syncSchedules,editGrant)
   return {
     // Never expose these private adapters through ctx.kittens or a raw RPC.
     automation,
