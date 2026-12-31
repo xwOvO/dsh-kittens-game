@@ -2,7 +2,7 @@
 // command. Closures below stay inside the single writer for one synchronous
 // inspection or execution. Snapshots keep only scalar quotes and view keys.
 import { plain } from './adapter.js'
-import { check, cost, describeAction, gameButton, inspectGame, protectedResources, purchaseRisk } from './agent.js'
+import { check, cost, describeAction, gameButton, inspectGame, protectedResources, purchaseRisk, routineTarget } from './agent.js'
 import { catalog } from './catalog.js'
 import { identity } from './census.js'
 import { craftBatches, queueState, snapshot } from './snapshot.js'
@@ -499,16 +499,13 @@ export function gameplay(session,args,goal,validating = false) {
 // A short shopping list can share one snapshot across tabs. Only offer the
 // requested main buttons and their native batches, never assignment links.
 export const maxTargets = 8
-function routineTarget(id) {
-  return typeof id === 'string' && /^(gather|refine|village:huntBtn|religion:praiseBtn|(?:craft|tradeBtn):[\w-]+)$/.test(id)
-}
 
-export function routineGameplay(session,targets,goal) {
+export function routineGameplay(session,targets,goal,activeResources) {
   check(goal?.noticeVersion === 6,'outside_goal')
   check(Array.isArray(targets) && targets.length && targets.length <= maxTargets &&
     new Set(targets).size === targets.length && targets.every(routineTarget),'invalid_arguments')
   const choices = [], plans = new Map(), unavailable = []
-  const relevant = new Set(goal.watches?.map(rule => rule.id))
+  const relevant = new Set(activeResources ?? goal.watches?.map(rule => rule.id))
   let inventory, catnipReserve
   for (const target of targets) {
     // Reuse the exact controller/pricing path used at execution, without

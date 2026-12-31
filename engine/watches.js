@@ -1,6 +1,6 @@
 // Resource checks run on the game's clock. A matching observation can request
 // a wake, but only a verified delivery can claim the resources for that turn.
-import { check } from './agent.js'
+import { check, routineTarget } from './agent.js'
 
 export const watchLimits = {maxWatches:8,maxCooldown:10080}
 // Give related resources a short window to join the same turn. A single
@@ -16,7 +16,7 @@ export function readWatches(g,rows,tool = false) {
   const ids = new Set()
   return Array.from(rows,row => {
     const key = tool ? 'resource' : 'id'
-    check(only(row,[key,'when','amount','recover','cooldownMinutes']),'invalid_watches')
+    check(only(row,[key,'when','amount','recover','cooldownMinutes','target']),'invalid_watches')
     const id = row[key]
     const {when,amount,recover,cooldownMinutes} = row
     check(typeof id === 'string' && g.resPool.resources.some(r => r.name === id),'invalid_resource')
@@ -26,6 +26,13 @@ export function readWatches(g,rows,tool = false) {
     else check(['at_least','at_most','percent'].includes(when) && Number.isFinite(amount) &&
       (when === 'at_most' ? amount >= 0 : amount > 0) && (when !== 'percent' || amount <= 100),'invalid_threshold')
     const rule = when === 'full' ? {id,when} : {id,when,amount}
+    if (row.target !== undefined) {
+      const target = row.target
+      check(routineTarget(target) &&
+        (!target.startsWith('craft:') || g.workshop.crafts.some(c => 'craft:'+c.name === target)) &&
+        (!target.startsWith('tradeBtn:') || g.diplomacy.races.some(r => 'tradeBtn:'+r.name === target)),'invalid_watch_target')
+      rule.target = target
+    }
     if (recover !== undefined) {
       check(Number.isFinite(recover) && recover >= 0 &&
         (when === 'at_most' ? recover > amount : recover < (when === 'full' ? 100 : amount)),'invalid_recovery')

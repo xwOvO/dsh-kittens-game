@@ -485,7 +485,7 @@ export class Automation {
     const watches = readWatches(s.runtime.g,args.watches ?? [{resource,when,amount,recover,cooldownMinutes}],true)
     if (goal.watches) {
       check(JSON.stringify(goal.watches) === JSON.stringify(watches),'watch_already_set')
-      return publicGoal(goal,delivery,s.runtime.g)
+      return this.watchReceipt(goal,delivery,busy)
     }
     this.invalidate(goal)
     // Re-identification after a text edit must not replay an unchanged
@@ -506,7 +506,52 @@ export class Automation {
       Object.assign(goal,{previousWatches,edges})
       throw error
     }
-    return publicGoal(goal,delivery,s.runtime.g)
+    return this.watchReceipt(goal,delivery,busy)
+  }
+
+  watchReceipt(goal,delivery,busy) {
+    const g = this.session.runtime.g
+    const {goal:result,...next} = this.watchView(goal,delivery,busy)
+    const noCapacity = goal.watches.filter(w => (w.when === 'full' || w.when === 'percent') &&
+      !(g.resPool.get(w.id).maxValue > 0)).map(w => w.id)
+    if (noCapacity.length) result.noCapacity = noCapacity
+    // The watch has already been saved. A missing quote must never cause a
+    // caller to repeat setup. An empty triggered list is itself a live check.
+    if (next.snapshot) result.next = next
+    return result
+  }
+
+  watchView(goal,delivery,busy) {
+    const s = this.session
+    const g = s.runtime.g
+    const visible = publicGoal(goal,delivery,g)
+    const blockedBy = blocked(s,busy) || (goal.review && 'review_pending') ||
+      (!visible.round.remaining && 'round_limit') || conditionBlock(g,goal,delivery)
+    const view = {goal:visible,blocked:blockedBy,choices:[]}
+    if (blockedBy === 'watch_required') {
+      // Use visible game IDs, labels and capacities, not a full gameplay page.
+      const ids = new Set(g.resPool.resources.map(r => r.name))
+      view.resources = inventory(g).filter(r => ids.has(r.id)).map(({id,label,max}) => ({id,label,max:max || undefined}))
+      if (!view.resources.some(r => r.id === 'catnip')) {
+        const r = g.resPool.get('catnip')
+        view.resources.push({id:r.name,label:plain(r.title),max:r.maxValue || undefined})
+      }
+    }
+    if (blockedBy) return view
+    const live = goal.watches.filter(w => visible.triggered.includes(w.id))
+    const targets = [...new Set(live.map(w => w.target).filter(Boolean))]
+    if (targets.length) {
+      // Reuse the same short-lived quotes and validation as explicit targets.
+      // Failure of this read-only enrichment never invalidates a saved watch.
+      const args = {goalId:goal.id,targets,fromWatch:true}
+      try { return this.quote(goal.owner,args,goal,busy,delivery) }
+      catch { /* Fall back to the matching stock for explicit lookups. */ }
+    }
+    view.resources = live.map(({id}) => {
+      const r = g.resPool.get(id)
+      return {id,value:r.value,max:r.maxValue || undefined}
+    })
+    return view
   }
 
   editable(id,generation,version) {
@@ -587,20 +632,28 @@ export class Automation {
   }
 
   inspect(owner, args, busy, delivery) {
-    const s = this.session
     const goal = args.goalId ? this.find(args.goalId,owner) : undefined
     if (goal) {
       check(goal.status === 'active','inactive_goal')
       if (goal.noticeVersion >= 4) verifyDelivery(goal,delivery,Date.now())
+      if (goal.condition && args.detail !== 'full' && Object.keys(args).every(k => k === 'goalId' || k === 'detail')) {
+        return this.watchView(goal,delivery,busy)
+      }
     }
-    const expanded = args.targets !== undefined ? routineGameplay(s,args.targets,goal) :
+    return this.quote(owner,args,goal,busy,delivery)
+  }
+
+  quote(owner,args,goal,busy,delivery) {
+    const s = this.session
+    const active = goal?.condition ? triggered(s.runtime.g,goal,delivery) : undefined
+    const expanded = args.targets !== undefined ? routineGameplay(s,args.targets,goal,args.fromWatch ? active : undefined) :
       goal?.noticeVersion >= 5 && gameplay(s,args,goal)
     const state = expanded ? expanded.state : inspectGame(s,args,goal)
     const snapshot = randomUUID()
     const quotes = expanded ? new Map([...expanded.plans].map(([id,plan]) => [id,plan.key])) :
       new Map(state.choices.filter(c => c.enabled && c.permitted !== false).map(c => [c.id,actionQuote(c)]))
     this.quotes.set(snapshot,{ owner, goalId:goal?.id, generation:s.generation, revision:s.revision,
-      triggers:goal?.watches?.length > 1 ? triggered(s.runtime.g,goal,delivery) : undefined,
+      triggers:goal?.watches?.length > 1 ? active : undefined,
       query:expanded ? structuredClone(args) : undefined,
       target:(!args.tab || args.tab === state.target?.tab) ? state.target?.id : undefined,
       messageId:delivery?.messageId,expires:Date.now()+snapshotLifetime, tab:state.tab, quotes })
@@ -678,6 +731,20 @@ export class Automation {
     if (goal) {
       verifyDelivery(goal,delivery,now)
       if (goal.noticeVersion >= 4) check(quote.messageId === delivery.messageId,'stale_snapshot')
+    }
+    // The shared automatic quote is for the requested pairs only. Explicit
+    // lookups remain available for other steps in a complex strategy.
+    if (quote.query?.fromWatch && quote.triggers) {
+      for (const item of args.actions ?? [args]) {
+        check(identifier(item.id) && goal.watches.some(w => w.id === item.trigger &&
+          w.target === item.id.split('/')[0]),'invalid_trigger')
+      }
+    }
+    // A single action may lose its condition while a peer is still live.
+    // Only skip an originally quoted action with a valid, now stale trigger.
+    if (!args.actions && quote.triggers?.includes(args.trigger) && quote.quotes.has(id) &&
+        conditionBlock(s.runtime.g,goal,delivery,args.trigger)) {
+      return this.skippedTriggers(goal,delivery,busy,snapshot,[{id,trigger:args.trigger,code:'condition_not_met'}])
     }
     if (args.actions) check(quote.query?.targets,'not_quoted')
     if (quote.query?.targets) return this.playRoutine(goal,quote,args,delivery,busy)
@@ -785,6 +852,13 @@ export class Automation {
     else this.checkpoint()
   }
 
+  skippedTriggers(goal,delivery,busy,snapshot,skipped) {
+    const {goal:current,...next} = this.watchView(goal,delivery,busy)
+    check(current.triggered.length,'condition_not_met')
+    this.quotes.delete(snapshot)
+    return {saved:false,count:0,skipped,goal:current,...(next.snapshot && {next})}
+  }
+
   // A group is an ordered set of independent clicks, not an atomic purchase.
   // Check the entire request before spending. Then re-price each click against
   // the original quote, even after our own previous click changed the game.
@@ -798,7 +872,10 @@ export class Automation {
       for (const item of actions) {
         if (quote.triggers) {
           check(quote.triggers.includes(item.trigger),'invalid_trigger')
-          if (conditionBlock(s.runtime.g,goal,delivery,item.trigger)) continue
+          if (conditionBlock(s.runtime.g,goal,delivery,item.trigger)) {
+            check(quote.quotes.has(item.id),'not_quoted')
+            continue
+          }
         } else if (item.trigger !== undefined) check(item.trigger === goal.watches?.[0]?.id,'invalid_trigger')
         const plan = validatePlay(s,quote,item.id,1,goal)
         check(!plan.confirmation,'single_action_only')
@@ -835,7 +912,7 @@ export class Automation {
         break
       }
     }
-    check(results.length,'condition_not_met')
+    if (!results.length) return this.skippedTriggers(goal,delivery,busy,snapshot,skipped)
     const receipt = actions ? {results,stopped,skipped:skipped.length ? skipped : undefined} : results[0]
     if (actions) this.batchReceipts.set(goal,{snapshot,ids:JSON.stringify(actions),messageId:delivery.messageId,receipt})
     const response = {...receipt,goal:publicGoal(goal,delivery,this.session.runtime.g)}
@@ -844,11 +921,12 @@ export class Automation {
       response.changes = Object.fromEntries(inventory(s.runtime.g)
         .filter(r => r.value !== (before.get(r.id) ?? 0))
         .map(r => [r.id,[before.get(r.id) ?? 0,r.value]]))
-      const done = new Set(results.map(r => r.id.split('/')[0]))
-      const targets = quote.query.targets.filter(target => !done.has(target))
+      const done = new Set([...results,...skipped].map(r => r.id.split('/')[0]))
+      const targets = quote.query.targets.filter(target => !done.has(target) &&
+        (!quote.query.fromWatch || goal.watches.some(w => w.target === target && response.goal.triggered.includes(w.id))))
       if (targets.length && goal.status === 'active' && response.goal.round.remaining &&
           !goal.review && !goal.pending && !blocked(s,busy) && !conditionBlock(s.runtime.g,goal,delivery)) {
-        const next = this.inspect(goal.owner,{goalId:goal.id,targets},busy,delivery)
+        const next = this.inspect(goal.owner,{...quote.query,targets},busy,delivery)
         const {snapshot,resources,choices,unavailable,catnipReserve} = next
         response.next = {snapshot,resources,choices,unavailable,catnipReserve}
       }

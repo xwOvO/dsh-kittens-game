@@ -139,7 +139,7 @@ parentPort.on('message', async ({ seq, op, payload }) => {
         try {
           value = session.automation.request(payload,cloud.state().busy)
         } finally {
-          if (['bind','amend'].includes(payload.command)) publishBindings()
+          if (['bind','amend','watch'].includes(payload.command)) publishBindings()
           updates.advance()
         }
         break

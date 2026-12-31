@@ -35,8 +35,9 @@ export function taskBindings(goals,{cold = false} = {}) {
   if (!Array.isArray(goals)) return []
   return goals.slice(0,16).filter(g => isBound(g) && !(cold && g.pending) &&
     [g.owner,g.id,g.scheduleId].every(k => typeof k === 'string' && k.length && k.length <= 256))
-    .map(({owner,id,scheduleId,target,at,everyMinutes,condition,noticeVersion,strategyHash,status,revokedMessageId}) =>
-      ({owner,id,scheduleId,target,at,everyMinutes,condition,noticeVersion,strategyHash,status,revokedMessageId}))
+    .map(({owner,id,scheduleId,target,at,everyMinutes,condition,noticeVersion,strategyHash,status,revokedMessageId,watches,watch}) =>
+      ({owner,id,scheduleId,target,at,everyMinutes,condition,noticeVersion,strategyHash,status,revokedMessageId,
+        ...(condition && (watches?.length || watch) && {armed:true})}))
 }
 
 export function bindingStatus(row) {
@@ -91,6 +92,12 @@ export function researchActions(g, target, legacy = false) {
 // Explicit grants from earlier versions keep their original IDs and stages.
 export function gameButton(id) {
   return /^(gather|refine|village:huntBtn|(?:buildings|tech|upgrades|craft|job):[\w-]+)$/.test(id) && id !== 'job:clear'
+}
+
+// Only main buttons can be requested for a compact quote. A watch can
+// remember a lookup, never a batch size, side control or executable command.
+export function routineTarget(id) {
+  return typeof id === 'string' && /^(gather|refine|village:huntBtn|religion:praiseBtn|(?:craft|tradeBtn):[\w-]+)$/.test(id)
 }
 
 export function permitted(goal,id,stage) {

@@ -171,10 +171,13 @@ export function enableGameTurns(ctx,send,bindings) {
       }))
       const skill = ctx.tools.getRegistration('skill',agent)
       if (!skill || !['standard','ptc'].includes(ctx.agentPresets.composedPreset(agent.ctx))) return
-      const tools = gameTools(ctx,send,(_agent,_owner,_id,delivery) => { turn.single = delivery },
-        (caller,id,proof) => caller === agent && active.get(agent) === turn && id === goal.id &&
+      const tools = gameTools(ctx,send,{
+        binding:goal,
+        onSingleTurn:(_agent,_owner,_id,delivery) => { turn.single = delivery },
+        active:(caller,id,proof) => caller === agent && active.get(agent) === turn && id === goal.id &&
           turn.ready && (!proof || proof.messageId === turn.messageId),
-        signal => queue.enter(turn,signal))
+        enter:signal => queue.enter(turn,signal)
+      })
       if (tools.some(t => ctx.tools.getRegistration(t.name,agent))) return
       turn.tools = tools
       for (const t of [skill,...tools]) {
@@ -183,7 +186,7 @@ export function enableGameTurns(ctx,send,bindings) {
       }
       turn.remove.push(scoped.setHosts(gameHost(agent,allowed)))
       if ([...allowed].some(([name,t]) => ctx.tools.get(name,agent) !== t)) throw new Error('missing native tool')
-      turn.removeSkill = agent.ctx.get('skills').register(bundledSkill())
+      turn.removeSkill = agent.ctx.get('skills').register(bundledSkill(goal))
       turn.remove.push(() => turn.removeSkill?.())
       turn.ready = true
     } catch {

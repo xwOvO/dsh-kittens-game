@@ -7,7 +7,7 @@ import { join } from 'node:path'
 import { setImmediate } from 'node:timers/promises'
 import { runInContext } from 'node:vm'
 import { Session } from '../engine/session.js'
-import { describeAction, researchActions } from '../engine/agent.js'
+import { describeAction, researchActions, taskBindings } from '../engine/agent.js'
 import { createService, endpoint } from '../host/service.js'
 import { createCloud } from '../host/cloud.js'
 import { storeAt } from '../host/storage.js'
@@ -1007,23 +1007,31 @@ test('manual and automatic cloud backups carry only the Web export, even with a 
 
 function scheduledTools(t) {
   const ctx = gameplay(t)
-  const {send,proof,g} = ctx
-  g.resPool.get('manpower').value = 1000
+  ctx.g.resPool.get('manpower').value = 1000
+  return deliveryTools(ctx,ctx.proof)
+}
+
+function deliveryTools(ctx,proof) {
+  const {send,a} = ctx
   const goal = send('get',{goalId})
-  const row = {id:scheduleId,kind:'every',everySeconds:600,status:'active',
+  const [binding] = taskBindings(a.goals)
+  const row = {id:scheduleId,kind:'every',everySeconds:goal.everyMinutes*60,status:'active',
     prompt:instruction(goal),target:{kind:'session',sessionId:owner},lastDelivery:{
       messageId:proof.messageId,scheduledAt:new Date(proof.time).toISOString(),targetSessionId:owner}}
-  const [read,write] = gameTools({get:() => ({view:async () => row})},
-    (op,caller,args,receipt) => send(op,args,receipt))
+  const [read,write,manage] = gameTools({get:() => ({view:async () => row})},
+    (op,caller,args,receipt) => send(op,args,receipt),{binding})
   const session = {id:owner,seq:2,readEvents:async () => [
     {type:'turn/start'},{type:'user/message',data:{id:proof.messageId,source:{kind:'schedule'}}}]}
   const call = tool => async (args,error) => {
     const response = await tool.execute({goalId,...args},{agent:{session},signal:AbortSignal.timeout(4000)})
-    if (error) assert.equal(response.code,error)
-    else assert.equal(response.ok,true,response.code)
+    if (error) {
+      assert.equal(response.code,error)
+      return response
+    }
+    assert.equal(response.ok,true,response.code)
     return response.result
   }
-  return {...ctx,inspect:call(read),act:call(write),row}
+  return {...ctx,inspect:call(read),act:call(write),manage:call(manage),row}
 }
 
 test('overviews and resource reports stay compact, full page and target quotes stay available',integration,async t => {
@@ -2061,6 +2069,145 @@ function monitored(t,record = {save:advancedSave()}) {
   power.value = faith.value = wood.value = 0
   return {...ctx,power,faith,wood}
 }
+
+const watchSetup = {operation:'watch',watches:watchArgs().watches.map((rule,i) =>
+  ({...rule,target:mixedClicks[i].id.split('/')[0]}))}
+
+function setupTools(t) {
+  const ctx = monitored(t)
+  ctx.bind(mixedTask)
+  ctx.a.reconcile([scheduleRow('active')])
+  return deliveryTools(ctx,delivery())
+}
+
+test('resource setup checks once and a later delivery quotes only matching controls after restart',integration,async t => {
+  const {s,inspect,manage,row} = setupTools(t)
+  const bytes = data => Buffer.byteLength(JSON.stringify(data))
+  const setup = await inspect()
+  const full = await inspect({detail:'full'})
+  assert.equal(setup.blocked,'watch_required')
+  assert.equal(setup.goal.strategy,mixedTask.strategy)
+  assert.equal(setup.goal.everyMinutes,undefined)
+  assert.equal(setup.snapshot,undefined)
+  assert.ok(setup.resources.some(r => r.id === 'manpower' && r.max === 1000))
+  assert.ok(setup.resources.every(r => r.label && r.value === undefined && r.perTick === undefined))
+  assert.ok(bytes(setup) < bytes(full)/2)
+  const receipt = await manage(watchSetup)
+  assert.deepEqual(receipt.triggered,[])
+  assert.ok(bytes(setup)+bytes(receipt) < 3800,'setup plus the live result should stay below one old overview')
+  assert.equal(receipt.next,undefined)
+  assert.equal(receipt.everyMinutes,undefined)
+  assert.equal(s.revision,0)
+  const idle = await inspect()
+  assert.equal(idle.blocked,'condition_not_met')
+  assert.equal(idle.snapshot,undefined)
+  assert.equal(idle.resources,undefined)
+  assert.ok(bytes(idle) < bytes(full)/4)
+  const restored = monitored(t,s.record())
+  restored.a.reconcile([scheduleRow('active')])
+  restored.power.value = 1000
+  const proof = {...delivery(),messageId:'hungry'}
+  restored.a.reconcile([scheduleRow('active',{messageId:proof.messageId})])
+  const run = deliveryTools(restored,proof)
+  assert.equal(run.row.prompt,row.prompt)
+  assert.equal(taskBindings(restored.a.goals)[0].armed,true)
+  await run.manage(watchSetup,'invalid_arguments')
+  const ready = await run.inspect()
+  assert.deepEqual(ready.goal.triggered,['manpower'])
+  assert.ok(ready.choices.some(c => c.id === huntAll && c.batch === 10))
+  assert.ok(ready.choices.every(c => c.id.startsWith('village:huntBtn')))
+  assert.deepEqual(ready.resources.map(r => r.id),['manpower'])
+  assert.ok(bytes(ready) < bytes(full)/2)
+  assert.equal(ready.calendar,undefined)
+  assert.equal(ready.goal.strategy,mixedTask.strategy)
+  const request = {...mixedClicks[0],snapshot:ready.snapshot}
+  assert.equal((await run.act(request)).batch,10)
+  assert.ok((await run.act(request)).duplicate)
+  assert.equal(restored.s.revision,1)
+})
+
+test('setup quotes and single stale triggers preserve the remaining work without spending or polling',integration,async t => {
+  const {power,wood,faith,manage,act,s} = setupTools(t)
+  power.value = wood.value = 1000
+  faith.value = 1900
+  const {next,triggered} = await manage(watchSetup)
+  assert.deepEqual(triggered,['manpower','faith','wood'])
+  assert.ok(next.snapshot && next.choices.some(c => c.id === huntAll))
+  assert.equal(next.goal,undefined)
+  assert.equal(s.revision,0)
+  const request = {snapshot:next.snapshot,...mixedClicks[0]}
+  await act({...request,trigger:'faith'},'invalid_trigger')
+  await act({...request,fromWatch:true},'invalid_arguments')
+  power.value--
+  const skipped = await act(request)
+  assert.equal(skipped.saved,false)
+  assert.equal(skipped.count,0)
+  assert.deepEqual(skipped.skipped,[{...mixedClicks[0],code:'condition_not_met'}])
+  assert.deepEqual(skipped.goal.triggered,['faith','wood'])
+  assert.equal(skipped.goal.used,0)
+  assert.ok(skipped.next.choices.every(c => !c.id.startsWith('village:huntBtn')))
+  assert.equal((await act(request,'stale_snapshot')).recovery,'recheck')
+  const rest = {snapshot:skipped.next.snapshot,actions:mixedClicks.slice(1)}
+  const result = await act(rest)
+  assert.equal(result.results.length,2)
+  assert.ok((await act(rest)).duplicate)
+  assert.equal(s.revision,2)
+  assert.ok(faith.value < 1 && wood.value === 825 && power.value === 999)
+})
+
+test('a stale group leaves independent triggers usable, but a global stop always wins',integration,async t => {
+  const {power,wood,faith,manage,act,s,row} = setupTools(t)
+  power.value = wood.value = 1000
+  faith.value = 1900
+  const {next} = await manage(watchSetup)
+  power.value = faith.value = 0
+  const result = await act({snapshot:next.snapshot,actions:mixedClicks.slice(0,2)})
+  assert.equal(result.skipped.length,2)
+  assert.deepEqual(result.goal.triggered,['wood'])
+  const last = {snapshot:result.next.snapshot,...mixedClicks[2]}
+  row.status = 'paused'
+  assert.equal((await act(last,'schedule_paused')).recovery,'stop')
+  row.status = 'active'
+  wood.value--
+  assert.equal((await act(last,'condition_not_met')).recovery,'wait')
+  assert.equal(s.revision,0)
+})
+
+test('existing watches without lookup hints still support focused and full inspections after a stale single action',integration,async t => {
+  const {power,faith,manage,inspect,act,s} = setupTools(t)
+  power.value = 1000
+  faith.value = 1900
+  const setup = await manage({operation:'watch',...watchArgs()})
+  assert.equal(setup.next,undefined)
+  const live = await inspect()
+  assert.deepEqual(live.resources.map(r => r.id),['manpower','faith'])
+  assert.ok(!live.snapshot && !live.choices.length)
+  assert.ok((await inspect({detail:'full'})).calendar)
+  const hunt = await inspect({target:'village:huntBtn'})
+  power.value--
+  const skipped = await act({snapshot:hunt.snapshot,...mixedClicks[0]})
+  assert.deepEqual(skipped.goal.triggered,['faith'])
+  assert.equal(skipped.saved,false)
+  const remaining = await inspect({targets:['religion:praiseBtn']})
+  assert.ok((await act({snapshot:remaining.snapshot,...mixedClicks[1]})).saved)
+  assert.equal(s.revision,1)
+})
+
+test('watch lookup hints accept only known main IDs and report absent capacity without guessing a threshold',integration,async t => {
+  const {manage,inspect,s} = setupTools(t)
+  const watch = (rule,error) => manage({operation:'watch',watches:[{resource:'beam',when:'full',...rule}]},error)
+  for (const target of ['village:huntBtn/allLink0','reset:0','tradeBtn:missing','craft:unknown','craft:beam/all']) {
+    const error = await watch({target},'invalid_watch_target')
+    assert.equal(error.recovery,'correct')
+    assert.ok(error.hint)
+  }
+  assert.equal((await watch({amount:100},'invalid_threshold')).recovery,'correct')
+  assert.equal((await inspect()).blocked,'watch_required')
+  const result = await watch({})
+  assert.deepEqual(result.noCapacity,['beam'])
+  assert.deepEqual(result.triggered,[])
+  assert.equal(s.revision,0)
+})
 
 test('existing single-resource saves keep the original prompt and wait for a new edge after migration',integration,t => {
   const original = monitored(t)

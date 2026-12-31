@@ -111,15 +111,16 @@ export function apply(ctx) {
         if (round !== 1 || !JSON.stringify(input).includes('Initial delivery.') || inspect.result.blocked !== 'watch_required') {
           throw new Error('Expected one setup delivery for the resource description')
         }
-        const watches = ['manpower','faith','wood'].map(resource => ({resource,when:'at_least',amount:1000}))
-        const setup = await call('kittens_goal',{goalId,operation:'watch',watches})
-        if (setup?.result?.triggered?.join() !== 'manpower,faith,wood') throw new Error('Expected three live resources')
         const actions = [{id:'village:huntBtn/allLink0',trigger:'manpower'},
           {id:'religion:praiseBtn',trigger:'faith'},{id:'craft:beam',trigger:'wood'}]
-        const targets = actions.map(a => a.id.split('/')[0])
-        const quote = await call('kittens_inspect',{goalId,targets})
-        if (!quote?.ok || quote.result.blocked) throw new Error('Mixed inspection blocked')
-        const request = {goalId,snapshot:quote.result.snapshot,actions}
+        const watches = actions.map(({trigger,id}) => ({resource:trigger,when:'at_least',amount:1000,target:id.split('/')[0]}))
+        const setup = await call('kittens_goal',{goalId,operation:'watch',watches})
+        if (setup?.result?.triggered?.join() !== 'manpower,faith,wood') throw new Error('Expected three live resources')
+        const quote = setup.result.next
+        if (!quote?.snapshot || !actions.every(a => quote.choices.some(c => c.id === a.id && c.enabled))) {
+          throw new Error('Missing live quotes on setup')
+        }
+        const request = {goalId,snapshot:quote.snapshot,actions}
         const act = await call('kittens_act',request)
         if (!act?.ok || act.result.results?.length !== actions.length ||
             !act.result.results.every((r,i) => r.saved && r.id === actions[i].id && r.count === 1)) {
@@ -196,6 +197,7 @@ export function apply(ctx) {
     for (const name of normal.filter(n => n !== 'skill')) if (registry.get(name,agent)) throw new Error('Tool leak: '+name)
     const skill = await call('skill',{name:'kittens-game'})
     if (!JSON.stringify(skill).includes('goal.strategy')) throw new Error('Game skill not loaded')
+    if (registry.getRegistration('kittens_goal',agent).parameters.properties.watches) throw new Error('Unexpected watch parameters')
     const inspect = await call('kittens_inspect',{goalId})
     if (!inspect?.ok || inspect.result.goal.strategy !== strategy || inspect.result.target ||
         !inspect.result.choices.some(c => c.id === 'gather' && c.permitted)) throw new Error('Inspect failed: '+inspect?.code)
@@ -263,16 +265,20 @@ export function apply(ctx) {
     s.append('user/message',delivered,{surfaceOp:'append'})
     const names = registry.getAll(agent).map(t => t.name).sort()
     if (names.join() !== 'kittens_act,kittens_goal,kittens_inspect,skill') throw new Error('Unexpected watch tools')
+    const skill = await call('skill',{name:'kittens-game'})
+    if (!JSON.stringify(skill).includes('watch_required')) throw new Error('Missing watch setup instructions')
     const setup = await call('kittens_inspect',{goalId})
     if (setup?.result?.blocked !== 'watch_required' || setup.result.goal.strategy !== strategy ||
-        !setup.result.goal.batches || !setup.result.goal.condition) throw new Error('Failed setup inspection: '+setup?.code)
+        !setup.result.goal.batches || !setup.result.goal.condition || setup.result.goal.everyMinutes ||
+        !setup.result.resources.length || setup.result.calendar) throw new Error('Failed setup inspection: '+setup?.code)
     const watches = [{resource:'manpower',when:'percent',amount:95,recover:70,cooldownMinutes:10},
       {resource:'faith',when:'full'}]
     const watch = await call('kittens_goal',{goalId,operation:'watch',watches})
     if (watch?.result?.watches?.map(r => r.id).join() !== 'manpower,faith') throw new Error('Failed setup: '+watch?.code)
-    const waiting = await call('kittens_inspect',{goalId})
-    if (waiting?.result?.blocked !== 'condition_not_met') throw new Error('Expected a locked, empty catpower store')
-    const act = await call('kittens_act',{goalId,snapshot:waiting.result.snapshot,id:'gather',trigger:'manpower'})
+    if (watch.result.triggered.length || watch.result.next) throw new Error('Expected an idle watch without a quote')
+    const locked = await call('kittens_inspect',{goalId,targets:['gather']})
+    if (locked?.result?.blocked !== 'condition_not_met') throw new Error('Expected a locked, empty catpower store')
+    const act = await call('kittens_act',{goalId,snapshot:locked.result.snapshot,id:'gather',trigger:'manpower'})
     if (act?.code !== 'invalid_trigger') throw new Error('Acted before resource condition')
     s.append('step/end',{turn:1,step:1})
     s.append('turn/end',{turn:1,reason:{kind:'completed'}})

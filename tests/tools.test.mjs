@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { GameError } from '../engine/agent.js'
-import { gameTools } from '../host/tools.js'
+import { bundledSkill, gameTools } from '../host/tools.js'
 import { gameMessage, enableGameTurns } from '../host/intent.js'
 import { panelRequests } from '../host/panel.js'
 import { instruction, createSchedule, deliveryFor, notifySchedule, scheduleSnapshot, scheduleState } from '../host/schedule.js'
@@ -87,7 +87,7 @@ function turnFixture(t,count = 1) {
     rows.set(scheduleId,row)
     const session = {id:owner,seq:4}
     const agent = {session,ctx:{get:name => name === 'tools' ? ctx.tools.scoped(agent) :
-      {register:() => () => {}}}}
+      {register:skill => { agent.skill = skill; return () => { delete agent.skill } }}}}
     agents.set(owner,agent)
     return {
       goal,row,delivery,agent,
@@ -104,6 +104,57 @@ function turnFixture(t,count = 1) {
   })
   return {turns,reads,restrict,goals}
 }
+
+test('concurrent turns select only their own skill sections and parameter sets, including after setup',t => {
+  const {turns:[ordinary,resource]} = turnFixture(t,2)
+  Object.assign(resource.goal,{condition:true,everyMinutes:10080})
+  resource.delivery.content[0].text = reminder(resource.goal)
+  const params = (turn,name) => turn.agent.host.get('kittens_'+name,turn.agent).parameters.properties
+  ordinary.start()
+  resource.start()
+  const scheduled = ordinary.agent.skill.content
+  const setup = resource.agent.skill.content
+  assert.ok(setup.includes('watch_required') && !scheduled.includes('watch_required'))
+  assert.equal(params(ordinary,'act').trigger,undefined)
+  assert.equal(params(ordinary,'act').actions.items.properties.trigger,undefined)
+  assert.equal(params(ordinary,'goal').watches,undefined)
+  assert.ok(!params(ordinary,'goal').operation.enum.includes('watch'))
+  assert.ok(params(resource,'goal').watches.items.properties.target)
+  assert.ok(params(resource,'act').actions.items.properties.trigger)
+  resource.end()
+  assert.equal(resource.agent.skill,undefined)
+  resource.goal.armed = true
+  resource.start()
+  assert.equal(params(resource,'goal').watches,undefined)
+  assert.ok(!params(resource,'goal').operation.enum.includes('watch'))
+  assert.ok(!resource.agent.skill.content.includes('watch_required'))
+  assert.ok(resource.agent.skill.content.includes('triggered'))
+  assert.ok(params(resource,'act').trigger)
+  assert.equal(ordinary.agent.skill.content,scheduled)
+  assert.equal(params(ordinary,'act').trigger,undefined)
+  resource.end()
+  ordinary.end()
+})
+
+test('per-turn skill and tool descriptions stay compact and contain only static, supported options',() => {
+  // Compare the model-facing UTF-8 payload, independent of provider tokenizers.
+  for (const binding of [{noticeVersion:3},{noticeVersion:4},{noticeVersion:5},{noticeVersion:6},
+    {noticeVersion:6,condition:true},{noticeVersion:6,condition:true,armed:true}]) {
+    const input = {...binding,strategy:'private-strategy',owner:'private-owner'}
+    const {content} = bundledSkill(input)
+    const schema = gameTools({},null,{binding:input}).map(({name,description,parameters}) => ({name,description,parameters}))
+    const text = JSON.stringify(schema)
+    assert.doesNotMatch(content+text,/private-strategy|private-owner|<!--/)
+    assert.ok(Buffer.byteLength(content) < 3200)
+    assert.ok(Buffer.byteLength(text) < (binding.condition && !binding.armed ? 3600 : 3000))
+    const [inspect,act,goal] = schema.map(t => t.parameters.properties)
+    assert.equal(!!inspect.guide,binding.noticeVersion >= 5)
+    assert.equal(!!inspect.targets,binding.noticeVersion === 6)
+    assert.equal(!!act.actions,binding.noticeVersion === 6)
+    assert.equal(goal.operation.enum.includes('complete'),binding.noticeVersion >= 4)
+    assert.equal(content.includes('goal.strategy'),true)
+  }
+})
 
 test('two DSH updates from pause and resume coexist with exactly one fresh delivery',async t => {
   const {turns:[turn]} = turnFixture(t)
