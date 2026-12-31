@@ -71,3 +71,13 @@ export function timingLabel(rule,en) {
   if (rule.cron) return rule.cron+' · '+rule.timeZone
   if (rule.time) return (rule.weekdays ? (en ? 'Weekdays ' : '星期 ')+rule.weekdays.join(', ') : (en ? 'Daily' : '每天'))+' · '+rule.time+' · '+rule.timeZone
 }
+
+export function watchLabel(rule,label,en) {
+  const percent = rule.when === 'percent' || rule.when === 'full' ? '%' : ''
+  const low = rule.when === 'at_most'
+  const threshold = rule.when === 'full' ? (en ? 'full' : '满仓') : (low ? '≤ ' : '≥ ')+rule.amount+percent
+  let text = label+' '+threshold
+  if (rule.recover !== undefined) text += (en ? ' · rearm ' : ' · 恢复 ')+(low ? '≥ ' : '≤ ')+rule.recover+percent
+  if (rule.cooldownMinutes) text += en ? ' · '+rule.cooldownMinutes+' min cooldown' : ' · 冷却 '+rule.cooldownMinutes+' 分钟'
+  return text
+}

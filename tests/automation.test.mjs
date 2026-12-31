@@ -1005,26 +1005,36 @@ test('manual and automatic cloud backups carry only the Web export, even with a 
   assert.equal(s.runtime.g.time.queue.queueLength(),0)
 })
 
-test('overviews and resource reports stay compact, full page and target quotes stay available',integration,async t => {
-  const {send,proof,g} = gameplay(t)
+function scheduledTools(t) {
+  const ctx = gameplay(t)
+  const {send,proof,g} = ctx
   g.resPool.get('manpower').value = 1000
   const goal = send('get',{goalId})
   const row = {id:scheduleId,kind:'every',everySeconds:600,status:'active',
     prompt:instruction(goal),target:{kind:'session',sessionId:owner},lastDelivery:{
       messageId:proof.messageId,scheduledAt:new Date(proof.time).toISOString(),targetSessionId:owner}}
-  const [tool] = gameTools({get:() => ({view:async () => row})},
+  const [read,write] = gameTools({get:() => ({view:async () => row})},
     (op,caller,args,receipt) => send(op,args,receipt))
   const session = {id:owner,seq:2,readEvents:async () => [
     {type:'turn/start'},{type:'user/message',data:{id:proof.messageId,source:{kind:'schedule'}}}]}
-  const inspect = async args => {
+  const call = tool => async (args,error) => {
     const response = await tool.execute({goalId,...args},{agent:{session},signal:AbortSignal.timeout(4000)})
-    assert.equal(response.ok,true,response.code)
+    if (error) assert.equal(response.code,error)
+    else assert.equal(response.ok,true,response.code)
     return response.result
   }
+  return {...ctx,inspect:call(read),act:call(write),row}
+}
+
+test('overviews and resource reports stay compact, full page and target quotes stay available',integration,async t => {
+  const {send,proof,inspect} = scheduledTools(t)
   const summary = await inspect()
   const full = await inspect({tab:'Bonfire'})
+  const detailed = await inspect({detail:'full'})
   const size = view => Buffer.byteLength(JSON.stringify(view))
   assert.ok(size(summary) < size(full)/2)
+  assert.ok(size(summary) < size(detailed))
+  assert.deepEqual(summary.resources.map(r => ({max:0,perTick:0,...r})),detailed.resources)
   assert.deepEqual(summary.resources,full.resources)
   assert.equal(summary.goal.strategy,strategy)
   assert.ok(summary.choices.some(c => c.id === 'gather'))
@@ -1039,6 +1049,142 @@ test('overviews and resource reports stay compact, full page and target quotes s
   assert.equal(report.snapshot,undefined)
   assert.deepEqual(report.resources.map(r => r.id),['manpower'])
   assert.ok(report.resource.lines.length)
+})
+
+const actionsFor = (...ids) => ids.map(id => ({id}))
+
+test('compact targets share inventory and return verified changes and fresh remaining choices',integration,async t => {
+  const {inspect,act,g,s} = scheduledTools(t)
+  const targets = ['craft:beam','craft:slab','village:huntBtn','religion:praiseBtn']
+  g.resPool.get('faith').value = 100
+  const wood = g.resPool.get('wood').value
+  const full = await Promise.all(targets.map(target => inspect({target,detail:'full'})))
+  const compact = await inspect({targets})
+  assert.ok(JSON.stringify(compact).length < JSON.stringify(full).length/2)
+  assert.equal(compact.goal.strategy,undefined)
+  assert.equal(compact.calendar,undefined)
+  assert.ok(compact.resources.every(r => !('perTick' in r)))
+  assert.equal(compact.resources.filter(r => r.id === 'wood').length,1)
+  assert.equal(compact.choices.some(c => c.id.includes('assign')),false)
+  assert.equal(compact.choices.find(c => c.id === huntAll).batch,g.village.getMaxHuntAmt())
+  const single = await inspect({target:targets[0],detail:'compact'})
+  assert.deepEqual(single.choices,compact.choices.filter(c => c.id.split('/')[0] === targets[0]))
+  const first = await act({snapshot:compact.snapshot,id:'craft:beam'})
+  assert.deepEqual(first.changes.wood,[wood,wood-175])
+  assert.ok(first.next.snapshot && first.next.snapshot !== compact.snapshot)
+  assert.equal(first.next.choices.some(c => c.id.startsWith('craft:beam')),false)
+  await act({snapshot:single.snapshot,id:'craft:beam'},'stale_snapshot')
+  const args = {snapshot:first.next.snapshot,actions:actionsFor('craft:slab',huntAll,'religion:praiseBtn')}
+  const batch = await act(args)
+  assert.equal(batch.results.length,3)
+  assert.ok(batch.results.every(r => r.saved && !r.snapshot && !r.goal))
+  assert.equal(batch.results[1].batch,compact.choices.find(c => c.id === huntAll).batch)
+  assert.equal(batch.goal.round.remaining,16)
+  assert.equal(batch.changes.faith[0],100)
+  assert.equal(batch.changes.manpower[1],g.resPool.get('manpower').value)
+  assert.equal(batch.next,undefined)
+  assert.equal(batch.stopped,undefined)
+  assert.equal((await act(args)).duplicate,true)
+  assert.equal(s.revision,4)
+  const restored = game(t,s.record())
+  assert.throws(() => restored.send('act',{goalId,...args},delivery()),{code:'stale_snapshot'})
+  assert.equal(restored.a.goals[0].used,4)
+})
+
+test('grouped actions stop on changed shared costs, report the committed prefix and never replay it',integration,async t => {
+  const {inspect,act,s,g} = scheduledTools(t)
+  const trade = 'tradeBtn:nagas'
+  const q = await inspect({targets:[trade,'village:huntBtn','craft:beam']})
+  const args = {snapshot:q.snapshot,actions:actionsFor(trade,huntAll,'craft:beam')}
+  const result = await act(args)
+  assert.deepEqual(result.stopped,{id:huntAll,code:'quote_changed'})
+  assert.deepEqual(result.results.map(r => r.id),[trade])
+  assert.equal(result.goal.used,1)
+  assert.ok(result.changes.manpower[1] < 1000)
+  const remaining = result.next.choices.find(c => c.id === huntAll)
+  assert.equal(remaining.batch,g.village.getMaxHuntAmt())
+  assert.equal((await act(args)).duplicate,true)
+  await act({...args,actions:actionsFor(trade,'craft:beam')},'stale_snapshot')
+  assert.equal(s.revision,1)
+  assert.equal((await act({id:huntAll,snapshot:result.next.snapshot})).batch,remaining.batch)
+})
+
+test('compact lists reject mixed selectors, forged controls, stale deliveries and over-budget groups before spending',integration,async t => {
+  const {inspect,act,s,a,send,proof,row} = scheduledTools(t)
+  const targets = ['craft:beam','craft:slab']
+  for (const params of [{targets:[]},{targets:[...targets,...targets]},{targets:Array(9).fill('gather')},
+    {targets,detail:'full'},{targets,tab:'Workshop'},{targets,target:'gather'},{targets:['reset:0']},
+    {targets:['craft:beam/all']},{targets:[{id:'gather'}]}]) await inspect(params,'invalid_arguments')
+  const {snapshot} = await inspect({targets})
+  const actions = actionsFor(...targets)
+  for (const params of [{},{actions:[]},{actions:[{id:'gather'}]},{actions,id:'gather'},{actions,count:2},
+    {actions:actionsFor('craft:beam','craft:beam/all')},{actions:[...actions,{id:'gather',confirmed:true}]}]) {
+    await act({snapshot,...params},'invalid_arguments')
+  }
+  await act({snapshot,actions:actionsFor('craft:beam','reset:0')},'not_quoted')
+  await act({snapshot:(await inspect()).snapshot,actions},'not_quoted')
+  assert.throws(() => send('act',{goalId,snapshot,actions},{...proof,messageId:'other'}),{code:'stale_snapshot'})
+  assert.throws(() => a.request({command:'act',args:{goalId,snapshot,actions},owner:'other',delivery:proof}),{code:'goal_not_found'})
+  a.goals[0].used = 199
+  await act({snapshot,actions},'round_limit')
+  row.status = 'paused'
+  await act({snapshot,actions},'schedule_paused')
+  assert.equal(s.revision,0)
+})
+
+test('a protected ingredient cannot be approved or hidden inside a group',integration,async t => {
+  const {g,inspect,act,decide,s} = scheduledTools(t)
+  g.workshop.getCraft('beam').prices = [{name:'timeCrystal',val:1}]
+  g.resPool.get('timeCrystal').value = 250
+  const q = await inspect({targets:['craft:slab','craft:beam']})
+  const id = 'craft:beam/all'
+  assert.equal(q.choices.find(c => c.id === id).requiresConfirmation,'rare_resources')
+  await act({snapshot:q.snapshot,actions:actionsFor('craft:slab',id)},'single_action_only')
+  assert.equal(s.revision,0)
+  const proposal = await act({snapshot:q.snapshot,id})
+  assert.equal(proposal.confirmationRequired,true)
+  assert.equal(proposal.next,undefined)
+  decide(false)
+  assert.equal(g.resPool.get('timeCrystal').value,250)
+  assert.ok((await inspect({targets:['craft:beam']})).choices.every(c => c.blocked === 'player_declined'))
+})
+
+test('a grouped click that disarms the resource watch stops the rest of the delivery',integration,t => {
+  const {g,s,bind,send,a} = game(t,{save:advancedSave()})
+  s.tick()
+  bind(onFull)
+  a.reconcile([scheduleRow('active')])
+  const power = g.resPool.get('manpower')
+  power.value = power.maxValue
+  const proof = delivery()
+  send('watch',watchPower,proof)
+  const {snapshot} = send('inspect',{goalId,targets:['village:huntBtn','craft:beam']},proof)
+  const result = send('act',{goalId,snapshot,actions:actionsFor(huntAll,'craft:beam')},proof)
+  assert.equal(result.stopped.code,'condition_not_met')
+  assert.equal(result.next,undefined)
+  assert.equal(result.goal.used,1)
+})
+
+test('a failed second commit stops the group and cannot replay after recovery',integration,t => {
+  const {s,send,proof,inspect,a} = gameplay(t)
+  const targets = ['craft:beam','craft:slab','village:huntBtn']
+  const {snapshot} = inspect({targets})
+  const args = {goalId,snapshot,actions:actionsFor(...targets)}
+  let persisted
+  s.persist = record => {
+    const goal = record.automation.goals[0]
+    if (goal.used === 2 && !goal.pending) throw new Error('test interrupted write')
+    persisted = record
+  }
+  assert.throws(() => send('act',args,proof),{code:'save_failed'})
+  assert.equal(s.revision,2)
+  assert.equal(a.goals[0].status,'uncertain')
+  assert.equal(persisted.automation.goals[0].pending,snapshot)
+  const restored = game(t,persisted)
+  restored.a.observe()
+  assert.equal(restored.a.goals[0].status,'uncertain')
+  assert.throws(() => restored.send('act',args,proof),{code:'inactive_goal'})
+  assert.equal(restored.s.revision,0)
 })
 
 test('rearm eight watches with a single checkpoint and roll back all latches on a failed save',integration,t => {
@@ -1061,16 +1207,18 @@ test('rearm eight watches with a single checkpoint and roll back all latches on 
   const now = Date.now()
   power.value = 0
   assert.throws(() => a.observe(now),{code:'save_failed'})
-  assert.ok(a.goals.every(goal => goal.fired === 'message'))
+  assert.ok(a.goals.every(goal => goal.edges[0].fired === 'message'))
   s.save()
-  assert.ok(saved[1].automation.goals.every(goal => goal.fired === 'message'))
+  assert.ok(saved[1].automation.goals.every(goal => goal.edges[0].fired === 'message'))
   a.observe(now+1001)
   a.observe(now+2002)
   assert.equal(saved.length,3)
-  assert.ok(saved[2].automation.goals.every(goal => !goal.fired))
+  assert.ok(saved[2].automation.goals.every(goal => !goal.edges[0].fired && !goal.edges[0].held))
   assert.equal(events.length,0)
   power.value = power.maxValue
   a.observe(now+3003)
+  assert.equal(events.length,0,'the internal cooldown still applies after recovery')
+  a.observe(now+60001)
   assert.equal(events.length,8)
 })
 
@@ -1264,6 +1412,8 @@ test('0.7.0 gameplay grants never acquire batch or watch permission',integration
   assert.ok(read.choices.some(c => c.id === 'village:huntBtn'))
   assert.ok(!read.choices.some(c => c.batch))
   assert.throws(() => send('act',{goalId,id:huntAll,snapshot:read.snapshot},proof),{code:'not_quoted'})
+  assert.throws(() => send('inspect',{goalId,targets:['village:huntBtn']},proof),{code:'outside_goal'})
+  assert.throws(() => send('act',{goalId,snapshot:read.snapshot,actions:actionsFor('gather','refine')},proof),{code:'outside_goal'})
   assert.throws(() => send('watch',watchPower,proof),{code:'outside_goal'})
   row.condition = true
   assert.deepEqual(game(t,record).send('list'),[])
@@ -1888,4 +2038,394 @@ test('competing game editors and a DSH edit cannot overwrite each other or repla
   assert.equal(task.status,'active')
   assert.equal(row.prompt,instruction(task))
   assert.ok(!row.prompt.includes(task.strategy))
+})
+
+const mixedRules = [
+  {id:'manpower',when:'full',recover:70,cooldownMinutes:10},
+  {id:'faith',when:'percent',amount:95,recover:40},
+  {id:'wood',when:'at_least',amount:1000,recover:500}
+]
+const mixedTask = {strategy:'喵力满时打猎，信仰达 95% 时赞美太阳，木材达到 1000 时合成木梁。',condition:true}
+const watchArgs = (rules = mixedRules) => ({goalId,watches:rules.map(({id,...rule}) => ({resource:id,...rule}))})
+const mixedClicks = [
+  {id:huntAll,trigger:'manpower'},
+  {id:'religion:praiseBtn',trigger:'faith'},
+  {id:'craft:beam',trigger:'wood'}
+]
+function monitored(t,record = {save:advancedSave()}) {
+  const ctx = game(t,record)
+  ctx.s.tick()
+  const [power,faith,wood] = mixedRules.map(rule => ctx.g.resPool.get(rule.id))
+  power.maxValue = 1000
+  faith.maxValue = 2000
+  power.value = faith.value = wood.value = 0
+  return {...ctx,power,faith,wood}
+}
+
+test('existing single-resource saves keep the original prompt and wait for a new edge after migration',integration,t => {
+  const original = monitored(t)
+  const goal = original.bind(onFull)
+  const record = original.s.record()
+  const watch = {id:'manpower',when:'full'}
+  Object.assign(record.automation.goals[0],{watch,fired:'message'})
+  const {a,power,send,events,s} = monitored(t,record)
+  power.value = 1000
+  a.reconcile([scheduleRow('active',{updatedAt:'1'})])
+  const now = Date.now()
+  a.observe(now)
+  assert.deepEqual(events,[])
+  const migrated = send('inspect',{goalId},delivery()).goal
+  assert.equal(instruction(migrated),instruction(goal))
+  assert.deepEqual(migrated.watch,watch)
+  assert.deepEqual(send('options',{generation:s.generation,id:goalId}).editing,
+    {id:goalId,version:'1',strategy:onFull.strategy,condition:true})
+  power.value = 900
+  a.observe(now+1000)
+  power.value = 1000
+  a.observe(now+2000)
+  assert.deepEqual(events,[['ready','active']])
+  assert.equal(send('inspect',{goalId},delivery()).blocked,'condition_not_met')
+  assert.deepEqual(s.record().automation.goals[0].watches,[watch])
+})
+
+test('editing resource tasks revokes old quotes and reviews without resetting budget or changing the session',integration,t => {
+  const {s,a,bind,send,power,faith,wood,events} = monitored(t)
+  bind(mixedTask)
+  power.value = 1000
+  faith.value = 1900
+  wood.value = 1000
+  a.reconcile([scheduleRow('active',{updatedAt:'2'})])
+  const proof = delivery(Date.now()-1000)
+  send('watch',watchArgs(),proof)
+  const inspect = target => send('inspect',{goalId,target},proof)
+  const click = (id,trigger) => send('act',{goalId,id,trigger,snapshot:inspect(id).snapshot},proof)
+  assert.deepEqual(click(huntAll,'manpower').goal.triggered,['faith','wood'])
+  const {snapshot} = inspect('craft:beam')
+  assert.ok(click('policies:liberty','faith').confirmationRequired)
+  const {token} = s.state().automation.rows[0].review
+  const editing = {id:goalId,version:'2'}
+  assert.throws(() => send('preview',{...freePlay,editing}),{code:'invalid_scope'})
+  const spec = send('preview',{...onFull,editing})
+  const updated = send('amend',{spec})
+  assert.equal(updated.used,1)
+  assert.equal(updated.scheduleId,scheduleId)
+  assert.equal(updated.id,goalId)
+  assert.equal(updated.watches,undefined)
+  assert.equal(updated.review,undefined)
+  assert.throws(() => a.request({command:'get',owner:'other',args:{goalId}}),{code:'goal_not_found'})
+  assert.throws(() => a.review({id:goalId,generation:s.generation,token,accept:true}),{code:'review_expired'})
+  assert.throws(() => send('act',{snapshot,goalId,...mixedClicks[2]},proof),{code:'stale_snapshot'})
+  assert.throws(() => inspect(),{code:'invalid_delivery'})
+  a.reconcile([scheduleRow('active',{updatedAt:'3'})])
+  a.observe()
+  assert.deepEqual(events,[['ready','active']])
+  const next = {...delivery(),messageId:'revised'}
+  a.reconcile([scheduleRow('active',{updatedAt:'4',messageId:next.messageId})])
+  assert.equal(send('inspect',{goalId},next).blocked,'watch_required')
+  assert.deepEqual(send('watch',watchPower,next).triggered,[])
+  const restored = monitored(t,s.record())
+  assert.equal(restored.send('get',{goalId}).used,1)
+  assert.deepEqual(restored.send('get',{goalId}).watch,{id:'manpower',when:'full'})
+  assert.throws(() => restored.send('inspect',{goalId},proof),{code:'invalid_delivery'})
+})
+
+test('a different live resource or a later delivery cannot authorize an older proposal',integration,t => {
+  for (const superseded of [false,true]) {
+    const {s,a,bind,send,power,faith,wood,g} = monitored(t)
+    bind(mixedTask)
+    power.value = 1000
+    faith.value = 1900
+    a.reconcile([scheduleRow('active')])
+    const proof = delivery()
+    send('watch',watchArgs(),proof)
+    const id = 'policies:liberty'
+    const {snapshot} = send('inspect',{goalId,target:id},proof)
+    assert.ok(send('act',{goalId,id,snapshot,trigger:'faith'},proof).confirmationRequired)
+    const {token} = s.state().automation.rows[0].review
+    if (superseded) {
+      wood.value = 1000
+      a.reconcile([scheduleRow('active',{messageId:'later'})])
+    } else faith.value--
+    assert.throws(() => a.review({id:goalId,generation:s.generation,token,accept:true}),{code:'condition_not_met'})
+    assert.equal(send('get',{goalId}).used,0)
+    assert.ok(!g.science.getPolicy('liberty').researched)
+  }
+})
+
+test('a single setup delivery arms independent resources and spends only against live triggers',integration,t => {
+  const {send,bind,a,s,power,faith,wood} = monitored(t)
+  bind(mixedTask)
+  a.reconcile([scheduleRow('active')])
+  const proof = delivery()
+  power.value = 1000
+  faith.value = 1900
+  wood.value = 1000
+  const {watches} = watchArgs()
+  const setup = send('watch',{goalId,watches},proof)
+  assert.deepEqual(setup.triggered,['manpower','faith','wood'])
+  assert.deepEqual(setup.watches,mixedRules)
+  assert.equal(setup.edges,undefined)
+  assert.throws(() => send('watch',{goalId,watches:watches.slice(0,1)},proof),{code:'watch_already_set'})
+  const targets = ['village:huntBtn','religion:praiseBtn','craft:beam']
+  const q = send('inspect',{goalId,targets},proof)
+  const act = args => send('act',{snapshot:q.snapshot,goalId,...args},proof)
+  assert.throws(() => act({id:huntAll}),{code:'invalid_trigger'})
+  assert.throws(() => act({id:huntAll,trigger:'gold'}),{code:'invalid_trigger'})
+  assert.equal(s.revision,0)
+  const r = act({actions:mixedClicks})
+  assert.deepEqual(r.results.map(item => item.id),mixedClicks.map(item => item.id))
+  assert.ok(r.results.every(item => item.saved))
+  assert.ok(power.value < 100 && faith.value < 1)
+  assert.equal(wood.value,825)
+  assert.deepEqual(r.goal.triggered,[])
+  assert.ok(act({actions:mixedClicks}).duplicate)
+  assert.equal(s.revision,3)
+  assert.equal(send('inspect',{goalId},proof).blocked,'condition_not_met')
+})
+
+test('matches merge at a fixed deadline, recheck on receipt and skip a stale resource without losing another',integration,t => {
+  let now = Date.now()
+  t.mock.method(Date,'now',() => now)
+  const {send,bind,a,events,power,faith,wood} = monitored(t)
+  bind(mixedTask)
+  a.reconcile([scheduleRow('active',{messageId:'setup'})])
+  send('watch',watchArgs(),{...delivery(),messageId:'setup'})
+  const tick = ms => { now += ms; a.observe(now) }
+  tick(0)
+  assert.deepEqual(events,[],'nothing qualifies after setup')
+  power.value = 1000
+  tick(1000)
+  wood.value = 1200
+  tick(3000)
+  faith.value = 1910
+  tick(1000)
+  assert.deepEqual(events,[])
+  tick(1000)
+  assert.deepEqual(events,[['ready','active']])
+  wood.value = 900
+  a.reconcile([scheduleRow('active')])
+  const proof = delivery()
+  const q = send('inspect',{goalId,targets:['village:huntBtn','religion:praiseBtn','craft:beam']},proof)
+  assert.deepEqual(q.goal.triggered,['manpower','faith'])
+  assert.throws(() => send('act',{goalId,snapshot:q.snapshot,...mixedClicks[2]},proof),{code:'invalid_trigger'})
+  power.value = 900
+  const r = send('act',{goalId,snapshot:q.snapshot,actions:mixedClicks.slice(0,2)},proof)
+  assert.deepEqual(r.skipped,[{...mixedClicks[0],code:'condition_not_met'}])
+  assert.equal(r.results[0].id,'religion:praiseBtn')
+  assert.equal(r.goal.used,1)
+  assert.equal(power.value,900)
+  tick(1000)
+  power.value = 1000
+  tick(601000)
+  assert.equal(events.length,1,'has not fallen to the recovery threshold')
+  power.value = 700
+  tick(1000)
+  power.value = 1000
+  tick(1000)
+  tick(5000)
+  assert.equal(events.length,2)
+})
+
+test('an empty merge window cancels and a later match can combine eight resources into one delivery',integration,t => {
+  let now = Date.now()
+  t.mock.method(Date,'now',() => now)
+  const {g,bind,a,events,send} = monitored(t)
+  const ids = ['manpower','faith','wood','minerals','iron','coal','gold','science']
+  const resources = ids.map(id => g.resPool.get(id))
+  for (const r of resources) r.value = 0
+  bind(mixedTask)
+  a.reconcile([scheduleRow('active',{messageId:'setup'})])
+  send('watch',watchArgs(ids.map(id => ({id,when:'at_least',amount:1}))),{...delivery(),messageId:'setup'})
+  resources[0].value = 1
+  a.observe()
+  resources[0].value = 0
+  now += 4000
+  a.observe()
+  for (const r of resources) r.value = 1
+  now += 1000
+  a.observe()
+  assert.deepEqual(events,[])
+  now += 5000
+  a.observe()
+  assert.deepEqual(events,[['ready','active']])
+  a.reconcile([scheduleRow('active')])
+  assert.deepEqual(send('inspect',{goalId},delivery()).goal.triggered,ids)
+  now += 60000
+  a.observe()
+  assert.equal(events.length,1)
+})
+
+test('cooldown is per resource, survives restart and rechecks a match at expiry',integration,t => {
+  let now = Date.now()
+  t.mock.method(Date,'now',() => now)
+  const first = monitored(t)
+  first.bind(mixedTask)
+  first.power.value = 1000
+  first.a.reconcile([scheduleRow('active')])
+  first.send('watch',watchArgs(),delivery())
+  first.power.value = 700
+  first.a.observe()
+  const {a,events,power,faith,send} = monitored(t,first.s.record())
+  a.reconcile([scheduleRow('active')])
+  power.value = 1000
+  now += 60000
+  a.observe()
+  assert.equal(events.length,0)
+  faith.value = 1900
+  now += 1000
+  a.observe()
+  now += 5000
+  a.observe()
+  assert.equal(events.length,1)
+  a.reconcile([scheduleRow('active',{messageId:'second'})])
+  assert.deepEqual(send('inspect',{goalId},{...delivery(),messageId:'second'}).goal.triggered,['faith'])
+  now += 533000
+  a.observe()
+  assert.equal(events.length,1)
+  now += 1000
+  a.observe()
+  assert.equal(events.length,1,'merge window starts only when the cooldown expires')
+  now += 5000
+  a.observe()
+  assert.equal(events.length,2)
+  a.reconcile([scheduleRow('active',{messageId:'third'})])
+  assert.deepEqual(send('inspect',{goalId},{...delivery(),messageId:'third'}).goal.triggered,['manpower'])
+})
+
+test('paused text edits re-read the new strategy, preserving matching latches and cooldowns across restart',integration,t => {
+  let now = Date.now()
+  t.mock.method(Date,'now',() => now)
+  const {s,a,send,bind,events,power,faith,wood} = monitored(t)
+  bind(mixedTask)
+  power.value = 1000
+  faith.value = 1900
+  wood.value = 1000
+  a.reconcile([scheduleRow('active')])
+  send('watch',watchArgs(),delivery())
+  power.value = 700
+  a.observe()
+  a.reconcile([scheduleRow('paused',{updatedAt:'2'})])
+  const editing = {id:goalId,version:'2'}
+  const strategy = mixedTask.strategy.replace('1000','900')
+  const spec = send('preview',{strategy,condition:true,editing})
+  assert.equal(send('amend',{spec}).status,'paused')
+  a.reconcile([scheduleRow('paused',{updatedAt:'3'})])
+  assert.deepEqual(send('options',{id:goalId,generation:s.generation}).editing,{id:goalId,version:'3',strategy,condition:true})
+  now += 60000
+  a.observe()
+  assert.deepEqual(events,[])
+  const resumed = monitored(t,s.record())
+  resumed.power.value = 1000
+  resumed.faith.value = 1900
+  resumed.wood.value = 1000
+  resumed.a.reconcile([scheduleRow('active',{updatedAt:'4'})])
+  resumed.a.observe()
+  assert.deepEqual(resumed.events.splice(0),[['ready','active']])
+  const proof = {...delivery(),messageId:'updated'}
+  resumed.a.reconcile([scheduleRow('active',{messageId:proof.messageId})])
+  const state = resumed.send('inspect',{goalId},proof)
+  assert.equal(state.blocked,'watch_required')
+  assert.equal(state.goal.strategy,strategy)
+  assert.equal(state.goal.previousWatches,undefined)
+  const rules = [mixedRules[1],mixedRules[0],{...mixedRules[2],amount:900}]
+  const setup = resumed.send('watch',watchArgs(rules),proof)
+  assert.deepEqual(setup.triggered,['wood'],'faith is still high, catpower is still cooling down')
+  assert.equal(resumed.s.record().automation.goals[0].previousWatches,undefined)
+  now += 539000
+  resumed.a.observe()
+  now += 1000
+  resumed.a.observe()
+  assert.deepEqual(resumed.events,[])
+  now += 5000
+  resumed.a.observe()
+  assert.deepEqual(resumed.events,[['ready','active']])
+  resumed.a.reconcile([scheduleRow('active',{messageId:'later'})])
+  assert.deepEqual(resumed.send('inspect',{goalId},{...delivery(),messageId:'later'}).goal.triggered,['manpower'])
+})
+
+test('low stock rearms upwards and held high resources do not repeat after pause or restart',integration,t => {
+  let now = Date.now()
+  t.mock.method(Date,'now',() => now)
+  const {bind,a,power,wood,s,send} = monitored(t)
+  const rules = [mixedRules[0],{id:'wood',when:'at_most',amount:50,recover:200}]
+  bind(mixedTask)
+  power.value = 1000
+  wood.value = 50
+  a.reconcile([scheduleRow('active')])
+  send('watch',watchArgs(rules),delivery())
+  wood.value = 199
+  a.observe()
+  a.reconcile([scheduleRow('paused')])
+  const reopened = monitored(t,s.record())
+  reopened.power.value = 1000
+  reopened.wood.value = 50
+  reopened.a.reconcile([scheduleRow('active')])
+  const tick = () => { now += 610000; reopened.a.observe() }
+  tick()
+  assert.deepEqual(reopened.events,[])
+  reopened.wood.value = 200
+  tick()
+  reopened.wood.value = 50
+  tick()
+  now += 5000
+  reopened.a.observe()
+  assert.equal(reopened.events.length,1)
+})
+
+test('resource previews expose only the text, mode and approval details and reject manual drafts',integration,async t => {
+  const dir = mkdtempSync(join(tmpdir(),'kittens-text-'))
+  const schedule = {view:assert.fail,edit:assert.fail,create:assert.fail,submit:assert.fail}
+  const service = createService({dir,source:source.root,workerFactory:offlineWorker,getSchedule:() => schedule})
+  t.after(async () => { await service.close(); rmSync(dir,{recursive:true,force:true}) })
+  const {generation} = (await panelRequest(service,'state')).state
+  const preview = async draft => (await panelRequest(service,'previewAutomation',{generation,draft})).delegation
+  for (const extra of [{monitor:{rules:mixedRules}},{mergeSeconds:10},{cooldownMinutes:1},watchArgs()]) {
+    assert.equal((await preview({...mixedTask,...extra})).error,'invalid_scope')
+  }
+  const {token,...review} = (await preview(mixedTask)).review
+  assert.ok(token)
+  assert.deepEqual(review,{...mixedTask,maxActions:200})
+})
+
+test('only the setup turn can define resource rules and all thresholds must be valid',integration,t => {
+  const {send,bind,a} = monitored(t)
+  const monitor = {rules:mixedRules,mergeSeconds:0,cooldownMinutes:0}
+  for (const task of [mixedTask,freePlay]) {
+    assert.throws(() => send('preview',{...task,monitor}),{code:'invalid_scope'})
+  }
+  bind(mixedTask)
+  a.reconcile([scheduleRow('active')])
+  const proof = delivery()
+  const setup = watches => send('watch',{goalId,watches},proof)
+  for (const rule of [{recover:100},{recover:-1},{when:'percent',amount:95,recover:96},
+    {when:'at_most',amount:20,recover:20},{when:'at_least',amount:10,recover:10}]) {
+    assert.throws(() => setup([{resource:'wood',when:'full',...rule}]),{code:'invalid_recovery'})
+  }
+  const {watches:[first]} = watchArgs()
+  assert.throws(() => setup([first,first]),{code:'duplicate_watch'})
+  assert.throws(() => setup(Array(9).fill(first)),{code:'invalid_watches'})
+  assert.throws(() => setup([]),{code:'invalid_watches'})
+  assert.throws(() => setup([{...first,fired:'fake'}]),{code:'invalid_watches'})
+  assert.throws(() => setup([{...first,cooldownMinutes:-1}]),{code:'invalid_cooldown'})
+  assert.throws(() => setup([{...first,mergeSeconds:0}]),{code:'invalid_watches'})
+  assert.equal(send('inspect',{goalId},proof).blocked,'watch_required')
+})
+
+test('previously saved manual rules keep their grant until the player changes the text',integration,t => {
+  const {bind,s} = monitored(t)
+  bind(mixedTask)
+  const record = s.record()
+  const row = record.automation.goals[0]
+  row.monitor = {mergeSeconds:3,cooldownMinutes:2,rules:structuredClone(mixedRules)}
+  const payload = [6,row.strategy,{condition:true,everyMinutes:10080,monitor:row.monitor}]
+  row.strategyHash = createHash('sha256').update(JSON.stringify(payload)).digest('hex')
+  const restored = monitored(t,record)
+  assert.deepEqual(restored.send('get',{goalId}).watches,mixedRules)
+  restored.a.reconcile([scheduleRow('active',{updatedAt:'old'})])
+  const spec = restored.send('preview',{...onFull,editing:{id:goalId,version:'old'}})
+  const updated = restored.send('amend',{spec})
+  assert.equal(updated.watches,undefined)
+  assert.equal(restored.s.record().automation.goals[0].monitor,undefined)
+  row.monitor.rules[0].recover = 20
+  assert.deepEqual(game(t,record).send('list'),[])
 })

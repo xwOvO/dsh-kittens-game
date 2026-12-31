@@ -496,9 +496,49 @@ export function gameplay(session,args,goal,validating = false) {
   return {state,plans}
 }
 
+// A short shopping list can share one snapshot across tabs. Only offer the
+// requested main buttons and their native batches, never assignment links.
+export const maxTargets = 8
+function routineTarget(id) {
+  return typeof id === 'string' && /^(gather|refine|village:huntBtn|religion:praiseBtn|(?:craft|tradeBtn):[\w-]+)$/.test(id)
+}
+
+export function routineGameplay(session,targets,goal) {
+  check(goal?.noticeVersion === 6,'outside_goal')
+  check(Array.isArray(targets) && targets.length && targets.length <= maxTargets &&
+    new Set(targets).size === targets.length && targets.every(routineTarget),'invalid_arguments')
+  const choices = [], plans = new Map(), unavailable = []
+  const relevant = new Set(goal.watches?.map(rule => rule.id))
+  let inventory, catnipReserve
+  for (const target of targets) {
+    // Reuse the exact controller/pricing path used at execution, without
+    // assembling a whole tab's explanatory text or a second focused view.
+    const {state,plans:live} = gameplay(session,{target},goal,true)
+    inventory ??= state.resources
+    catnipReserve ??= state.village.catnipReserve
+    if (!state.choices.length) unavailable.push(target)
+    if (target.startsWith('craft:')) relevant.add(target.slice(6))
+    if (target === 'refine') relevant.add('wood')
+    if (target === 'gather') relevant.add('catnip')
+    for (const item of state.choices) {
+      const {id,enabled,permitted,blocked,requiresConfirmation,batch,amount,all,prices} = item
+      if (id !== target && !batch) continue
+      if (live.has(id)) plans.set(id,live.get(id))
+      for (const price of prices) relevant.add(price.id)
+      if (all) relevant.add(all)
+      choices.push({id,enabled,permitted,blocked,requiresConfirmation,batch,
+        amount:amount ?? (id === target ? state.target?.output : undefined),all,
+        prices:prices.map(({id,amount,missing,exceedsCapacity}) => ({id,amount,missing:missing || undefined,exceedsCapacity}))})
+    }
+  }
+  const resources = inventory.filter(r => relevant.has(r.id)).map(({id,value,max}) => ({id,value,max}))
+  return {state:{resources,choices,catnipReserve,unavailable:unavailable.length ? unavailable : undefined},plans}
+}
+
 export function validatePlay(session,quote,id,count,goal) {
   check(quote.quotes.has(id),'not_quoted')
-  const plan = gameplay(session,{...quote.query,catalog:undefined},goal,true).plans.get(id)
+  const query = quote.query.targets ? {target:id.split('/')[0]} : {...quote.query,catalog:undefined}
+  const plan = gameplay(session,query,goal,true).plans.get(id)
   check(plan,'unavailable')
   check(Number.isSafeInteger(count) && count >= 1 && count <= (plan.repeat ? 20 : 1),'invalid_count')
   check(!plan.choice.blocked,plan.choice.blocked)

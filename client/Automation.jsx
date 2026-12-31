@@ -9,7 +9,7 @@ function localInput(date) {
 function initial(task = {}) {
   const at = localInput(new Date(task.at || Date.now()+3600000))
   const minutes = simpleMinutes(task)
-  const mode = task.at ? 'once' : task.time ? 'calendar' : task.everySeconds ? 'seconds' :
+  const mode = task.condition ? 'condition' : task.at ? 'once' : task.time ? 'calendar' : task.everySeconds ? 'seconds' :
     !minutes && (task.rrule || task.cron) ? 'custom' : 'repeat'
   return {strategy:task.strategy ?? '',mode,minutes:minutes ?? 15,at,seconds:task.everySeconds,
     rule:task.rrule ?? task.cron ?? '',timeZone:task.timeZone ?? Intl.DateTimeFormat().resolvedOptions().timeZone,
@@ -52,18 +52,18 @@ function Editor({options,form,setForm,en}) {
     {en ? 'Schedule' : '运行时间'}
     <div className="kg-schedule">
       <label>{en ? 'Run' : '执行方式'}
-        <select value={mode} onChange={e => choose(e.target.value)}>
+        <select value={mode} disabled={!!options.editing?.condition} onChange={e => choose(e.target.value)}>
           <option value="repeat">{en ? 'Repeat' : '定期执行'}</option>
           <option value="once">{en ? 'Run once' : '定时执行一次'}</option>
           <option value="custom">{en ? 'Custom rule' : '自定义规则'}</option>
           {options.editing?.time && <option value="calendar">{en ? 'Calendar' : '按日历执行'}</option>}
           {options.editing?.everySeconds && <option value="seconds">{en ? 'Interval in seconds' : '按秒间隔'}</option>}
-          {!options.editing && <option value="condition">{en ? 'Resource condition' : '资源条件'}</option>}
+          {(!options.editing || options.editing.condition) && <option value="condition">{en ? 'Resource condition' : '资源条件'}</option>}
         </select>
       </label>
       {mode === 'condition' && <small className="kg-muted">{en ?
-        'Describe a condition in the task, such as hunting when catpower is full. The model sets one watch. It runs locally with the panel closed.' :
-        '在内容里写明条件，例如「喵力满时帮我打猎」。模型会设置一个资源条件，关闭面板后游戏仍会在本地监测。'}</small>}
+        'Describe up to 8 resources and what to do for each. For example, hunt when catpower is full and praise the sun when faith is full.' :
+        '在内容中写清每种资源的条件和操作，最多 8 种。例如「喵力满时打猎，信仰满时赞美太阳」。'}</small>}
       {mode === 'once' && <label>{en ? 'Local date and time' : '本地日期和时间'}
         <input type="datetime-local" step="1" required value={at} onChange={e => change({at:e.target.value})}/>
       </label>}
@@ -101,9 +101,8 @@ function Review({review,options,en}) {
     <strong>{en ? 'Content' : '委托内容'}</strong>
     <div className="kg-strategy-text" tabIndex={0}>{strategy}</div>
     <p><strong>{at ? new Date(at).toLocaleString()+(en ? ' · One turn' : ' · 仅执行一轮') : timingLabel(review,en)}</strong></p>
-    {review.condition && <p>{en ?
-      'One local watch. Wakes on setup, each new match and a weekly fallback, at least 60 seconds apart. Monitoring restarts with DSH.' :
-      '立即设置一个本地监测条件，每次重新满足时触发。两次唤醒至少间隔 60 秒，每周有一次备用唤醒。重启 DSH 后继续监测。'}</p>}
+    {review.condition && <p>{en ? 'The agent reads the conditions from your task. Each resource is monitored locally, with a weekly DSH backup check.' :
+      'Agent 根据内容识别条件，在本地分别监测各项资源。DSH 每周还会唤醒一次，核对委托状态。'}</p>}
     <p>{at ? (en ? 'Up to '+maxActions+' actions, at most 15 minutes late.' : '最多操作 '+maxActions+' 次，最多延迟 15 分钟。') :
       (en ? 'Up to '+options.maxSteps+' actions per turn, '+maxActions+' total.' : '每轮最多 '+options.maxSteps+' 次操作，累计上限 '+maxActions+' 次。')}
       {used !== undefined && (en ? ' Already used '+used+'. Pending approvals will be cleared.' : '已用 '+used+' 次，保存后待确认操作将取消。')}</p>

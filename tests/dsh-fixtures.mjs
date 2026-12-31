@@ -42,7 +42,6 @@ export function apply(ctx) {
     },100)
     return () => { clearInterval(timer); restoreGameWorker() }
   })
-  if (existsSync(ready)) return
   const presets = ctx.get('agentPresets'), skills = ctx.get('skills'), registry = ctx.get('tools')
   const schedule = ctx.get('schedule')
   let pendingTask, reserved, delivered, ordinary, neighborTask, watchingCancel
@@ -58,10 +57,10 @@ export function apply(ctx) {
   // Only in the disposable fixture: stage a real DSH delivery in the reserved
   // inbox without waking a model. Replay its turn through the native registry.
   ctx.on('agent/created',({agent}) => {
-    if (existsSync(join(home,'test-timed'))) {
+    if (existsSync(join(home,'test-timed')) || existsSync(join(home,'test-mixed'))) {
       const record = JSON.parse(readFileSync(join(home,'dsh-kittens-game/current.json'),'utf8'))
       const goal = record.automation?.goals.find(g => g.owner === agent.session.id)
-      if (goal && ['COUNT','UNTIL','EDIT'].includes(goal.strategy)) return timedAgent(agent,goal)
+      if (goal && (goal.condition || ['COUNT','UNTIL','EDIT'].includes(goal.strategy))) return timedAgent(agent,goal)
     }
     if (agent.session.id !== reserved) {
       if (!watchingCancel) return
@@ -81,13 +80,14 @@ export function apply(ctx) {
     }]})
     return batch.results[0].result.value
   }
+  if (existsSync(ready)) return
 
   // Drive real clock deliveries in an isolated host. Only the model is
   // replaced: hold the normal busy slot until its scripted turn ends.
   function timedAgent(agent,goal) {
     const session = agent.session
     let turn = 0
-    const flag = suffix => join(home,'test-'+goal.strategy+'-'+suffix)
+    const flag = suffix => join(home,'test-'+(goal.condition ? 'MIXED' : goal.strategy)+'-'+suffix)
     async function run(input,round) {
       const id = goal.scheduleId
       let row
@@ -107,7 +107,27 @@ export function apply(ctx) {
       const inspect = await call('kittens_inspect',{goalId})
       if (!inspect?.ok || inspect.result.goal.strategy !== goal.strategy) throw new Error('Timed inspect failed')
       const args = {goalId,snapshot:inspect.result.snapshot,id:'gather'}
-      if (goal.strategy === 'EDIT') {
+      if (goal.condition) {
+        if (round !== 1 || !JSON.stringify(input).includes('Initial delivery.') || inspect.result.blocked !== 'watch_required') {
+          throw new Error('Expected one setup delivery for the resource description')
+        }
+        const watches = ['manpower','faith','wood'].map(resource => ({resource,when:'at_least',amount:1000}))
+        const setup = await call('kittens_goal',{goalId,operation:'watch',watches})
+        if (setup?.result?.triggered?.join() !== 'manpower,faith,wood') throw new Error('Expected three live resources')
+        const actions = [{id:'village:huntBtn/allLink0',trigger:'manpower'},
+          {id:'religion:praiseBtn',trigger:'faith'},{id:'craft:beam',trigger:'wood'}]
+        const targets = actions.map(a => a.id.split('/')[0])
+        const quote = await call('kittens_inspect',{goalId,targets})
+        if (!quote?.ok || quote.result.blocked) throw new Error('Mixed inspection blocked')
+        const request = {goalId,snapshot:quote.result.snapshot,actions}
+        const act = await call('kittens_act',request)
+        if (!act?.ok || act.result.results?.length !== actions.length ||
+            !act.result.results.every((r,i) => r.saved && r.id === actions[i].id && r.count === 1)) {
+          throw new Error('Missing mixed action: '+(act?.code ?? act?.result?.stopped?.code ?? 'missing receipt'))
+        }
+        const retry = await call('kittens_act',request)
+        if (!retry?.result?.duplicate || retry.result.goal.used !== 3) throw new Error('Mixed delivery replayed')
+      } else if (goal.strategy === 'EDIT') {
         writeFileSync(flag('running'),'ok')
         for (let i=0;i<200 && !existsSync(flag('continue'));i++) await new Promise(resolve => setTimeout(resolve,50))
         if (registry.getRegistration('kittens_act',agent)) throw new Error('Running turn kept an edited grant')
@@ -183,8 +203,16 @@ export function apply(ctx) {
     if (!guide?.result?.content?.includes('spaceMission:orbitalLaunch')) throw new Error('Guide missing')
     const tree = await call('kittens_inspect',{goalId,catalog:'tech',target:'tech:rocketry'})
     if (tree?.result?.catalog?.['tech:rocketry'] !== '火箭学' || !tree.result.target.unlocksFrom.length) throw new Error('Missing tech data')
-    const act = await call('kittens_act',{goalId,snapshot:inspect.result.snapshot,id:'gather'})
-    if (!act?.ok || act.result.count !== 1 || !act.result.saved) throw new Error('Scheduled gather failed: '+act?.code)
+    const compact = await call('kittens_inspect',{goalId,targets:['gather','refine']})
+    if (!compact?.ok || compact.result.calendar || !compact.result.choices.some(c => c.id === 'gather')) {
+      throw new Error('Compact inspection failed: '+compact?.code)
+    }
+    const batch = await call('kittens_act',{goalId,snapshot:compact.result.snapshot,
+      actions:[{id:'gather'},{id:'religion:praiseBtn'}]})
+    if (batch?.code !== 'not_quoted') throw new Error('Unquoted group was not rejected')
+    const act = await call('kittens_act',{goalId,snapshot:compact.result.snapshot,id:'gather'})
+    if (!act?.ok || act.result.count !== 1 || !act.result.saved || act.result.goal.used !== 1 ||
+        !act.result.next?.snapshot || !act.result.changes?.catnip) throw new Error('Scheduled gather failed: '+act?.code)
     const id = 'queue:add:buildings:field'
     const queue = await call('kittens_inspect',{goalId,tab:'Queue',queueSource:'buildings'})
     const snapshot = queue?.result?.snapshot
@@ -238,12 +266,14 @@ export function apply(ctx) {
     const setup = await call('kittens_inspect',{goalId})
     if (setup?.result?.blocked !== 'watch_required' || setup.result.goal.strategy !== strategy ||
         !setup.result.goal.batches || !setup.result.goal.condition) throw new Error('Failed setup inspection: '+setup?.code)
-    const watch = await call('kittens_goal',{goalId,operation:'watch',resource:'manpower',when:'full'})
-    if (watch?.result?.watch?.id !== 'manpower') throw new Error('Failed setup: '+watch?.code)
+    const watches = [{resource:'manpower',when:'percent',amount:95,recover:70,cooldownMinutes:10},
+      {resource:'faith',when:'full'}]
+    const watch = await call('kittens_goal',{goalId,operation:'watch',watches})
+    if (watch?.result?.watches?.map(r => r.id).join() !== 'manpower,faith') throw new Error('Failed setup: '+watch?.code)
     const waiting = await call('kittens_inspect',{goalId})
     if (waiting?.result?.blocked !== 'condition_not_met') throw new Error('Expected a locked, empty catpower store')
-    const act = await call('kittens_act',{goalId,snapshot:waiting.result.snapshot,id:'gather'})
-    if (act?.code !== 'condition_not_met') throw new Error('Acted before resource condition')
+    const act = await call('kittens_act',{goalId,snapshot:waiting.result.snapshot,id:'gather',trigger:'manpower'})
+    if (act?.code !== 'invalid_trigger') throw new Error('Acted before resource condition')
     s.append('step/end',{turn:1,step:1})
     s.append('turn/end',{turn:1,reason:{kind:'completed'}})
     if (registry.getAll(agent).some(t => t.name.startsWith('kittens_')) ||

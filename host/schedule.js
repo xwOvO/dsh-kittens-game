@@ -202,8 +202,8 @@ export async function notifySchedule(schedule,{event,goal,previous}) {
     if (!boundTiming(row,goal) || row.status !== 'active') return
     if (goal.condition && (row.executionActive || row.lastDelivery?.messageId !== previous ||
         Date.parse(row.deliveryFloorEndsAt) > Date.now())) return
-    const text = goal.condition ? (goal.watch ? 'Resource condition observed. Recheck live inventory.' :
-      'Initial delivery. Read the strategy and set the resource watch.') :
+    const text = goal.condition ? (goal.watches || goal.watch ? 'Resource condition observed. Recheck live inventory.' :
+      'Initial delivery. Read the strategy and set all resource conditions in one kittens_goal watch call.') :
       goal.watch.id + ' reached ' + goal.watch.amount + '. Recheck live inventory.'
     try { await schedule.submit(row.id,{text}) }
     catch (error) {

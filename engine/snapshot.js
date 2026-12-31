@@ -1,7 +1,8 @@
 import { catalog } from './catalog.js'
 import { identity } from './census.js'
 import { buildingStage, describeQueue, plain } from './adapter.js'
-import { timingLabel } from './timing.js'
+import { cooldownEnd } from './watches.js'
+import { timingLabel, watchLabel } from './timing.js'
 import { taskPrefix } from './agent.js'
 import { setChecked } from './definitions.js'
 import { resourceDetail, craftDetail, calendarDetail, pollutionNotice, toolbarDetail } from './details.js'
@@ -326,16 +327,23 @@ export function automationPanel({language,g},{goals,reviews,schedules}) {
     title:zh ? 'Agent 委托' : 'Agent tasks',
     pending:reviews.size ? (zh ? '待确认操作 · ' : 'Pending approvals · ')+reviews.size : undefined,
     rows:goals.map(goal => {
-      const {id,title:taskTitle,allow,targetValue,status,used,maxActions,last,at,noticeVersion,strategy,condition,watch,fired} = goal
+      const {id,title:taskTitle,allow,targetValue,status,used,maxActions,last,at,noticeVersion,strategy,condition,watches} = goal
       let interval = timingLabel(goal,!zh)
       if (condition) {
         interval = zh ? '资源条件' : 'Resource condition'
-        if (watch) {
-          const r = g.resPool.get(watch.id)
-          const threshold = watch.when === 'full' ? (zh ? '满仓' : 'full') :
-            (watch.when === 'at_most' ? '≤ ' : '≥ ')+watch.amount+(watch.when === 'percent' ? '%' : '')
-          interval = plain(r.title || r.name)+' '+threshold
-          if (status === 'active') interval += fired ? (zh ? ' · 已触发' : ' · Triggered') : (zh ? ' · 监测中' : ' · Watching')
+        if (watches) {
+          interval = watches.map(rule => {
+            const r = g.resPool.get(rule.id)
+            const edge = goal.edges?.find(e => e.id === rule.id)
+            const text = watchLabel(rule,plain(r.title || r.name),!zh)
+            if (status !== 'active') return text
+            if (edge?.held) return text+(edge.fired ? (zh ? ' · 已触发' : ' · Triggered') :
+              (zh ? ' · 等待恢复' : ' · Awaiting recovery'))
+            if (rule.cooldownMinutes && edge && cooldownEnd(rule,edge) > Date.now()) {
+              return text+(zh ? ' · 冷却至 ' : ' · Ready after ')+date(cooldownEnd(rule,edge))
+            }
+            return text+(zh ? ' · 监测中' : ' · Watching')
+          }).join('\n')
         } else if (status === 'active') interval += zh ? ' · 等待模型设置' : ' · Awaiting setup'
       }
       const summary = strategy?.trim().replace(/\s+/g,' ')
@@ -350,7 +358,7 @@ export function automationPanel({language,g},{goals,reviews,schedules}) {
       const task = strategy && !taskTitle ? ' · Kittens · ' + id.slice(0,8) : ''
       const details = (taskTitle ? name + '\n' : '') + (at ? date(at) : interval) + ' · ' + limit + task + change + legacy
       const canPause = status === 'active' && schedules.get(goal)?.state !== 'ended'
-      const canEdit = noticeVersion >= 4 && !condition && !goal.pending && (canPause || status === 'paused')
+      const canEdit = noticeVersion >= 4 && !goal.pending && (canPause || status === 'paused')
       return {id,status,title,label:goalLabels[status][zh ? 0 : 1],canPause,canEdit,review:reviews.get(id)?.panel,details}
     })
   }

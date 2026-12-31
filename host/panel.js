@@ -75,7 +75,7 @@ export function panelRequests(getSchedule,send,syncSchedules,editGrant) {
         pending.delete(pane)
         check(draft && typeof draft.strategy === 'string' && Object.keys(draft).every(k => fields.has(k)),'invalid_scope')
         if (draft.condition !== undefined) {
-          check(draft.condition === true && !Object.keys(timingOf(draft)).length && id === undefined,'invalid_scope')
+          check(draft.condition === true && !Object.keys(timingOf(draft)).length,'invalid_scope')
           check(typeof schedule.submit === 'function','schedule_unavailable')
         }
         if (id !== undefined) check(typeof id === 'string' && typeof version === 'string' && version,'invalid_scope')
@@ -86,7 +86,7 @@ export function panelRequests(getSchedule,send,syncSchedules,editGrant) {
         pending.set(pane,{key,spec,draft:input,expires:Date.now()+lifetime})
         if (pending.size > 32) pending.delete(pending.keys().next().value)
         const {strategy,maxActions,condition,editing} = spec
-        return {review:{strategy,...timingOf(spec),maxActions,...(condition && {condition}),
+        return {review:{strategy,...(condition ? {condition} : timingOf(spec)),maxActions,
           ...(editing && {used:editing.used}),token:key}}
       }
       const entry = pending.get(pane)

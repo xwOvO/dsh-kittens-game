@@ -337,16 +337,40 @@ async function recurringTasks(page,home,{open,game,agentButton,tasks,button}) {
   console.log('Verified one DSH task and session across both editors · 5, 10, 20, 60 minutes · COUNT and UNTIL')
 }
 
+async function checkDelivery(home,name,timeout = 15000) {
+  const file = join(home,'test-'+name)
+  const deadline = Date.now()+timeout
+  while (!existsSync(file) && Date.now() < deadline) await delay(100)
+  assert.ok(existsSync(file),'Missing delivery '+name)
+  assert.equal(readFileSync(file,'utf8'),'ok')
+}
+
+async function mixedResources(home,page) {
+  writeFileSync(join(home,'test-mixed'),'ok')
+  await page.locator('.kg-root footer').getByRole('button',{name:'Agent',exact:true}).click()
+  const tasks = page.locator('dialog.kg-goal')
+  const button = name => tasks.getByRole('button',{name,exact:true})
+  await button('新建').click()
+  await tasks.getByLabel('内容').fill('喵力达到 1000 时全部出猎，信仰达到 1000 时赞美太阳，木材达到 1000 时合成一次木梁。')
+  await tasks.getByLabel('执行方式').selectOption('condition')
+  assert.equal(await tasks.locator('input, select, textarea').count(),2)
+  await button('核对授权').click()
+  await button('确认授权并创建').click()
+  await tasks.getByRole('article').getByText(/木材 ≥ 1000/).waitFor()
+  await checkDelivery(home,'MIXED-1')
+  await tasks.getByText(/操作 3 \/ 200/).waitFor()
+  assert.ok(!existsSync(join(home,'test-MIXED-2')))
+  await button('删除').click()
+  await button('确认删除').click()
+  await tasks.getByText('没有已开启的委托').waitFor()
+  await page.keyboard.press('Escape')
+  console.log('Verified one DSH delivery for catpower, faith and wood · hunt, praise and craft committed once across a retry')
+}
+
 async function expireTasks(home,tasks,button) {
   writeFileSync(join(home,'test-timed'),'ok')
   const stamp = ms => new Date(ms).toISOString().slice(0,19).replaceAll(/[-:]/g,'')+'Z'
-  const wait = async (name,timeout = 15000) => {
-    const file = join(home,'test-'+name)
-    const deadline = Date.now()+timeout
-    while (!existsSync(file) && Date.now() < deadline) await delay(100)
-    assert.ok(existsSync(file),'Missing timed delivery '+name)
-    assert.equal(readFileSync(file,'utf8'),'ok')
-  }
+  const wait = (name,timeout) => checkDelivery(home,name,timeout)
   const create = async (strategy,start,limit) => {
     await button('新建').click()
     await tasks.getByLabel('内容').fill(strategy)
@@ -364,7 +388,9 @@ async function expireTasks(home,tasks,button) {
   await tasks.getByLabel('执行间隔').fill('60')
   await button('核对授权').click()
   await button('确认授权并保存').click()
-  await tasks.getByText('修改后的委托').waitFor()
+  // The review dialog still shows the new text while the edit is in flight.
+  // Only release the running agent once the saved row has replaced it.
+  await tasks.getByRole('article').getByText('修改后的委托',{exact:true}).waitFor()
   writeFileSync(join(home,'test-EDIT-continue'),'ok')
   await wait('EDIT-1')
   await tasks.getByText(/操作 0 \/ 200/).waitFor()
@@ -589,30 +615,57 @@ export async function smoke(dsh,env) {
         assert.equal(readFileSync(paused,'utf8'),'ok','Only the matching DSH task must pause when cancelled in-game')
         await tasks.getByLabel('执行方式').selectOption('condition')
         assert.equal(await tasks.getByLabel('执行间隔').count(),0)
-        await request.fill('每次喵力满时，帮我派出全部猎人打猎。')
+        const original = '喵力达到 95% 时打猎，降到 70% 后再监测，两次至少间隔 10 分钟。信仰满时赞美太阳。'
+        const revised = '每次喵力满时打猎，信仰满时赞美太阳。'
+        const pausedText = '每次喵力满时打猎，木材达到 1000 时合成木梁。'
+        const textOnly = async () => {
+          assert.equal(await tasks.getByLabel('执行方式').inputValue(),'condition')
+          assert.equal(await tasks.locator('input, select, textarea').count(),2)
+          assert.doesNotMatch(await tasks.innerText(),/手动设置|触发合并|最低冷却/)
+        }
+        await request.fill(original)
+        await textOnly()
         await button('核对授权').click()
         assert.equal(await tasks.getByText('名称',{exact:true}).count(),0)
-        await tasks.getByText(/至少间隔 60 秒/).waitFor()
+        await tasks.getByText(/分别监测各项资源/).waitFor()
+        assert.doesNotMatch(await tasks.innerText(),/手动设置|触发合并|最低冷却/)
         await button('确认授权并创建').click()
-        await active('每次喵力满时')
-        assert.equal(await button('编辑').count(),0)
+        await active('喵力达到 95%')
+        assert.equal(await button('编辑').count(),1)
         await editSchedule('watch')
-        await tasks.getByText(/满仓 · 监测中/).waitFor()
+        await tasks.getByText(/信仰 满仓 · 监测中/).waitFor()
+        await tasks.getByText(/喵力 ≥ 95% · 恢复 ≤ 70% · 冷却 10 分钟/).waitFor()
         await page.screenshot({path:'.local/dsh-task-watch.png'})
+        await button('编辑').click()
+        await textOnly()
+        assert.equal(await request.inputValue(),original)
+        await request.fill(revised)
+        await tasks.screenshot({path:'.local/dsh-multi-rule.png'})
+        await button('核对授权').click()
+        await button('确认授权并保存').click()
+        await active(revised)
         await button('删除').click()
         await button('返回').click()
         await button('暂停').click()
         await tasks.getByText('没有已开启的委托').waitFor()
         await button('已暂停').click()
+        await button('编辑').click()
+        await textOnly()
+        assert.equal(await request.inputValue(),revised)
+        await request.fill(pausedText)
+        await button('核对授权').click()
+        await button('确认授权并保存').click()
+        await button('恢复').waitFor()
+        await tasks.getByRole('article').filter({hasText:pausedText}).locator('[data-status=paused]').waitFor()
         await button('删除').click()
         await button('确认删除').click()
         await tasks.getByText('没有已暂停的委托').waitFor()
         await button('全部').click()
-        assert.equal(await tasks.getByText('每次喵力满时').count(),0)
+        assert.equal(await tasks.getByRole('article').filter({hasText:pausedText}).count(),0)
         assert.equal(await tasks.getByRole('alert').count(),0)
         if (env.KITTENS_DSH_RECURRENCE === '1') await expireTasks(home,tasks,button)
         await page.keyboard.press('Escape')
-        console.log('Verified resource setup via DSH source delivery and denial before catpower is full')
+        console.log('Verified text-only resource creation, active and paused edits, recovery, per-resource cooldown and deletion')
         console.log('Verified automatic DSH task and session titles without a name input')
         console.log('Verified free-form strategy, isolated delivery, gather, approval expiry, pause, resume, deletion, re-creation and cancellation without changing the same-title task')
       }
@@ -997,6 +1050,11 @@ export async function smoke(dsh,env) {
         } finally { copy.runtime.dispose() }
       }
       console.log('DSH cloud restore · local SQL and simulated OAuth · year 110 restored, year 112 and Solar Farm recoverable')
+      if (existsSync(join(home,'test-automation'))) {
+        if ((await pause.innerText()).includes('恢复')) await pause.click()
+        await pause.filter({hasText:'暂停'}).waitFor()
+        await mixedResources(home,page)
+      }
     })
     assert.equal(bulletinReads(),'GET\n','the opt-out prevents later reads across the restart and imports')
     console.log('Verified bulletin sync defaults on · one mocked request · opt-out persists after DSH restart and imports')
