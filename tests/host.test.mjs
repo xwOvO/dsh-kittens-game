@@ -1,17 +1,18 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { setTimeout as delay } from 'node:timers/promises'
 import { createService, endpoint } from '../host/service.js'
 import { Session } from '../engine/session.js'
 import { storeAt } from '../host/storage.js'
-import { checkUpstreamVersion, commit, createBulletins, digest, linkSource, prepareLanguage, prepareSource, readSourcePin,
+import { checkUpstreamVersion, commit, createBulletins, digest, importSourceZip, linkSource, prepareLanguage, prepareSource, readSourcePin,
   resolveSource, sourceDirectory, unlinkSource } from '../host/upstream.js'
-import { languageFiles, sourceFiles } from '../engine/source.js'
+import { languageFiles, languages, readLanguage, readSource, sourceFiles } from '../engine/source.js'
 import { offlineWorker } from './offline-worker.mjs'
 import { advancedSave, integration, source } from './source.mjs'
+import { sourceZip, zipFixture } from './zip-fixture.mjs'
 
 function folder(t) {
   const dir = mkdtempSync(join(tmpdir(), 'dsh-kittens-game-'))
@@ -75,6 +76,76 @@ test('first use downloads into the digest-named user-data cache and reuses it of
   writeFileSync(join(root, 'game.js'), 'modified')
   await assert.rejects(prepare(), /变化/)
   assert.equal(files.length, count)
+})
+
+test('setup filesystem errors hide private paths and keep existing files intact', async t => {
+  const dir = folder(t)
+  const blocked = join(dir,'sources')
+  writeFileSync(blocked,'keep')
+  const service = createService({dir,workerFactory:offlineWorker})
+  try {
+    const error = await rpc(service,{op:'state'},false)
+    assert.match(error,/读写权限/)
+    assert.ok(!error.includes(dir) && !error.includes(digest))
+    assert.equal(readFileSync(blocked,'utf8'),'keep')
+  } finally { await service.close() }
+})
+
+test('verified ZIP repairs a partial cache without touching the save or extracting unrelated files', integration, async t => {
+  const dir = folder(t), root = sourceDirectory(dir)
+  mkdirSync(root,{recursive:true})
+  writeFileSync(join(root,'game.js'),'old partial file')
+  writeFileSync(join(dir,'current.json'),'untouched save')
+  const entries = sourceFiles.map(name => [name,name === 'game.js' ? 'untrusted' : source.contents.get(name)])
+  assert.throws(() => importSourceZip(zipFixture(entries).toString('base64'),dir),/版本不匹配/)
+  assert.deepEqual(readdirSync(join(dir,'sources')),[digest])
+  assert.equal(readFileSync(join(root,'game.js'),'utf8'),'old partial file')
+  assert.equal(readFileSync(join(dir,'current.json'),'utf8'),'untouched save')
+  const imported = importSourceZip(sourceZip(source.root).toString('base64'),dir,'ja')
+  assert.equal(imported.root,realpathSync(root))
+  assert.equal(readSource(root,digest).digest,digest)
+  assert.equal(readFileSync(join(dir,'current.json'),'utf8'),'untouched save')
+  for (const language of languages) assert.doesNotThrow(() => readLanguage(root,language))
+  const backups = readdirSync(join(dir,'sources')).filter(name => name.startsWith(digest+'.previous-'))
+  assert.equal(backups.length,1)
+  assert.equal(readFileSync(join(dir,'sources',backups[0],'game.js'),'utf8'),'old partial file')
+  assert.ok(!existsSync(join(root,'index.html')))
+})
+
+test('a cold Worker imports ZIP after a failed network setup, starts once, and restarts offline', integration, async t => {
+  const dir = folder(t)
+  const seed = new Session(source,{language:'ja'})
+  try {
+    seed.runtime.g.resPool.get('catnip').value = 42
+    writeFileSync(join(dir,'current.json'),JSON.stringify(seed.record()))
+  } finally { seed.runtime.dispose() }
+  const before = readFileSync(join(dir,'current.json'),'utf8')
+  const makeService = () => createService({dir,workerFactory:offlineWorker,getSchedule:()=>undefined})
+  let service = makeService()
+  t.after(() => service.close())
+  assert.match(await rpc(service,{op:'state'},false),/GitHub/)
+  assert.match(await rpc(service,{op:'importSource',zip:'invalid'},false),/ZIP/)
+  const minimal = zipFixture(sourceFiles.map(name => [name,source.contents.get(name)])).toString('base64')
+  assert.match(await rpc(service,{op:'importSource',zip:minimal},false),/缺少当前存档的语言文件/)
+  assert.ok(!existsSync(sourceDirectory(dir)))
+  assert.equal(readFileSync(join(dir,'current.json'),'utf8'),before)
+  const zip = sourceZip(source.root).toString('base64')
+  const [frame,other] = await Promise.all([rpc(service,{op:'importSource',zip}),rpc(service,{op:'importSource',zip})])
+  assert.ok(frame.state.generation)
+  assert.equal(frame.state.generation,other.state.generation)
+  assert.equal(frame.state.language,'ja')
+  assert.equal(readSource(sourceDirectory(dir),digest).digest,digest)
+  await rpc(service,{op:'importSource',zip},true)
+  assert.deepEqual(readdirSync(join(dir,'sources')),[digest],'live game is not replaced')
+  await service.close()
+  service = makeService()
+  const restarted = (await rpc(service,{op:'state'})).state
+  assert.ok(restarted.generation)
+  assert.equal(restarted.language,'ja')
+  const record = storeAt(dir).read()
+  const restored = new Session(source,record)
+  try { assert.equal(restored.runtime.g.resPool.get('catnip').value,42) }
+  finally { restored.runtime.dispose() }
 })
 
 test('a linked local source is digest-validated and used without a network request', integration, async t => {

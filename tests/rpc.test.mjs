@@ -154,7 +154,7 @@ test('RPC correlates out-of-order replies, surfaces worker errors and keeps rpc 
   await closing
 })
 
-test('a setup failure carries the folder and revision needed for manual recovery', async () => {
+test('a setup failure exposes only the pinned ZIP revision, even with older worker metadata', async () => {
   const worker = new ManualWorker()
   const service = createService({dir:'simulated', workerFactory: () => worker})
   const pending = post(service, envelope({op:'state'}))
@@ -164,9 +164,33 @@ test('a setup failure carries the folder and revision needed for manual recovery
   const body = await (await pending).json()
   assert.equal(body.result.ok, false)
   assert.equal(body.result.error.setup, undefined, 'setup must not be a top-level error field')
-  assert.deepEqual(body.result.error.details.setup, setup)
+  assert.deepEqual(body.result.error.details.setup, {commit:setup.commit})
   const closing = service.close()
   worker.emit('exit', 0)
+  await closing
+})
+
+test('ZIP recovery bypasses cold initialization and does not forward archive bytes to game requests', async () => {
+  const worker = new ManualWorker()
+  const service = createService({dir:'simulated',workerFactory:()=>worker,getSchedule:()=>undefined})
+  const rpc = serviceRpc(service)
+  const malformed = await rpc.call('/api',endpoint,{op:'importSource',after:'',zip:null})
+  assert.equal(malformed.ok,false)
+  assert.equal(worker.messages.length,0)
+  const pending = rpc.call('/api',endpoint,{op:'importSource',after:'',zip:'YWJj',pane:'1-2'})
+  await until(() => worker.messages.length === 1)
+  assert.equal(worker.messages[0].op,'importSource')
+  assert.equal(worker.messages[0].payload,'YWJj')
+  worker.reply(0,undefined)
+  await until(() => worker.messages.length === 2)
+  assert.equal(worker.messages[1].op,'init')
+  worker.reply(1,undefined)
+  await until(() => worker.messages.length === 3)
+  assert.deepEqual(worker.messages[2].payload,{op:'state',after:'',pane:'1-2'})
+  worker.reply(2,{cursor:'c1',state:{}})
+  assert.equal((await pending).ok,true)
+  const closing = service.close()
+  worker.emit('exit',0)
   await closing
 })
 
@@ -176,7 +200,7 @@ test('the real DSH Connection validator keeps setup details and rejects the old 
   const rpc = serviceRpc(service)
   const pending = rpc.call('/api', endpoint, { op:'state', after:'' })
   await until(() => worker.messages.length === 1)
-  const setup = {directory:'data/sources/' + 'a'.repeat(64), commit:'a'.repeat(40)}
+  const setup = {commit:'a'.repeat(40)}
   worker.emit('message', {seq:worker.messages[0].seq, error:'GitHub unavailable', setup})
   const result = await pending
   assert.deepEqual(result, { ok:false, error:{ code:'kittens/request', message:'GitHub unavailable', details:{ setup } } })

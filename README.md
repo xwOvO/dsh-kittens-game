@@ -17,6 +17,8 @@ You can also ask an agent in Creator mode to install it.
 
 Open the **kittens** tab. The plugin downloads the game files from the [original repository](https://github.com/nuclear-unicorn/kittensgame), verifies them, and runs them from a local cache.
 
+If the download fails, follow the ZIP link in the game panel. Drop the downloaded ZIP into the panel or use the file picker. The plugin extracts and verifies the files, installs them, and starts the game. Returning to the panel won't restart the download.
+
 ## Agent tasks
 
 As long as **DSH is running**, the agent can look after your village even with the game panel closed.

@@ -4,6 +4,7 @@ import { bindingStatus, GameError, isBound, taskBindings } from '../engine/agent
 import { panelRequests } from './panel.js'
 import { scheduleSnapshot } from './schedule.js'
 import { dataDirectory, releaseExitedWorker, savedAutomation, storeAt } from './storage.js'
+import { maxZipBytes } from './zip.js'
 
 export const endpoint = 'kittens/run'
 
@@ -222,6 +223,15 @@ export function createService({ dir = dataDirectory(), source, workerFactory, on
         if (cmd.op === 'stylesheet') {
           css ??= await readFile(new URL('../dist/client.css',import.meta.url),'utf8')
           result = {ok:true,value:css}
+        } else if (cmd.op === 'importSource') {
+          const {zip, ...view} = cmd
+          // This setup operation must run before initialize(), which
+          // would try the failing network download again.
+          if (typeof zip !== 'string' || !zip.length || zip.length > Math.ceil(maxZipBytes / 3) * 4) {
+            throw new Error('请选择有效的 ZIP 文件（最大 16 MB）。')
+          }
+          await post('importSource',zip)
+          result = {ok:true,value:await send('request',{...view,op:'state'})}
         } else if (['automationOptions','previewAutomation','createAutomation','editAutomation'].includes(cmd.op)) {
           if (cmd.clicks) await send('request',{...cmd,op:'clicks'})
           const delegation = await panel(cmd)
@@ -231,8 +241,9 @@ export function createService({ dir = dataDirectory(), source, workerFactory, on
       } catch (error) {
         // DSH's Connection envelope validates `error.details` as an object and
         // drops every other failure field. Recovery information must live in
-        // details so the client can still offer the retry, ZIP and folder help.
-        result = { ok: false, error: { code: 'kittens/request', message: error.message, details: { setup: error.setup } } }
+        // details. Only the pinned revision is needed for the ZIP link.
+        const setup = error.setup && {commit:error.setup.commit}
+        result = { ok: false, error: { code: 'kittens/request', message: error.message, details: { setup } } }
       }
       return Response.json({ type: 'server-response', rpcId: body.rpcId, result }, { headers })
     },

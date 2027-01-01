@@ -1,17 +1,18 @@
 import assert from 'node:assert/strict'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { launchBrowser } from './platform.mjs'
 import { preview } from './dev.mjs'
 import { assertPaint, expectBodyColor, mixedAliases, setAliases } from './theme-checks.mjs'
-import { commit, sourceDirectory } from '../host/upstream.js'
+import { commit, digest, sourceDirectory } from '../host/upstream.js'
 import { Session } from '../engine/session.js'
 import { source, advancedSave } from '../tests/source.mjs'
+import { sourceZip, zipFixture } from '../tests/zip-fixture.mjs'
 
 assert.ok(source, 'Place the full pinned Web checkout in kittens/')
 const dir = mkdtempSync(join(tmpdir(), 'dsh-kittens-game-browser-'))
-const host = await preview({dir, source: source.root})
+const host = await preview({dir})
 let browser
 try {
   browser = await launchBrowser()
@@ -42,24 +43,54 @@ try {
   mkdirSync('.local',{recursive:true})
   const directory = sourceDirectory(dir)
   const upstream = 'https://github.com/nuclear-unicorn/kittensgame'
-  const setupFailure = async route => {
-    if (route.request().postDataJSON().payload.op === 'stylesheet') return route.fallback()
-    await page.unroute('**/api/kittens/run', setupFailure)
-    await route.fulfill({json:{
-      result:{ok:false, error:{code:'kittens/request', message:'从 GitHub 下载原版游戏失败',
-        details:{setup:{directory,commit}}}}
-    }})
-  }
-  await page.route('**/api/kittens/run',setupFailure)
+  let startupRequests = 0
+  page.on('request', request => {
+    if (request.url().endsWith('/api/kittens/run')) startupRequests++
+  })
   await page.route('**/api/kittens/run',route => route.fulfill({json:{result:{ok:false,error:{message:'offline',details:{}}}}}),{times:1})
   await page.goto(host.origin)
   await page.getByRole('button',{name:'游戏样式加载失败，点击重试'}).click()
   await find('.kg-connect [role=alert]').waitFor()
-  assert.equal(await find('.kg-directory').textContent(), directory)
+  assert.ok(!existsSync(directory))
+  await page.getByText('详细信息',{exact:true}).click()
+  const details = await find('.kg-connect').textContent()
+  assert.ok(!details.includes(digest.slice(0,12)) && !details.includes(dir),'even expanded details must hide the cache')
   assert.equal(await page.getByRole('link',{name:'下载原版 ZIP'}).getAttribute('href'), upstream+'/archive/'+commit+'.zip')
   assert.equal(await page.getByRole('link',{name:upstream}).getAttribute('href'), upstream)
+  await page.getByText('详细信息',{exact:true}).click()
+  const failedRequests = startupRequests
+  await page.evaluate(() => {
+    document.dispatchEvent(new Event('visibilitychange'))
+    window.dispatchEvent(new Event('focus'))
+    window.dispatchEvent(new StorageEvent('storage',{key:'dsh-kittens-game.view',newValue:'{"tab":"Bonfire"}'}))
+  })
+  await page.waitForTimeout(350)
+  assert.equal(startupRequests,failedRequests,'visibility and shared navigation must not restart a failed download')
   await page.getByRole('button',{name:'重试'}).click()
+  await find('.kg-zip-select').waitFor()
+  assert.equal(startupRequests,failedRequests+1)
+  const selectZip = async buffer => {
+    const [chooser] = await Promise.all([page.waitForEvent('filechooser'),find('.kg-zip-select').click()])
+    await chooser.setFiles({name:'kittensgame.zip',mimeType:'application/zip',buffer})
+  }
+  await selectZip(Buffer.from('bad ZIP'))
+  await find('.kg-connect [role=alert]').filter({hasText:'无法读取 ZIP'}).waitFor()
+  assert.ok(!existsSync(directory))
+  await selectZip(zipFixture([...source.contents].map(([name,text]) =>
+    ['other-version/'+name,name === 'version.json' ? '{"version":"1.0.0"}' : text])))
+  await find('.kg-connect [role=alert]').filter({hasText:'版本不匹配'}).waitFor()
+  assert.ok(!existsSync(directory))
+  assert.equal(await page.evaluate(encoded => {
+    const transfer = new DataTransfer()
+    transfer.items.add(new File([Uint8Array.from(atob(encoded),c=>c.charCodeAt(0))],
+      'kittensgame.zip',{type:'application/zip'}))
+    const target = document.elementFromPoint(10,10)
+    const event = type => new DragEvent(type,{bubbles:true,cancelable:true,dataTransfer:transfer})
+    return !target.closest('.kg-zip') && !target.dispatchEvent(event('dragover')) && !target.dispatchEvent(event('drop'))
+  },sourceZip(source.root).toString('base64')),true,'the whole panel must accept ZIP drops')
   await find(action('gather')).waitFor()
+  assert.ok(existsSync(join(directory,'game.js')))
+  console.log('Verified offline ZIP recovery, corrupt and mismatched ZIPs, explicit retry, and panel-wide drag-and-drop startup')
   assert.equal(await find('.kg-connect, .kg-error').count(),0)
   assert.equal(await find('iframe').count(),0)
   assert.equal(await find('.kg-menu').getByRole('button',{name:/对话/}).count(),0)
@@ -114,6 +145,7 @@ try {
   assert.equal(next.resources[0].value, state.resources[0].value+1)
   await options()
   await find('.kg-settings select').first().waitFor()
+  assert.ok(!(await find('.kg-modal').textContent()).includes(digest.slice(0,12)))
   assert.equal(await find('.kg-settings select').first().locator('option').count(),19)
   assert.equal(await find('.kg-scheme option').count(),29)
   assert.ok(await find('.kg-scheme option:disabled').count())

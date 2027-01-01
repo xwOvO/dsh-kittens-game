@@ -9,6 +9,7 @@ import { launchBrowser, startWeb, stopWeb } from './platform.mjs'
 import { advancedSave, source } from '../tests/source.mjs'
 import { visualRecord } from '../tests/reference.mjs'
 import { sourceDirectory } from '../host/upstream.js'
+import { sourceZip } from '../tests/zip-fixture.mjs'
 import { Session } from '../engine/session.js'
 import { testConfig } from '../tests/cloud-fixture.mjs'
 import { assertPaint, expectBodyColor, mixedAliases, setAliases } from './theme-checks.mjs'
@@ -248,6 +249,15 @@ async function withPanel(dsh,env,browser,exercise) {
     }
     const game = async () => {
       await tab('kittens').click()
+      const recovery = page.locator('.kg-zip-select')
+      await page.locator('.kg-zip-select, [data-action=gather]').first().waitFor()
+      if (await recovery.isVisible()) {
+        const [chooser] = await Promise.all([page.waitForEvent('filechooser'),recovery.click()])
+        await chooser.setFiles(env.KITTENS_ZIP || {
+          name:'kittensgame.zip',mimeType:'application/zip',buffer:sourceZip(source.root)
+        })
+        console.log('Importing original ZIP through the installed DSH client')
+      }
       await page.locator('[data-action=gather]').waitFor()
     }
     await exercise(page,{tab,open,game})

@@ -62,6 +62,7 @@ export function useSession(request) {
   const seq = useRef(0)
   const viewRef = useRef(view)
   const generation = useRef()
+  const startupFailed = useRef(false)
   const pageGeneration = useRef()
   const frame = useRef(null)
   const queue = useRef(Promise.resolve())
@@ -79,7 +80,8 @@ export function useSession(request) {
       clickEvent.current = event.nativeEvent
     }
   }, [])
-  const send = useCallback((cmd = { op: 'state' }) => {
+  const send = useCallback((cmd = { op: 'state' }, manual = false) => {
+    if (!generation.current && startupFailed.current && !manual) return Promise.resolve()
     const read = cmd.op === 'state'
     const cloud = cmd.op === 'cloud'
     const command = { ...cmd, pane, seq:++seq.current, view: viewRef.current, generation: generation.current, pageGeneration:pageGeneration.current }
@@ -94,6 +96,8 @@ export function useSession(request) {
     if (!cloud) pending.current++
     const execute = async () => {
       try {
+        if (!generation.current && startupFailed.current && !manual) return
+        if (!generation.current && manual) command.view = viewRef.current
         if (read && (!mounted.current || command.view !== viewRef.current)) return
         if (read && clicks.current && command.generation === generation.current) {
           command.op = 'clicks'
@@ -112,21 +116,25 @@ export function useSession(request) {
         }
         const received = receiveFrame(previous, reply)
         const next = received.state
-        if (mounted.current && command.view === viewRef.current) {
+        const sameView = command.view === viewRef.current
+        // A successful cold recovery must still attach to the game if
+        // another panel changed the shared navigation during installation.
+        if (mounted.current && (sameView || !generation.current && manual)) {
           if (read && received === previous) return reply
           // A superseded view must not authorize clicks on the old UI to
           // mutate a replacement save the player hasn't seen yet.
           generation.current = next.generation
+          startupFailed.current = false
           frame.current = received
           if (pageGeneration.current && pageGeneration.current !== next.pageGeneration) {
             // Reset, wipe and language changes reload the original page.
             // Ordinary imports retain the selected tab, filters and queue.
             viewRef.current = {}
             setView(viewRef.current)
-          } else if (command.view.tab && command.view.tab !== next.tab) {
+          } else if (sameView && command.view.tab && command.view.tab !== next.tab) {
             viewRef.current = { ...command.view, tab: next.tab, focus: '' }
             setView(viewRef.current)
-          } else if (next.viewPatch) {
+          } else if (sameView && next.viewPatch) {
             viewRef.current = { ...command.view, ...next.viewPatch }
             setView(viewRef.current)
           }
@@ -139,7 +147,9 @@ export function useSession(request) {
       } catch (err) {
         // Recover with a full read. Never resend the failed operation.
         if (!cloud) frame.current = null
-        if (mounted.current) setFailure({ message: err.message || String(err), setup: err.setup, retrying:err.retrying })
+        if (!generation.current) startupFailed.current = true
+        if (mounted.current) setFailure(previous => ({ message: err.message || String(err),
+          setup: err.setup || (!generation.current ? previous?.setup : undefined), retrying:err.retrying }))
       } finally { if (!cloud) pending.current-- }
     }
     // Start cloud work after prior clicks, without blocking play or polling.
@@ -193,7 +203,7 @@ export function useSession(request) {
     function visibility() {
       clearInterval(timer)
       if (document.hidden) return
-      if (!pending.current) send()
+      if (!pending.current && !startupFailed.current) send()
       timer = setInterval(() => {
         if (!pending.current && generation.current) send()
       }, 200)
@@ -208,6 +218,8 @@ export function useSession(request) {
     }
   }, [send, adoptSharedView])
   return { state, view, changeView, send, countClick, error: failure?.message, setup: failure?.setup,
+    retry: () => { setFailure(previous => previous && {...previous,message:null}); return send({op:'state'}, true) },
+    importSource: zip => send({op:'importSource',zip}, true),
     clearError: () => setFailure(null) }
 }
 

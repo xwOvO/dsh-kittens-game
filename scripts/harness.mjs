@@ -1,9 +1,7 @@
 import { dshLauncher, startWeb, stopWeb, installBundle, npmPack } from './platform.mjs'
-import { sourceDirectory } from '../host/upstream.js'
-import { sourceFiles } from '../engine/source.js'
 import { createHash } from 'node:crypto'
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync } from 'node:fs'
-import { dirname, join, resolve } from 'node:path'
+import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync } from 'node:fs'
+import { join, resolve } from 'node:path'
 import { tmpdir } from 'node:os'
 
 const testing = process.argv[2] === '--smoke'
@@ -22,15 +20,6 @@ function install() {
   const archive = info.name + '-' + hash + '.tgz'
   renameSync(path,join(packages,archive))
   installBundle(dsh,archive)
-  // CI is offline. Exercise the same folder layout as a manual ZIP install.
-  if (testing) {
-    const data = join(home,'dsh-kittens-game')
-    for (const file of sourceFiles) {
-      const target = join(sourceDirectory(data),file)
-      mkdirSync(dirname(target), {recursive:true})
-      copyFileSync(join(import.meta.dirname,'..','kittens',file), target)
-    }
-  }
 }
 
 if (testing) {

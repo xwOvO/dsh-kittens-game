@@ -250,7 +250,7 @@ export function snapshot(runtime, view = {}) {
   const today = new Date()
   const aprilFools = today.getMonth() === 3 && today.getDate() === 1
   const state = {
-    version: source.version.version, fingerprint: source.digest.slice(0, 12), language,
+    version: source.version.version, language,
     scheme: g.colorScheme, hideBackground: !!g.opts.hideBGImage,
     ...(aprilFools && { aprilFools: plain(t('console.intro.zebra')) }),
     paused: g.isPaused, undo: g.undoChange ? identity(g.undoChange,'undo') : null,

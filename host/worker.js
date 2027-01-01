@@ -2,7 +2,7 @@ import { parentPort, workerData } from 'node:worker_threads'
 import { Session } from '../engine/session.js'
 import { GameError, taskBindings } from '../engine/agent.js'
 import { storeAt } from './storage.js'
-import { checkUpstreamVersion, commit, createBulletins, prepareLanguage, prepareSource, resolveSource, sourceDirectory } from './upstream.js'
+import { checkUpstreamVersion, commit, createBulletins, importSourceZip, prepareLanguage, prepareSource, resolveSource } from './upstream.js'
 import { createUpdates } from './updates.js'
 import { createCloud } from './cloud.js'
 import { readGoldPrice } from './market.js'
@@ -43,24 +43,31 @@ function publishBindings() {
   parentPort.postMessage({bindings:taskBindings(session.automation.goals)})
 }
 
-async function start() {
+async function start(zip) {
   try { store.lock() } catch (error) {
     if (error.code === 'EEXIST') throw new Error('另一实例正在使用这份存档，请先关闭该实例')
     throw error
   }
   try {
-    const source = await (workerData.source
-      ? prepareSource(shutdown.signal, workerData.source)
-      : resolveSource(shutdown.signal, workerData.dir)
-    ).catch(error => {
-      error.setup = { directory: sourceDirectory(workerData.dir), commit }
+    let record = zip === undefined ? undefined : store.read()
+    let source
+    try {
+      if (zip !== undefined) {
+        source = importSourceZip(zip, workerData.dir, record?.language)
+      } else {
+        source = await (workerData.source
+          ? prepareSource(shutdown.signal, workerData.source)
+          : resolveSource(shutdown.signal, workerData.dir))
+      }
+    } catch (error) {
+      error.setup = {commit}
       throw error
-    })
+    }
     sourceRoot = source.root
     shutdown.signal.throwIfAborted()
-    const record = store.read()
+    if (zip === undefined) record = store.read()
     if (record) await ensureLanguage(record.language).catch(error => {
-      error.setup = { directory: sourceDirectory(workerData.dir), commit }
+      error.setup = {commit}
       throw error
     })
     shutdown.signal.throwIfAborted()
@@ -114,6 +121,18 @@ parentPort.on('message', async ({ seq, op, payload }) => {
       return
     }
     if (fatal) throw fatal
+    if (op === 'importSource') {
+      // Startup and imports share one writer. If a concurrent panel has
+      // already started the game, leave the running engine untouched.
+      if (starting) await starting.catch(() => {})
+      shutdown.signal.throwIfAborted()
+      if (!session) {
+        starting ??= start(payload).finally(() => { starting = undefined })
+        await starting
+      }
+      parentPort.postMessage({seq})
+      return
+    }
     if (!session) {
       // Concurrent panels share one download and one session. A failed
       // attempt releases the lock so the next request can retry.
@@ -185,7 +204,11 @@ parentPort.on('message', async ({ seq, op, payload }) => {
       const code = error instanceof GameError ? error.code : 'game_error'
       parentPort.postMessage({seq,error:code,code})
     } else {
-      parentPort.postMessage({seq,error:error.message || '游戏操作失败',setup:error.setup})
+      // Node filesystem errors can contain the full cache and staging paths.
+      const message = error.path || error.dest
+        ? '无法读写本地游戏文件，请检查磁盘空间和读写权限后重试。'
+        : error.message || '游戏操作失败'
+      parentPort.postMessage({seq,error:message,setup:error.setup})
     }
   }
 })

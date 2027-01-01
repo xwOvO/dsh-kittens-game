@@ -42,6 +42,8 @@ export function isLanguage(language) {
   return typeof language === 'string' && (language === 'en' || language === 'zh' || Object.hasOwn(extraLocales, language))
 }
 
+export const languages = ['en', 'zh', ...Object.keys(extraLocales)]
+
 export function languageFiles(language) {
   if (!isLanguage(language)) throw new Error('不支持此语言')
   if (language === 'en' || language === 'zh') return []

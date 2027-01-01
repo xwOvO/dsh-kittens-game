@@ -27,7 +27,7 @@ const release = [
   'skills/kittens-game/references/workshop.md',
   'host/cloud.js', 'host/market.js', 'host/service.js', 'host/storage.js', 'host/supabase.js', 'host/supabase.json',
   'host/panel.js', 'host/schedule.js', 'host/intent.js', 'host/tools.js', 'engine/agent.js', 'engine/automation.js', 'engine/watches.js', 'engine/timing.js',
-  'host/upstream.js', 'host/worker.js', 'host/updates.js',
+  'host/upstream.js', 'host/worker.js', 'host/updates.js', 'host/zip.js',
   'engine/source.js', 'engine/runtime.js', 'engine/definitions.js', 'engine/adapter.js', 'engine/catalog.js',
   'engine/census.js', 'engine/details.js', 'engine/snapshot.js', 'engine/session.js'
 ]
@@ -45,7 +45,7 @@ const project = [
   'tests/dsh-fixtures.mjs', 'tests/engine.test.mjs', 'tests/host.test.mjs', 'tests/market.test.mjs', 'tests/offline-worker.mjs',
   'tests/parity.test.mjs', 'tests/performance.test.mjs', 'tests/platform.test.mjs', 'tests/protocol.test.mjs',
   'tests/reference.mjs', 'tests/rpc.test.mjs', 'tests/simulated-session.mjs', 'tests/source.mjs',
-  'tests/storage.test.mjs', 'tests/theme.test.mjs', 'tests/updates.test.mjs'
+  'tests/storage.test.mjs', 'tests/theme.test.mjs', 'tests/updates.test.mjs', 'tests/zip-fixture.mjs'
 ]
 const read = file => readFileSync(file, 'utf8')
 assert.ok(readConfig(), 'The package must include a Supabase URL and publishable key')

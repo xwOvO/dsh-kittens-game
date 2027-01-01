@@ -11,22 +11,74 @@ const home = 'https://kittensgame.com/'
 const chinese = language => ['zh','zht'].includes(language)
 
 function Connecting() {
-  const { error, setup, clearError, send } = useContext(Game)
-  return <div className="kg-connect">
-    <strong>Kittens Game</strong>
-    {!error ? <p role="status">正在准备原版游戏… 缺少的文件会从 GitHub 自动下载，无需安装 Git。</p> : <>
-      <p role="alert">{error}</p>
-      <div className="kg-actions">
-        <button className="kg-standard" onClick={() => { clearError(); send() }}>重试</button>
-        {setup && <External href={upstream+'/archive/'+setup.commit+'.zip'}>下载原版 ZIP</External>}
-        <External href={upstream+'/blob/'+(setup?.commit || 'master')+'/license.txt'}>Wet Paws License</External>
-      </div>
-      {setup && <>
-        <p>也可以在其他网络下载上面的 ZIP，解压后将包含 <code>game.js</code> 的文件夹内容放入以下目录，再点「重试」。</p>
-        <code className="kg-directory">{setup.directory}</code>
+  const { error, setup, retry, importSource } = useContext(Game)
+  const input = useRef(null)
+  const installing = useRef(false)
+  const [busy, setBusy] = useState(false)
+  const [dragging, setDragging] = useState(false)
+  const [fileError, setFileError] = useState('')
+  async function install(files) {
+    if (installing.current) return
+    const file = files?.[0]
+    if (!file) return
+    if (files.length !== 1 || !/\.zip$/i.test(file.name) || !file.size || file.size > 16 * 1024 * 1024) {
+      setFileError('请选择一个有效的 ZIP 文件（最大 16 MB）。')
+      return
+    }
+    installing.current = true
+    setFileError('')
+    setBusy(true)
+    try {
+      const zip = await new Promise((resolve, reject) => {
+        const reader = new FileReader()
+        reader.onload = () => resolve(reader.result.split(',')[1])
+        reader.onerror = reader.onabort = reject
+        reader.readAsDataURL(file)
+      })
+      await importSource(zip)
+    } catch { setFileError('无法读取 ZIP 文件，请重新选择。') }
+    finally { installing.current = false; setBusy(false) }
+  }
+  const ready = setup && error && !busy
+  const downloadFailed = setup && error?.includes('从 GitHub 下载原版游戏失败')
+  return <div className="kg-setup" onDragOver={event => {
+    event.preventDefault(); event.stopPropagation()
+    event.dataTransfer.dropEffect = ready ? 'copy' : 'none'
+    if (ready) setDragging(true)
+  }} onDragLeave={event => {
+    if (!event.currentTarget.contains(event.relatedTarget)) setDragging(false)
+  }} onDrop={event => {
+    event.preventDefault(); event.stopPropagation(); setDragging(false)
+    if (ready) void install(event.dataTransfer.files)
+  }}>
+    <div className="kg-connect" aria-busy={busy}>
+      <strong>Kittens Game</strong>
+      {!error ? <p role="status">正在准备原版游戏… 缺少的文件会从 GitHub 自动下载，无需安装 Git。</p> : <>
+        <div className="kg-setup-row">
+          <p role="alert">{busy ? '正在导入原版游戏…' : fileError || (downloadFailed ? '从 GitHub 下载游戏文件失败。' : error)}</p>
+          <button className="kg-standard" disabled={busy} onClick={() => {setFileError(''); retry()}}>重试</button>
+        </div>
+        {setup ? <>
+          <div className="kg-setup-links">
+            <External href={upstream+'/archive/'+setup.commit+'.zip'}>下载原版 ZIP</External>
+            <details>
+              <summary>详细信息</summary>
+              {downloadFailed && <p>{error}</p>}
+              <p>原版仓库　<External href={upstream}>{upstream}</External></p>
+              <External href={upstream+'/blob/'+setup.commit+'/license.txt'}>Wet Paws License</External>
+            </details>
+          </div>
+          <div className="kg-zip" data-dragging={dragging}>
+            {busy ? <span role="status">正在校验并安装游戏文件…</span> : <>
+              <button className="kg-standard kg-zip-select" onClick={() => input.current.click()}>选择 ZIP 文件</button>
+              <small>也可将 ZIP 拖入游戏面板，无需解压</small>
+            </>}
+            <input ref={input} type="file" accept=".zip" aria-label="选择 ZIP 文件" hidden disabled={busy}
+              onChange={event => {void install(event.target.files); event.target.value = ''}}/>
+          </div>
+        </> : <p><External href={upstream}>原版仓库</External>　<External href={upstream+'/blob/master/license.txt'}>Wet Paws License</External></p>}
       </>}
-      <p>原版仓库　<External href={upstream}>{upstream}</External></p>
-    </>}
+    </div>
   </div>
 }
 
@@ -264,7 +316,7 @@ function Options({ theme, setHostTheme, close, cancel }) {
         <button className="kg-standard" onClick={() => { setSave(''); setMode('import') }}>{l['ui.option.import.button']}</button>
         <small>{state.lastSaved ? new Date(state.lastSaved).toLocaleString() : ''}</small>
       </div>
-      <small>KG {state.version} · {state.fingerprint} · {en ? 'Local plugin save' : '插件独立存档'}</small>
+      <small>KG {state.version} · {en ? 'Local plugin save' : '插件独立存档'}</small>
     </>}
   </Modal>
 }

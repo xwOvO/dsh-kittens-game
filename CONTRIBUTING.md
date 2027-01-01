@@ -37,6 +37,8 @@ npm run dev
 
 完整测试需要将 [CI 指定版本](./.github/workflows/ci.yml) 的[原版源码](https://github.com/nuclear-unicorn/kittensgame)放在 `kittens/`，包括 `index.html` 和 `test/res/save.js`。自动下载的运行文件不含测试数据；缺少时部分用例会跳过。浏览器测试需要 Chrome 或 Edge，可用 `CHROME_PATH` 指定路径。
 
+`npm run test:dsh` 默认用本地源码生成测试 ZIP。将 `KITTENS_ZIP` 设为面板下载的原版 ZIP 路径，即可用完整压缩包验证首次导入。
+
 更新引擎时，同步检查[上游版本和指纹](./host/upstream.js)、[语言文件](./engine/source.js)、CI 和 README 中的许可链接。用 `npm run source -- status kittens` 查看指纹，用 `npm run source -- check kittens` 验证适配。
 
 ## 提交与发布

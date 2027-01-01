@@ -3,8 +3,9 @@ import { constants, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync,
 import { randomUUID } from 'node:crypto'
 import { dirname, isAbsolute, join, resolve } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
-import { fingerprintFormat, languageFiles, parseBulletin, readLanguage, readSource, sourceFiles, sourcePath } from '../engine/source.js'
+import { fingerprintFormat, languageFiles, languages, parseBulletin, readLanguage, readSource, sourceFiles, sourcePath } from '../engine/source.js'
 import { dataDirectory, retryFileAccess } from './storage.js'
+import { readZip } from './zip.js'
 
 // Neither the installed folder nor the revision can be set through RPC.
 export const commit = 'd67497d5bf9306720825f9f255a687abbbdee59b'
@@ -168,6 +169,60 @@ export async function resolveSource(signal, dataDir = dataDirectory()) {
   catch (error) {
     if (pinError) error.message += ' 已配置的本地游戏源也无法使用。'
     throw error
+  }
+}
+
+// Called by the game Worker while it holds the save lock, before any
+// engine is loaded. Archive names never become filesystem paths.
+export function importSourceZip(encoded, dataDir = dataDirectory(), language = 'en') {
+  const files = readZip(encoded, sourceFiles, languages.flatMap(languageFiles))
+  const root = sourceDirectory(dataDir)
+  mkdirSync(dirname(root), {recursive:true, mode:0o700})
+  const stage = mkdtempSync(join(dirname(root), '.kittens-'))
+  try {
+    const write = (name, bytes) => {
+      const path = join(stage, name)
+      mkdirSync(dirname(path), {recursive:true})
+      writeFileSync(path, bytes, {flag:'wx'})
+    }
+    for (const name of sourceFiles) write(name, files.get(name))
+    let source
+    try { source = readSource(stage, digest) }
+    catch { throw new Error('ZIP 版本不匹配或文件校验未通过，请点击「下载原版 ZIP」重新下载。') }
+    for (const locale of languages) {
+      const names = languageFiles(locale)
+      if (!names.length) continue
+      if (names.every(name => files.has(name))) {
+        for (const name of names) write(name, files.get(name))
+        try { readLanguage(stage, locale) }
+        catch { throw new Error('语言文件校验未通过，请重新下载原版 ZIP。') }
+      } else {
+        // A runtime-only archive may omit translations already installed.
+        let installed
+        try { installed = readLanguage(root, locale) } catch {}
+        if (installed) for (const [name, text] of installed) write(name, text)
+        else if (locale === language) throw new Error('ZIP 缺少当前存档的语言文件，请下载完整的原版 ZIP。')
+      }
+    }
+    // Preserve any earlier cache (including manually installed content).
+    // A failed verification never reaches this point. Roll back if the
+    // directory rename fails, including on Windows.
+    let backup
+    let existing
+    try { existing = lstatSync(root) } catch (error) { if (error.code !== 'ENOENT') throw error }
+    if (existing) {
+      if (!existing.isDirectory()) throw new Error('无法安装游戏文件，请检查本地存储和读写权限。')
+      backup = root + '.previous-' + randomUUID()
+      retryFileAccess(() => renameSync(root, backup))
+    }
+    try { retryFileAccess(() => renameSync(stage, root)) }
+    catch (error) {
+      if (backup) retryFileAccess(() => renameSync(backup, root))
+      throw error
+    }
+    return {...source, root:realpathSync(root)}
+  } finally {
+    rmSync(stage, {recursive:true, force:true, maxRetries:3})
   }
 }
 

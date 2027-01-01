@@ -77,6 +77,7 @@
 !/host/supabase.json
 !/host/upstream.js
 !/host/updates.js
+!/host/zip.js
 !/host/worker.js
 
 !/locale/
@@ -125,3 +126,4 @@
 !/tests/theme.test.mjs
 !/tests/tools.test.mjs
 !/tests/updates.test.mjs
+!/tests/zip-fixture.mjs

@@ -1,6 +1,6 @@
 {
   "name": "dsh-kittens-game",
-  "version": "0.8.4",
+  "version": "0.8.5",
   "private": false,
   "description": "Unofficial DeepSeek Harness plugin for Kittens Game with a native React interface and automatic first-run setup.",
   "license": "MIT",
@@ -67,6 +67,7 @@
     "host/tools.js",
     "host/storage.js",
     "host/upstream.js",
+    "host/zip.js",
     "host/worker.js",
     "host/updates.js",
     "host/cloud.js",

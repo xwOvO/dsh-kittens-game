@@ -8,6 +8,8 @@ import { invocation, windowsDsh } from '../scripts/platform.mjs'
 import { containsCredential } from '../scripts/credentials.mjs'
 import { sourceFiles, readSource } from '../engine/source.js'
 import { commit, prepareSource } from '../host/upstream.js'
+import { readZip } from '../host/zip.js'
+import { zipFixture } from './zip-fixture.mjs'
 
 function directory(t) {
   const path = mkdtempSync(join(tmpdir(),'游戏 & test (100%) !-'))
@@ -76,6 +78,27 @@ test('automatic setup uses the CI revision and never publishes failed or unverif
   fail = false
   await assert.rejects(prepare(), /校验/)
   assert.deepEqual(readdirSync(dir), [])
+})
+
+test('ZIP reads only selected files from a single root, with bounded and checked decompression', () => {
+  const read = entries => readZip(zipFixture(entries).toString('base64'), ['game.js','version.json'], ['locale.json'])
+  for (const prefix of ['', 'kittensgame-revision/']) {
+    const files = read([[prefix+'game.js','script'],[prefix+'version.json','{}',{method:0}],
+      [prefix+'locale.json','{}'],[prefix+'ignored.js','never load']])
+    assert.deepEqual([...files].map(([name,bytes]) => [name,bytes.toString()]),
+      [['game.js','script'],['version.json','{}'],['locale.json','{}']])
+  }
+  const good = [['game.js','script'],['version.json','{}']]
+  for (const extra of [
+    ['../outside','bad'], ['/absolute','bad'], ['C:/outside','bad'], ['x\\outside','bad'],
+    ['nested/game.js','ambiguous'], ['version.json','duplicate']
+  ]) assert.throws(() => read([...good,extra]), /ZIP/)
+  for (const options of [
+    {flags:1}, {attributes:0xa1ff0000}, {crc:0}, {size:1}, {size:1024*1024+1}, {method:99}
+  ]) assert.throws(() => read([good[0],['version.json','{}',options]]), /ZIP/)
+  assert.throws(() => read([good[0]]), /缺少/)
+  assert.throws(() => readZip('garbage',['game.js']), /ZIP/)
+  assert.throws(() => readZip(zipFixture(good).subarray(0,-2).toString('base64'),['game.js']), /ZIP/)
 })
 
 test('setup errors never reflect transport diagnostics into the game panel', async t => {

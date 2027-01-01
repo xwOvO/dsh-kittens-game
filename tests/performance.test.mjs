@@ -98,6 +98,7 @@ test('the built client bundle stays inside a deterministic size budget', () => {
   assert.ok(gzip.length < 37 * 1024, 'client bundle is ' + gzip.length + ' gzip bytes')
   assert.equal(code.includes('sourceMappingURL'), false)
   const css = readFileSync(new URL('../dist/client.css', import.meta.url))
-  assert.ok(css.includes('.kg-root') && css.length < 45 * 1024)
-  assert.ok(gzipSync(css).length < 10 * 1024)
+  // Allow the small first-launch ZIP recovery panel within the CSS budget.
+  assert.ok(css.includes('.kg-root') && css.length < 46 * 1024)
+  assert.ok(gzipSync(css).length < 10.25 * 1024)
 })
