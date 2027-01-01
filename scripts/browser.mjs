@@ -80,14 +80,15 @@ try {
     ['other-version/'+name,name === 'version.json' ? '{"version":"1.0.0"}' : text])))
   await find('.kg-connect [role=alert]').filter({hasText:'版本不匹配'}).waitFor()
   assert.ok(!existsSync(directory))
-  assert.equal(await page.evaluate(encoded => {
-    const transfer = new DataTransfer()
-    transfer.items.add(new File([Uint8Array.from(atob(encoded),c=>c.charCodeAt(0))],
-      'kittensgame.zip',{type:'application/zip'}))
-    const target = document.elementFromPoint(10,10)
-    const event = type => new DragEvent(type,{bubbles:true,cancelable:true,dataTransfer:transfer})
-    return !target.closest('.kg-zip') && !target.dispatchEvent(event('dragover')) && !target.dispatchEvent(event('drop'))
-  },sourceZip(source.root).toString('base64')),true,'the whole panel must accept ZIP drops')
+  const hostEvents = await page.evaluateHandle(() => {
+    const events = []
+    for (const type of ['dragenter','dragover','drop']) document.addEventListener(type,() => events.push(type))
+    return events
+  })
+  await find('.kg-setup').drop({files:{name:'kittensgame.zip',mimeType:'application/zip',buffer:sourceZip(source.root)}},
+    {position:{x:10,y:10}})
+  assert.deepEqual(await hostEvents.jsonValue(),[],'a panel drop must not open the host chat attachment overlay')
+  await hostEvents.dispose()
   await find(action('gather')).waitFor()
   assert.ok(existsSync(join(directory,'game.js')))
   console.log('Verified offline ZIP recovery, corrupt and mismatched ZIPs, explicit retry, and panel-wide drag-and-drop startup')

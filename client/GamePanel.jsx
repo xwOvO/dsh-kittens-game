@@ -41,11 +41,14 @@ function Connecting() {
   }
   const ready = setup && error && !busy
   const downloadFailed = setup && error?.includes('从 GitHub 下载原版游戏失败')
-  return <div className="kg-setup" onDragOver={event => {
+  // DSH opens its chat attachment overlay as soon as dragenter bubbles up.
+  function drag(event) {
     event.preventDefault(); event.stopPropagation()
     event.dataTransfer.dropEffect = ready ? 'copy' : 'none'
     if (ready) setDragging(true)
-  }} onDragLeave={event => {
+  }
+  return <div className="kg-setup" onDragEnter={drag} onDragOver={drag} onDragLeave={event => {
+    event.stopPropagation()
     if (!event.currentTarget.contains(event.relatedTarget)) setDragging(false)
   }} onDrop={event => {
     event.preventDefault(); event.stopPropagation(); setDragging(false)
