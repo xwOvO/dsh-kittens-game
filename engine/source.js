@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto'
 import { readFileSync, realpathSync, statSync } from 'node:fs'
 import { join, relative, isAbsolute, sep } from 'node:path'
+import { playerError } from './errors.js'
 
 export const managers = [
   'resources', 'calendar', 'buildings', 'village', 'science', 'workshop', 'diplomacy',
@@ -45,7 +46,7 @@ export function isLanguage(language) {
 export const languages = ['en', 'zh', ...Object.keys(extraLocales)]
 
 export function languageFiles(language) {
-  if (!isLanguage(language)) throw new Error('不支持此语言')
+  if (!isLanguage(language)) throw playerError('language')
   if (language === 'en' || language === 'zh') return []
   const locale = extraLocales[language]
   return [
@@ -63,7 +64,7 @@ function include(hash, name, bytes) {
 export function sourcePath(root, name) {
   const actual = realpathSync(join(root, name))
   const rel = relative(root, actual)
-  if (rel === '..' || rel.startsWith('..' + sep) || isAbsolute(rel)) throw new Error(`文件位于游戏目录之外 · ${name}`)
+  if (rel === '..' || rel.startsWith('..' + sep) || isAbsolute(rel)) throw playerError('outsideSource', name)
   return actual
 }
 
@@ -100,7 +101,7 @@ export function readLanguage(directory, language) {
     contents.set(name, text)
   }
   if (hash.digest('hex') !== extraLocales[language].digest) {
-    throw new Error('语言文件发生变化，校验未通过')
+    throw playerError('languageChanged')
   }
   return contents
 }
@@ -120,11 +121,11 @@ export function readSource(directory, expected) {
   }
   const digest = hash.digest('hex')
   if (expected && digest !== expected) {
-    throw new Error('游戏文件或许可发生变化，校验未通过。请恢复原文件后重试。')
+    throw playerError('sourceChanged')
   }
   const version = JSON.parse(contents.get('version.json'))
   if (!/^1\.\d+\.\d+/.test(version.version) || (version.platform && version.platform !== 'web')) {
-    throw new Error(`不支持的游戏版本 · ${version.version} / ${version.platform}`)
+    throw playerError('version', version.version + ' / ' + version.platform)
   }
   return { root, version, digest, contents }
 }

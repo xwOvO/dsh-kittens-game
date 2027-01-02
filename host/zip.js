@@ -1,8 +1,9 @@
 import { crc32, inflateRawSync } from 'node:zlib'
+import { playerError } from '../engine/errors.js'
 
 export const maxZipBytes = 16 * 1024 * 1024
 const maxFileBytes = 1024 * 1024
-const invalid = () => new Error('无法读取 ZIP，请重新下载原版 ZIP。')
+const invalid = () => playerError('zipUnreadable')
 const check = condition => { if (!condition) throw invalid() }
 
 // GitHub source archives use ordinary ZIP (stored or deflated entries).
@@ -38,10 +39,10 @@ export function readZip(encoded, required, optional = []) {
   }
   check(p === end)
   const roots = [...entries.keys()].filter(name => /^(?:[^/]+\/)?game\.js$/.test(name))
-  if (roots.length !== 1) throw new Error('ZIP 中未找到唯一的原版游戏目录，请下载原版 ZIP。')
+  if (roots.length !== 1) throw playerError('zipFolder')
   const prefix = roots[0].slice(0, -'game.js'.length)
   if (required.some(name => !entries.has(prefix + name))) {
-    throw new Error('ZIP 缺少游戏文件，请下载完整的原版 ZIP。')
+    throw playerError('zipMissing')
   }
 
   const files = new Map()

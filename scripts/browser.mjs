@@ -13,9 +13,55 @@ import { sourceZip, zipFixture } from '../tests/zip-fixture.mjs'
 assert.ok(source, 'Place the full pinned Web checkout in kittens/')
 const dir = mkdtempSync(join(tmpdir(), 'dsh-kittens-game-browser-'))
 const host = await preview({dir})
+async function englishSetup(browser) {
+  const instance = await preview({dir:join(dir,'english'),lang:'en-US'})
+  const page = await browser.newPage({locale:'zh-CN',viewport:{width:680,height:502}})
+  page.setDefaultTimeout(6000)
+  try {
+    // An explicit DSH language takes precedence over the browser's locale.
+    await page.route('**/*', r => r.request().url().startsWith(instance.origin + '/') ? r.continue() : r.abort())
+    await page.goto(instance.origin)
+    const alert = page.getByRole('alert')
+    await alert.filter({hasText:'Could not download the game files from GitHub.'}).waitFor()
+    await page.getByText('Details',{exact:true}).click()
+    await page.getByText(/Check your connection and retry/).waitFor()
+    assert.doesNotMatch(await page.locator('.kg-setup').innerText(),/[\p{Script=Han}]/u)
+    await page.getByRole('link',{name:'Download original ZIP'}).waitFor()
+    await page.getByRole('button',{name:'Retry'}).click()
+    await page.getByRole('button',{name:'Choose ZIP file'}).waitFor()
+    const select = buffer => page.getByLabel('Choose ZIP file').setInputFiles({name:'game.zip',mimeType:'application/zip',buffer})
+    await select(Buffer.from('bad ZIP'))
+    await alert.filter({hasText:'Could not read this ZIP'}).waitFor()
+    await select(sourceZip(source.root))
+    await page.locator('.kg-root[lang=en] [data-action=gather]').click()
+    await page.getByRole('navigation',{name:'Game'}).waitFor()
+    await page.locator('.kg-log nav button').nth(1).click()
+    await page.getByRole('combobox',{name:'Queue type'}).waitFor()
+    await page.getByRole('combobox',{name:'Queue item'}).waitFor()
+    await page.locator('.kg-menu').getByRole('button',{name:'Options'}).click()
+    const settings = page.locator('.kg-settings select').first()
+    await settings.selectOption('zh')
+    await page.getByText(/Changing language reloads your last save/).waitFor()
+    await settings.selectOption('en')
+    await page.locator('.kg-modal .kg-actions button').nth(1).click()
+    await page.locator('textarea[aria-label=import]').fill('{}')
+    await page.locator('.kg-modal input[type=checkbox]').check()
+    await page.locator('.kg-modal .kg-standard').click()
+    await alert.filter({hasText:'The save is incomplete'}).waitFor()
+    assert.doesNotMatch(await page.locator('.kg-modal').innerText(),/[\p{Script=Han}]/u)
+    await alert.getByRole('button',{name:'Dismiss error'}).click()
+    await alert.waitFor({state:'hidden'})
+    console.log('Verified English first launch, ZIP recovery, navigation, queue, language warning and save errors')
+  } finally {
+    await page.close()
+    await instance.close()
+  }
+}
+
 let browser
 try {
   browser = await launchBrowser()
+  await englishSetup(browser)
   const context = await browser.newContext({locale:'zh-CN', viewport:{width:1360,height:760}})
   const page = await context.newPage()
   const errors = []

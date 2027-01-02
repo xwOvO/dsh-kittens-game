@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { hostLanguage } from './useSession.js'
 import { GamePanel } from './GamePanel.jsx'
 import { useHostPalette } from './theme.js'
 
@@ -41,7 +42,7 @@ function GameView({ request, back }) {
   }, [back])
   return <div ref={panel} className="kg-view" data-conversation-composer-overlay="">
     {css ? <GamePanel request={request} css={css}/> : css === null ?
-      <button onClick={() => setCSS(undefined)}>{document.documentElement.lang?.startsWith('en') ?
+      <button onClick={() => setCSS(undefined)}>{hostLanguage() === 'en' ?
         'Could not load game styles. Retry' : '游戏样式加载失败，点击重试'}</button> :
       <span role="status">Kittens Game…</span>}
   </div>
@@ -57,7 +58,7 @@ function EmptyConversation({ request, children }) {
   return <>
     <style>{emptyStyle}</style>
     <div className="kg-empty-tabs" role="tablist" ref={tabs}>
-      <button role="tab" aria-selected={!playing} onClick={back}>{document.documentElement.lang?.startsWith('en') ? 'Chat' : '对话'}</button>
+      <button role="tab" aria-selected={!playing} onClick={back}>{hostLanguage() === 'en' ? 'Chat' : '对话'}</button>
       <button role="tab" aria-selected={playing} onClick={() => play(true)}>kittens</button>
     </div>
     {children}
@@ -84,13 +85,21 @@ export function apply(ctx) {
     const timer = setTimeout(() => abort.abort(), !command.generation ? 120_000 : long ? 45_000 : 8_000)
     try {
       const result = await ctx.connection.rpc.call('/api', 'kittens/run', command, abort.signal)
-      if (!result.ok) throw Object.assign(new Error(result.error.message), { setup: result.error.details.setup })
+      if (!result.ok) {
+        const { setup, downloadFailed } = result.error.details
+        throw Object.assign(new Error(result.error.message), { setup, downloadFailed })
+      }
       return result.value
     } catch (error) {
       if (!abort.signal.aborted) throw error
       const reading = command.op === 'state'
-      throw Object.assign(new Error(reading ? '连接超时，正在同步游戏' :
-        '没收到操作结果，请同步后核对；不会自动重发'), { retrying:reading })
+      const en = command.uiLanguage === 'en'
+      if (!command.generation) throw new Error(en ? 'Connection timed out. Please retry.' : '连接超时，请重试。')
+      const message = reading
+        ? (en ? 'Connection timed out. Syncing the game…' : '连接超时，正在同步游戏')
+        : (en ? 'No response. Check the game before retrying. The action won’t be sent again automatically.' :
+          '没收到操作结果，请同步后核对；不会自动重发')
+      throw Object.assign(new Error(message), { retrying:reading })
     } finally { clearTimeout(timer) }
   }
   function Panel({ sessionId, actions }) {

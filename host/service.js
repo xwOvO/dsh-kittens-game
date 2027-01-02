@@ -1,5 +1,6 @@
 import { readFile } from 'node:fs/promises'
 import { Worker } from 'node:worker_threads'
+import { playerError } from '../engine/errors.js'
 import { bindingStatus, GameError, isBound, taskBindings } from '../engine/agent.js'
 import { panelRequests } from './panel.js'
 import { scheduleSnapshot } from './schedule.js'
@@ -17,14 +18,14 @@ export function createService({ dir = dataDirectory(), source, workerFactory, on
     for (const item of waiting.values()) item.reject(error)
     waiting.clear()
   }
-  function post(op, payload) {
-    if (closed) return Promise.reject(new Error('插件已关闭'))
+  function post(op, payload, uiLanguage) {
+    if (closed) return Promise.reject(playerError('closed'))
     if (!worker) {
       // Resolve paths in the host. The game needs neither DSH's environment
       // (which can contain provider credentials) nor its Node startup flags.
       const options = { workerData:{dir,source}, env:{}, execArgv:[], resourceLimits:{maxOldGenerationSizeMb:256} }
       worker = workerFactory ? workerFactory(options) : new Worker(new URL('./worker.js', import.meta.url),options)
-      worker.on('message', ({ seq, error, value, setup, automation, code, bindings }) => {
+      worker.on('message', ({ seq, error, value, setup, automation, code, bindings, english, downloadFailed }) => {
         if (bindings) {
           routes = bindings
           if (ready) onBindings?.(routes)
@@ -40,10 +41,10 @@ export function createService({ dir = dataDirectory(), source, workerFactory, on
         }
         const item = waiting.get(seq)
         waiting.delete(seq)
-        if (error) item?.reject(code ? new GameError(code) : Object.assign(new Error(error), {setup}))
+        if (error) item?.reject(code ? new GameError(code) : Object.assign(new Error(error), {setup,english,downloadFailed}))
         else item?.resolve(value)
       })
-      worker.on('error', () => fail(new Error('游戏线程异常退出')))
+      worker.on('error', () => fail(playerError('crash')))
       const id = worker.threadId // becomes -1 on exit
       worker.on('exit', () => {
         try { releaseExitedWorker(dir,id) }
@@ -55,13 +56,13 @@ export function createService({ dir = dataDirectory(), source, workerFactory, on
         syncing = Promise.resolve()
         clearTimeout(retry)
         worker = null
-        fail(new Error('游戏线程已退出'))
+        fail(playerError('stopped'))
       })
     }
     const seq = ++sequence
     return new Promise((resolve, reject) => {
       waiting.set(seq, { resolve, reject })
-      worker.postMessage({ seq, op, payload })
+      worker.postMessage({ seq, op, payload, uiLanguage })
     })
   }
   // DSH emits a global change signal without a task ID. Limit every read
@@ -129,11 +130,11 @@ export function createService({ dir = dataDirectory(), source, workerFactory, on
     })()
   }
 
-  function initialize() {
+  function initialize(uiLanguage) {
     // Reconcile on first use after a restart, before returning a panel
     // frame or accepting an Agent operation. Do not poll on game ticks.
     if (!initialized) {
-      const init = post('init').then(syncSchedules).then(() => {
+      const init = post('init',undefined,uiLanguage).then(syncSchedules).then(() => {
         ready = true
         onBindings?.(routes)
       })
@@ -144,8 +145,9 @@ export function createService({ dir = dataDirectory(), source, workerFactory, on
   }
 
   async function send(op,payload) {
-    if (!getSchedule) return post(op,payload)
-    await initialize()
+    const uiLanguage = op === 'request' && payload.uiLanguage === 'en' ? 'en' : 'zh'
+    if (!getSchedule) return post(op,payload,uiLanguage)
+    await initialize(uiLanguage)
     const decision = op === 'request' && ['reviewAutomation','answer'].includes(payload.op)
     if (decision || op === 'automation' && (payload.command === 'preview' ||
         payload.command === 'options' && payload.args.id !== undefined)) await syncSchedules()
@@ -228,9 +230,9 @@ export function createService({ dir = dataDirectory(), source, workerFactory, on
           // This setup operation must run before initialize(), which
           // would try the failing network download again.
           if (typeof zip !== 'string' || !zip.length || zip.length > Math.ceil(maxZipBytes / 3) * 4) {
-            throw new Error('请选择有效的 ZIP 文件（最大 16 MB）。')
+            throw playerError('zipSize')
           }
-          await post('importSource',zip)
+          await post('importSource',zip,cmd.uiLanguage === 'en' ? 'en' : 'zh')
           result = {ok:true,value:await send('request',{...view,op:'state'})}
         } else if (['automationOptions','previewAutomation','createAutomation','editAutomation'].includes(cmd.op)) {
           if (cmd.clicks) await send('request',{...cmd,op:'clicks'})
@@ -243,7 +245,8 @@ export function createService({ dir = dataDirectory(), source, workerFactory, on
         // drops every other failure field. Recovery information must live in
         // details. Only the pinned revision is needed for the ZIP link.
         const setup = error.setup && {commit:error.setup.commit}
-        result = { ok: false, error: { code: 'kittens/request', message: error.message, details: { setup } } }
+        const message = body.payload.uiLanguage === 'en' && error.english || error.message
+        result = { ok: false, error: { code: 'kittens/request', message, details: { setup, downloadFailed:error.downloadFailed } } }
       }
       return Response.json({ type: 'server-response', rpcId: body.rpcId, result }, { headers })
     },

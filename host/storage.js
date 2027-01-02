@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { homedir } from 'node:os'
 import { threadId } from 'node:worker_threads'
 import { randomUUID } from 'node:crypto'
+import { playerError } from '../engine/errors.js'
 import { isLanguage } from '../engine/source.js'
 
 export function dataDirectory(home = process.env.DSH_HOME || join(homedir(), '.dsh')) {
@@ -36,7 +37,7 @@ function atomic(file, record) {
 function parseJSON(text) {
   // SyntaxError messages can contain a fragment of the file.
   try { return JSON.parse(text.replace(/^\uFEFF/, '')) }
-  catch { throw new Error('本地存档记录无效，已停止写入') }
+  catch { throw playerError('invalidRecord') }
 }
 
 function readJSON(path) {
@@ -62,7 +63,7 @@ function hasSourceInfo(record) {
 function validateRecord(record) {
   if (!hasSourceInfo(record) || !Number.isSafeInteger(record.timestamp) || record.timestamp <= 0 ||
       !isLanguage(record.language) || typeof record.save !== 'string' || !record.save.length) {
-    throw new Error('本地存档记录无效，已停止写入')
+    throw playerError('invalidRecord')
   }
   return record
 }
@@ -141,7 +142,7 @@ export function storeAt(dir) {
       }
     },
     setOnlineBulletin(online) {
-      if (!ownsLock() || typeof online !== 'boolean') throw new Error('公告设置无效')
+      if (!ownsLock() || typeof online !== 'boolean') throw playerError('bulletin')
       atomic(join(dir,'bulletin-preference.json'),{online})
     },
     read() {
@@ -149,7 +150,7 @@ export function storeAt(dir) {
       return validateRecord(readJSON(current))
     },
     commit(record, previous) {
-      if (!ownsLock()) throw new Error('当前实例没有存档写入权')
+      if (!ownsLock()) throw playerError('writeLock')
       validateRecord(record)
       const old = this.read()
       if (previous) atomic(join(dir, 'before-change.json'), validateRecord(previous))

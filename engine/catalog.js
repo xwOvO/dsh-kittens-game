@@ -1,3 +1,4 @@
+import { playerError } from './errors.js'
 import { censusModel, identity, reserveModel } from './census.js'
 import { describe, plain } from './adapter.js'
 import { setChecked } from './definitions.js'
@@ -242,7 +243,7 @@ export function catalog(runtime, view = {}, quote) {
         const selection = selected.map(challenge => challenge.name).join(',')
         section('challenge-actions', '', [{ ...register('challenge:apply',t('challendge.applyPending.label', [count]),
           event => {
-            if (event.selection !== selection) throw new Error('待开启的挑战已变化，请重试')
+            if (event.selection !== selection) throw playerError('challenge')
             return ch.applyPending()
           }, true, t('challendge.applyPending.desc')), selection }])
       }
@@ -305,7 +306,7 @@ export function catalog(runtime, view = {}, quote) {
         section('stats' + index, group.title, [], { rows })
       }
       break
-    default: throw new Error('未适配的标签页 · ' + tab)
+    default: throw playerError('tab', tab)
   }
   return { page: { tabs, tab, sections, groups }, actions }
 }

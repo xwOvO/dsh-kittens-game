@@ -150,6 +150,7 @@ test('invalid frames, stale cursors and prototype fields cannot poison the clien
   const initial = receiveFrame(null, { cursor: '1', state: { stock: 1 } })
   assert.equal(receiveFrame(initial, { cursor: '1' }), initial)
   assert.throws(() => receiveFrame(initial, { cursor: '2' }), /游标/)
+  assert.throws(() => receiveFrame(initial, { cursor: '2' }, true), /out of sync/)
   assert.deepEqual(receiveFrame(initial, { cursor: '2', delta: { stock: [2] } }),
     { cursor: '2', state: { stock: 2 } })
   const deleted = receiveFrame(initial, { cursor: '3', delta: { stock: [] } })

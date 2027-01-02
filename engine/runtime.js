@@ -1,4 +1,5 @@
 import { createContext, runInContext } from 'node:vm'
+import { playerError } from './errors.js'
 import { isLanguage, managers, readLanguage, readLocalBulletin } from './source.js'
 import { createAdapter, paneKey } from './adapter.js'
 import { sortCensus } from './census.js'
@@ -13,7 +14,7 @@ const noop = () => {}
 // UTF-16 local saves may contain meaningful spaces and take the original path.
 const saveLimit = 16_000_000
 function boundedSave(text) {
-  if (typeof text !== 'string') throw new Error('存档为空或过大')
+  if (typeof text !== 'string') throw playerError('saveSize')
   if (text.length <= saveLimit) return text
   let count = 0
   const parts = []
@@ -21,7 +22,7 @@ function boundedSave(text) {
     const part = text.slice(at,at+64*1024).replace(/\s/g,'')
     if (!part) continue
     count += part.length
-    if (count > saveLimit || /[^A-Za-z0-9+/=]/.test(part)) throw new Error('存档为空或过大')
+    if (count > saveLimit || /[^A-Za-z0-9+/=]/.test(part)) throw playerError('saveSize')
     parts.push(part)
   }
   return parts.join('')
@@ -102,7 +103,7 @@ function installMarket(ctx, g, readGold) {
 }
 
 export function boot(source, { save, language = 'zh', startup = true, bulletins, readGold } = {}) {
-  if (!isLanguage(language)) throw new Error('不支持此语言')
+  if (!isLanguage(language)) throw playerError('language')
   const timers = new Set()
   const stop = id => { timers.delete(id); clearTimeout(id) }
   const signals = { prompt: null, reload: false, saved: false, serial: 0 }
@@ -235,7 +236,7 @@ export function boot(source, { save, language = 'zh', startup = true, bulletins,
   g.telemetry.version = source.version.version
   if (save !== undefined) {
     const candidateText = boundedSave(save)
-    if (!candidateText.trim()) throw new Error('存档为空或过大')
+    if (!candidateText.trim()) throw playerError('saveSize')
     const text = candidateText.replace(/^\uFEFF/, '')
     // Base64 exported by the Web UI may have whitespace inserted during
     // copying. UTF-16 compressed local saves can themselves contain spaces.
@@ -256,9 +257,9 @@ export function boot(source, { save, language = 'zh', startup = true, bulletins,
         break
       }
     }
-    if (!storage[saveKey]) throw new Error(decoded ? '存档结构不完整或来自更新的引擎' : '无法解码原版存档')
+    if (!storage[saveKey]) throw playerError(decoded ? 'saveFormat' : 'saveDecode')
   }
-  if (g.load() === false || g.currentSaveIsBroken) throw new Error('原版引擎无法载入存档')
+  if (g.load() === false || g.currentSaveIsBroken) throw playerError('loadSave')
   if (startup) g.updateKarma()
   g.render()
   const math = runInContext('Math', ctx)
@@ -411,7 +412,7 @@ export function boot(source, { save, language = 'zh', startup = true, bulletins,
       cancelQuote()
       let failure
       g._loadSaveJson(data, error => { failure = error })
-      if (failure || g.currentSaveIsBroken) throw new Error('原版引擎无法导入存档')
+      if (failure || g.currentSaveIsBroken) throw playerError('importSave')
     },
     readSave: () => storage[saveKey],
     resetCheckpoint() {
@@ -434,7 +435,7 @@ export function boot(source, { save, language = 'zh', startup = true, bulletins,
           const data = g._parseLSSaveData(save)
           data.time.timestamp = Date.now() // This is not time spent offline.
           storage[saveKey] = JSON.stringify(data)
-          if (g.load() === false || g.currentSaveIsBroken) throw new Error('无法恢复重置前的进度')
+          if (g.load() === false || g.currentSaveIsBroken) throw playerError('restoreSave')
           Object.assign(g,{isPaused,pauseTimestamp,ticksBeforeSave,undoChange})
           Object.assign(g.calendar,{observeBtn,observeRemainingTime})
           g.time.timestamp = timestamp
@@ -460,7 +461,7 @@ export function boot(source, { save, language = 'zh', startup = true, bulletins,
       }
     },
     serialize({portable = false} = {}) {
-      if (g.currentSaveIsBroken) throw new Error('存档损坏，已停止写入')
+      if (g.currentSaveIsBroken) throw playerError('saveDamaged')
       const data = g.save()
       // Web saveExport serializes the full object. Its localStorage writer
       // drops null fields and can use a different compression format.

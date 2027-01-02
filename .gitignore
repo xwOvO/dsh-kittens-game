@@ -13,6 +13,7 @@
 !/CONTRIBUTING.md
 !/docs/
 !/docs/dsh-automation.md
+!/docs/dsh-automation.en.md
 !/skills/
 !/skills/kittens-game/
 !/skills/kittens-game/SKILL.md
@@ -58,6 +59,7 @@
 !/engine/catalog.js
 !/engine/census.js
 !/engine/definitions.js
+!/engine/errors.js
 !/engine/details.js
 !/engine/runtime.js
 !/engine/session.js

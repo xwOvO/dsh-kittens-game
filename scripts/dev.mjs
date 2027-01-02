@@ -46,12 +46,12 @@ window.__ModuleLoader__ = {
     })
   }
 }`
-const html = `<!doctype html><html lang="zh"><meta charset="utf-8">
+const html = lang => `<!doctype html><html lang="${lang}"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Kittens Game · dsh-kittens-game</title><style>html,body,#app{height:100%;margin:0}#app{display:flex}</style>
 <div id="app"></div><script src="/shell.js"></script><script src="/client.js"></script></html>`
 
-async function serve({dir,source,port=0,workerFactory}) {
+async function serve({dir,source,port=0,workerFactory,lang=''}) {
   const service = createService({ dir, source, workerFactory })
   const output = await build({ stdin: { contents: shell, resolveDir: process.cwd() }, write: false, bundle: true })
   const bundle = await readFile('dist/client.js')
@@ -62,7 +62,7 @@ async function serve({dir,source,port=0,workerFactory}) {
       if ('http://' + req.headers.host !== origin || (req.headers.origin && req.headers.origin !== origin)) {
         return reply(403,'text/plain','Forbidden')
       }
-      if (req.url === '/') return reply(200, 'text/html;charset=utf-8', html)
+      if (req.url === '/') return reply(200, 'text/html;charset=utf-8', html(lang))
       if (req.url === '/shell.js') return reply(200,'application/javascript',output.outputFiles[0].contents)
       if (req.url === '/client.js') return reply(200,'application/javascript',bundle)
       if (req.method === 'POST' && req.url === '/api/' + endpoint) {

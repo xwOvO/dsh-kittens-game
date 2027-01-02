@@ -1,3 +1,4 @@
+import { playerError } from './errors.js'
 import { collectLines, createDeclarations, setChecked } from './definitions.js'
 import { censusPage } from './census.js'
 
@@ -5,7 +6,7 @@ import { censusPage } from './census.js'
 export const paneKey = pane => typeof pane === 'string' && /^[\w-]{1,48}$/.test(pane) ? pane : ''
 
 function required(value, name) {
-  if (!value) throw new Error('上游接口不兼容 · ' + name)
+  if (!value) throw playerError('adapter', name)
   return value
 }
 
@@ -76,7 +77,7 @@ export function createAdapter(ctx, g, config, viewRandom = fn => fn()) {
         required(section && alias?.[0] === section, panel.name + ' · ' + button.controller.declaredClass)
         id = alias[1]
       }
-      required(!seen.has(String(id)), panel.name + ' · 重复的操作标识 ' + id)
+      if (seen.has(String(id))) throw playerError('duplicateAction', panel.name + ' · ' + id)
       seen.add(String(id))
       return [id, button]
     }))

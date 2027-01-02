@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import { playerError } from './errors.js'
 import { boot } from './runtime.js'
 import { catalog } from './catalog.js'
 import { automationPanel, inventory, settings, snapshot } from './snapshot.js'
@@ -8,8 +9,8 @@ import { buildingStage, paneKey } from './adapter.js'
 import { setChecked } from './definitions.js'
 import { Automation } from './automation.js'
 
-function requireState(ok, reason = '操作已过期或当前不可用') {
-  if (!ok) throw new Error(reason)
+function requireState(ok, reason = 'stale') {
+  if (!ok) throw playerError(reason)
 }
 
 // The Web's rendered side link can show a currently affordable amount yet
@@ -21,7 +22,7 @@ function canPropose(id) {
 }
 
 function requireStage(g, name, seen) {
-  requireState(buildingStage(g,name) === seen,'这栋建筑已切换阶段，请重试')
+  requireState(buildingStage(g,name) === seen,'stage')
 }
 
 function input(command) {
@@ -66,7 +67,7 @@ function queueCommand(g, command) {
     case 'down': return requireState(q.pushBack(index))
     case 'remove': return requireState(q.remove(index, 1))
     case 'drop': return requireState(q.remove(index, item.value))
-    default: throw new Error('未知队列操作')
+    default: throw playerError('queue')
   }
 }
 
@@ -319,7 +320,7 @@ export class Session {
     if (cmd.quantity !== undefined || typeof cmd.selection === 'boolean' || knownBatches) {
       const quantity = cmd.quantity
       requireState((quantity === null || Number.isSafeInteger(quantity) && quantity >= 0) &&
-        knownBatches?.includes(batchIntent(cmd)),'批量操作数量已过期，请重试')
+        knownBatches?.includes(batchIntent(cmd)),'quantity')
     }
     const [building, link] = cmd.id.split('/')
     if (building.startsWith('buildings:') && link !== 'stageLinks') {
@@ -333,7 +334,9 @@ export class Session {
     const result = run(input(cmd))
     // A blocked policy only logs a message upstream; it does not fail the click.
     const cappedTears = cmd.id === 'religion:refineBtn' && result?.reason === 'already-bought'
-    requireState(result?.itemBought !== false || this.runtime.signals.prompt || result?.reason === 'blocked' || cappedTears, result?.reason)
+    if (result?.itemBought === false && !this.runtime.signals.prompt && result.reason !== 'blocked' && !cappedTears) {
+      throw playerError('stale', result.reason)
+    }
   }
 
   // Mutations are independent of the panel cache. Only an explicit export
@@ -370,7 +373,7 @@ export class Session {
       countClicks()
       return
     }
-    requireState(!signals.prompt || op === 'answer', '请先处理确认窗口')
+    requireState(!signals.prompt || op === 'answer', 'prompt')
     const resetAction = op === 'reset' || op === 'wipe' ||
       op === 'act' && ['reset:0', 'challenge:apply', 'challenge:ironWill'].includes(cmd.id)
     let exported, beforeReset
@@ -382,7 +385,7 @@ export class Session {
         this.proposal = null
         if (cmd.accept === true) {
           const item = this.inspect(p.tab).choices.find(c => c.id === p.id)
-          requireState(item?.enabled && item.stage === p.stage && JSON.stringify(item.prices) === JSON.stringify(p.prices), '价格已变化，请重新生成建议')
+          requireState(item?.enabled && item.stage === p.stage && JSON.stringify(item.prices) === JSON.stringify(p.prices), 'price')
           this.act({ id:p.id, stage:p.stage }, { tab:p.tab })
         }
         break
@@ -390,7 +393,7 @@ export class Session {
       case 'pause': setChecked(g.isPaused,cmd.checked,() => g.togglePause()); break
       case 'clear': g.clearLog(); break
       case 'undo':
-        requireState(g.undoChange && cmd.token === identity(g.undoChange,'undo'), '可撤销操作已变化，请重试')
+        requireState(g.undoChange && cmd.token === identity(g.undoChange,'undo'), 'undo')
         g.undo()
         break
       case 'save': this.save(undefined, 'manual'); break
@@ -398,7 +401,7 @@ export class Session {
       case 'import':
         requireState(cmd.confirmed === true && typeof cmd.save === 'string')
         requireState(cmd.localRevision === undefined || cmd.localRevision === this.revision,
-          '本地进度已变化，请重新确认导入')
+          'saveChanged')
         this.importSave(cmd.save)
         break
       case 'language':
@@ -438,7 +441,7 @@ export class Session {
         if (!signals.prompt) rt.resumeAfterPrompt()
         break
       }
-      default: throw new Error('不支持此操作')
+      default: throw playerError('unsupported')
     }
     this.revision++
     if (op !== 'review') this.proposal = null

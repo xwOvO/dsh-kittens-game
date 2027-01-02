@@ -12,7 +12,7 @@ const bundle = 'dist/client.js'
 const styles = 'dist/client.css'
 const release = [
   'LICENSE', 'README.md', 'README.zh.md', 'package.json', bundle, styles, 'index.js', 'icon.svg', 'cordis.patch.yml',
-  'supabase.sql', 'locale/en.json', 'locale/zh.json',
+  'supabase.sql', 'locale/en.json', 'locale/zh.json', 'docs/dsh-automation.md', 'docs/dsh-automation.en.md',
   'skills/kittens-game/SKILL.md',
   'engine/gameplay.js',
   'skills/kittens-game/references/buildings.md',
@@ -28,13 +28,13 @@ const release = [
   'host/cloud.js', 'host/market.js', 'host/service.js', 'host/storage.js', 'host/supabase.js', 'host/supabase.json',
   'host/panel.js', 'host/schedule.js', 'host/intent.js', 'host/tools.js', 'engine/agent.js', 'engine/automation.js', 'engine/watches.js', 'engine/timing.js',
   'host/upstream.js', 'host/worker.js', 'host/updates.js', 'host/zip.js',
-  'engine/source.js', 'engine/runtime.js', 'engine/definitions.js', 'engine/adapter.js', 'engine/catalog.js',
+  'engine/source.js', 'engine/runtime.js', 'engine/definitions.js', 'engine/errors.js', 'engine/adapter.js', 'engine/catalog.js',
   'engine/census.js', 'engine/details.js', 'engine/snapshot.js', 'engine/session.js'
 ]
 const project = [
   ...release.filter(file => file !== bundle && file !== styles), '.github/workflows/ci.yml', '.github/workflows/publish.yml',
   '.gitattributes', '.gitignore',
-  'package-lock.json', 'CONTRIBUTING.md', 'docs/dsh-automation.md',
+  'package-lock.json', 'CONTRIBUTING.md',
   'client/Automation.jsx', 'client/Cloud.jsx', 'client/Controls.jsx', 'client/GamePanel.jsx', 'client/Records.jsx', 'client/navigation.js',
   'client/palette.js', 'client/patch.js', 'client/plugin.jsx', 'client/style.css', 'client/theme.js', 'client/useSession.js',
   'scripts/actions.mjs', 'scripts/audit.mjs', 'scripts/browser.mjs', 'scripts/build.mjs', 'scripts/cloud.mjs', 'scripts/dev.mjs',

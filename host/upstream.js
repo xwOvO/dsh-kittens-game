@@ -3,6 +3,7 @@ import { constants, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync,
 import { randomUUID } from 'node:crypto'
 import { dirname, isAbsolute, join, resolve } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
+import { playerError } from '../engine/errors.js'
 import { fingerprintFormat, languageFiles, languages, parseBulletin, readLanguage, readSource, sourceFiles, sourcePath } from '../engine/source.js'
 import { dataDirectory, retryFileAccess } from './storage.js'
 import { readZip } from './zip.js'
@@ -35,10 +36,10 @@ export function readSourcePin(dataDir = dataDirectory()) {
   }
   let pin
   try { pin = JSON.parse(text.replace(/^\uFEFF/, '')) } catch {
-    throw new Error('本地游戏源记录无效，请运行 npm run source -- link <目录> 重新连接')
+    throw playerError('sourceLink')
   }
   if (typeof pin?.root !== 'string' || !isAbsolute(pin.root)) {
-    throw new Error('本地游戏源记录无效，请运行 npm run source -- link <目录> 重新连接')
+    throw playerError('sourceLink')
   }
   return pin
 }
@@ -87,20 +88,23 @@ async function downloadFile(name, signal, retry = true) {
       return downloadFile(name, signal, false)
     }
     const status = Number.isInteger(error.status) && error.status >= 100 && error.status <= 599 ? ' · HTTP ' + error.status : ''
-    throw new Error(`从 GitHub 下载原版游戏失败（${name}${status}）。请检查网络后重试。`)
+    throw Object.assign(new Error(`从 GitHub 下载原版游戏失败（${name}${status}）。请检查网络后重试。`), {
+      english:`Could not download ${name}${status} from GitHub. Check your connection and retry.`,
+      downloadFailed:true
+    })
   }
 }
 
 // Never replace a user's complete Web checkout or follow directory links
 // when filling gaps in a partial download.
 function installMissing(stage, root, missing) {
-  if (!lstatSync(root).isDirectory()) throw new Error('请检查 kittens 文件夹。')
+  if (!lstatSync(root).isDirectory()) throw playerError('sourceDirectory')
   for (const name of missing) {
     let dir = root
     for (const part of name.split('/').slice(0, -1)) {
       dir = join(dir, part)
       if (!existsSync(dir)) mkdirSync(dir)
-      if (!lstatSync(dir).isDirectory()) throw new Error('无法写入游戏目录，请检查 kittens 文件夹。')
+      if (!lstatSync(dir).isDirectory()) throw playerError('writeSource')
     }
     const target = join(root, name)
     if (!existsSync(target)) copyFileSync(join(stage, name), target, constants.COPYFILE_EXCL)
@@ -167,7 +171,10 @@ export async function resolveSource(signal, dataDir = dataDirectory()) {
 
   try { return await download(root, signal, sourceFiles, path => readSource(path, digest)) }
   catch (error) {
-    if (pinError) error.message += ' 已配置的本地游戏源也无法使用。'
+    if (pinError) {
+      if (error.english) error.english += ' The linked local game files are also unavailable.'
+      error.message += ' 已配置的本地游戏源也无法使用。'
+    }
     throw error
   }
 }
@@ -188,20 +195,20 @@ export function importSourceZip(encoded, dataDir = dataDirectory(), language = '
     for (const name of sourceFiles) write(name, files.get(name))
     let source
     try { source = readSource(stage, digest) }
-    catch { throw new Error('ZIP 版本不匹配或文件校验未通过，请点击「下载原版 ZIP」重新下载。') }
+    catch { throw playerError('zipMismatch') }
     for (const locale of languages) {
       const names = languageFiles(locale)
       if (!names.length) continue
       if (names.every(name => files.has(name))) {
         for (const name of names) write(name, files.get(name))
         try { readLanguage(stage, locale) }
-        catch { throw new Error('语言文件校验未通过，请重新下载原版 ZIP。') }
+        catch { throw playerError('zipLanguage') }
       } else {
         // A runtime-only archive may omit translations already installed.
         let installed
         try { installed = readLanguage(root, locale) } catch {}
         if (installed) for (const [name, text] of installed) write(name, text)
-        else if (locale === language) throw new Error('ZIP 缺少当前存档的语言文件，请下载完整的原版 ZIP。')
+        else if (locale === language) throw playerError('zipMissingLanguage')
       }
     }
     // Preserve any earlier cache (including manually installed content).
@@ -211,7 +218,7 @@ export function importSourceZip(encoded, dataDir = dataDirectory(), language = '
     let existing
     try { existing = lstatSync(root) } catch (error) { if (error.code !== 'ENOENT') throw error }
     if (existing) {
-      if (!existing.isDirectory()) throw new Error('无法安装游戏文件，请检查本地存储和读写权限。')
+      if (!existing.isDirectory()) throw playerError('zipInstall')
       backup = root + '.previous-' + randomUUID()
       retryFileAccess(() => renameSync(root, backup))
     }

@@ -125,12 +125,13 @@ test('a cold Worker imports ZIP after a failed network setup, starts once, and r
   t.after(() => service.close())
   assert.match(await rpc(service,{op:'state'},false),/GitHub/)
   assert.match(await rpc(service,{op:'importSource',zip:'invalid'},false),/ZIP/)
+  assert.match(await rpc(service,{op:'importSource',zip:'invalid',uiLanguage:'en'},false),/Could not read this ZIP/)
   const minimal = zipFixture(sourceFiles.map(name => [name,source.contents.get(name)])).toString('base64')
   assert.match(await rpc(service,{op:'importSource',zip:minimal},false),/缺少当前存档的语言文件/)
   assert.ok(!existsSync(sourceDirectory(dir)))
   assert.equal(readFileSync(join(dir,'current.json'),'utf8'),before)
   const zip = sourceZip(source.root).toString('base64')
-  const [frame,other] = await Promise.all([rpc(service,{op:'importSource',zip}),rpc(service,{op:'importSource',zip})])
+  const [frame,other] = await Promise.all([rpc(service,{op:'importSource',zip,uiLanguage:'en'}),rpc(service,{op:'importSource',zip})])
   assert.ok(frame.state.generation)
   assert.equal(frame.state.generation,other.state.generation)
   assert.equal(frame.state.language,'ja')
@@ -146,6 +147,29 @@ test('a cold Worker imports ZIP after a failed network setup, starts once, and r
   const restored = new Session(source,record)
   try { assert.equal(restored.runtime.g.resPool.get('catnip').value,42) }
   finally { restored.runtime.dispose() }
+})
+
+test('the first panel seeds the language once, with or without DSH scheduling', integration, async t => {
+  for (const getSchedule of [undefined, () => undefined]) {
+    const dir = folder(t)
+    const open = () => createService({dir,source:source.root,workerFactory:offlineWorker,getSchedule})
+    let service = open()
+    try {
+      const first = (await rpc(service,{op:'state',uiLanguage:'en'})).state
+      assert.equal(first.language,'en')
+      assert.equal(first.labels['menu.save'],'Save')
+      const peer = (await rpc(service,{op:'state',uiLanguage:'zh'})).state
+      assert.equal(peer.language,'en')
+      assert.equal(peer.generation,first.generation)
+      assert.match(await rpc(service,{op:'save',generation:'old',uiLanguage:'en'},false),/expired/)
+      assert.match(await rpc(service,{op:'save',generation:'old',uiLanguage:'zh'},false),/过期/)
+      const changed = await rpc(service,{op:'language',language:'zh',generation:first.generation,uiLanguage:'en'})
+      assert.equal(changed.state.language,'zh')
+      await service.close()
+      service = open()
+      assert.equal((await rpc(service,{op:'state',uiLanguage:'en'})).state.language,'zh')
+    } finally { await service.close() }
+  }
 })
 
 test('a linked local source is digest-validated and used without a network request', integration, async t => {

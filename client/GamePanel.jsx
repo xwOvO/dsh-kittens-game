@@ -11,7 +11,9 @@ const home = 'https://kittensgame.com/'
 const chinese = language => ['zh','zht'].includes(language)
 
 function Connecting() {
-  const { error, setup, retry, importSource } = useContext(Game)
+  const { en, error, setup, downloadFailed, retry, importSource } = useContext(Game)
+  const selectZip = en ? 'Choose ZIP file' : '选择 ZIP 文件'
+  const repository = en ? 'Original repository' : '原版仓库'
   const input = useRef(null)
   const installing = useRef(false)
   const [busy, setBusy] = useState(false)
@@ -22,7 +24,7 @@ function Connecting() {
     const file = files?.[0]
     if (!file) return
     if (files.length !== 1 || !/\.zip$/i.test(file.name) || !file.size || file.size > 16 * 1024 * 1024) {
-      setFileError('请选择一个有效的 ZIP 文件（最大 16 MB）。')
+      setFileError(en ? 'Choose one valid ZIP file up to 16 MB.' : '请选择一个有效的 ZIP 文件（最大 16 MB）。')
       return
     }
     installing.current = true
@@ -36,11 +38,13 @@ function Connecting() {
         reader.readAsDataURL(file)
       })
       await importSource(zip)
-    } catch { setFileError('无法读取 ZIP 文件，请重新选择。') }
+    } catch { setFileError(en ? 'Could not read the ZIP file. Select it again.' : '无法读取 ZIP 文件，请重新选择。') }
     finally { installing.current = false; setBusy(false) }
   }
   const ready = setup && error && !busy
-  const downloadFailed = setup && error?.includes('从 GitHub 下载原版游戏失败')
+  const summary = setup && downloadFailed
+    ? (en ? 'Could not download the game files from GitHub.' : '从 GitHub 下载游戏文件失败。')
+    : error
   // DSH opens its chat attachment overlay as soon as dragenter bubbles up.
   function drag(event) {
     event.preventDefault(); event.stopPropagation()
@@ -56,30 +60,32 @@ function Connecting() {
   }}>
     <div className="kg-connect" aria-busy={busy}>
       <strong>Kittens Game</strong>
-      {!error ? <p role="status">正在准备原版游戏… 缺少的文件会从 GitHub 自动下载，无需安装 Git。</p> : <>
+      {!error ? <p role="status">{en
+        ? 'Preparing Kittens Game… Missing files will download from GitHub automatically. You don’t need Git.'
+        : '正在准备原版游戏… 缺少的文件会从 GitHub 自动下载，无需安装 Git。'}</p> : <>
         <div className="kg-setup-row">
-          <p role="alert">{busy ? '正在导入原版游戏…' : fileError || (downloadFailed ? '从 GitHub 下载游戏文件失败。' : error)}</p>
-          <button className="kg-standard" disabled={busy} onClick={() => {setFileError(''); retry()}}>重试</button>
+          <p role="alert">{busy ? (en ? 'Importing Kittens Game…' : '正在导入原版游戏…') : fileError || summary}</p>
+          <button className="kg-standard" disabled={busy} onClick={() => {setFileError(''); retry()}}>{en ? 'Retry' : '重试'}</button>
         </div>
         {setup ? <>
           <div className="kg-setup-links">
-            <External href={upstream+'/archive/'+setup.commit+'.zip'}>下载原版 ZIP</External>
+            <External href={upstream+'/archive/'+setup.commit+'.zip'}>{en ? 'Download original ZIP' : '下载原版 ZIP'}</External>
             <details>
-              <summary>详细信息</summary>
+              <summary>{en ? 'Details' : '详细信息'}</summary>
               {downloadFailed && <p>{error}</p>}
-              <p>原版仓库　<External href={upstream}>{upstream}</External></p>
+              <p>{repository} <External href={upstream}>{upstream}</External></p>
               <External href={upstream+'/blob/'+setup.commit+'/license.txt'}>Wet Paws License</External>
             </details>
           </div>
           <div className="kg-zip" data-dragging={dragging}>
-            {busy ? <span role="status">正在校验并安装游戏文件…</span> : <>
-              <button className="kg-standard kg-zip-select" onClick={() => input.current.click()}>选择 ZIP 文件</button>
-              <small>也可将 ZIP 拖入游戏面板，无需解压</small>
+            {busy ? <span role="status">{en ? 'Verifying and installing game files…' : '正在校验并安装游戏文件…'}</span> : <>
+              <button className="kg-standard kg-zip-select" onClick={() => input.current.click()}>{selectZip}</button>
+              <small>{en ? 'Or drop the ZIP here without extracting it.' : '也可将 ZIP 拖入游戏面板，无需解压'}</small>
             </>}
-            <input ref={input} type="file" accept=".zip" aria-label="选择 ZIP 文件" hidden disabled={busy}
+            <input ref={input} type="file" accept=".zip" aria-label={selectZip} hidden disabled={busy}
               onChange={event => {void install(event.target.files); event.target.value = ''}}/>
           </div>
-        </> : <p><External href={upstream}>原版仓库</External>　<External href={upstream+'/blob/master/license.txt'}>Wet Paws License</External></p>}
+        </> : <p><External href={upstream}>{repository}</External> <External href={upstream+'/blob/master/license.txt'}>Wet Paws License</External></p>}
       </>}
     </div>
   </div>
@@ -300,7 +306,11 @@ function Options({ theme, setHostTheme, close, cancel }) {
           {opts.notations.map(n => <option key={n} value={n}>{opts.notationNames[n]}</option>)}
         </select></label>
       </div>
-      {loadingLanguage && <div role="status">{en ? 'Preparing language…' : '正在准备语言……'}</div>}
+      {loadingLanguage ? <div role="status">{en ? 'Preparing language…' : '正在准备语言……'}</div> :
+        language !== state.language && <div role="status" className="kg-muted">
+          {!en && <div>切换语言会重新载入上次存档。请先保存，以免丢失最近的进度。</div>}
+          {(en || language === 'en') && <div lang="en">Changing language reloads your last save. Save first to keep recent progress.</div>}
+        </div>}
       {flags(false)}
       <details><summary>{l['ui.option.more']}</summary>
         {flags(true)}
@@ -462,7 +472,8 @@ export function GamePanel({ request, css }) {
       }
     }) }
   }, [showTooltip,readDetails,endTooltip])
-  const en = !chinese(state?.language)
+  const language = state?.language ?? session.initialLanguage
+  const en = !chinese(language)
   const commands = useMemo(() => ({
     act: (id, event, intent) => send({op:'act', id, ...intent, ...modifiers(event)}), hover, readDetails, changeView, selectTab, en
   }), [send, hover, readDetails, changeView, selectTab, en])
@@ -492,7 +503,7 @@ export function GamePanel({ request, css }) {
   return <ThemePalette.Provider value={palette}><Commands.Provider value={commands}><Game.Provider value={{...session, ...commands}}>
     <style>{css+'\n'+paletteCSS}</style>
     <div className="kg-root" data-theme={activeTheme} data-hide-background={state?.hideBackground}
-      lang={state?.language === 'zht' ? 'zh-Hant' : state?.language === 'br' ? 'pt-BR' : state?.language === 'cz' ? 'cs' : state?.language}
+      lang={language === 'zht' ? 'zh-Hant' : language === 'br' ? 'pt-BR' : language === 'cz' ? 'cs' : language}
       ref={host}
       onKeyDownCapture={webControlKeys}
       onMouseMoveCapture={e => { pointer.current = [e.clientX,e.clientY] }}
@@ -527,7 +538,7 @@ export function GamePanel({ request, css }) {
               <p>dsh-kittens-game · {chinese(state.language) ? '非官方本地插件' : 'Unofficial local plugin'}</p>
             </>}
           </Modal>}
-        {error && !modal && !state.prompt && <div role="alert" className="kg-error">{error}<button onClick={clearError}>×</button></div>}
+        {error && !modal && !state.prompt && <div role="alert" className="kg-error">{error}<button aria-label={en ? 'Dismiss error' : '关闭错误提示'} onClick={clearError}>×</button></div>}
       </>}
     </div>
   </Game.Provider></Commands.Provider></ThemePalette.Provider>

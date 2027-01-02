@@ -14,7 +14,7 @@ const intent = ({checked, quantity, selection, stage}) => ({
 })
 
 export function Modal({ title, close, cancel = close, visualOnly, textInput, children, className = '', actions, iconClose }) {
-  const { state, error, clearError } = useContext(Game)
+  const { state, error, clearError, en } = useContext(Game)
   const ref = useRef(null)
   useEffect(() => {
     const dialog = ref.current
@@ -43,7 +43,7 @@ export function Modal({ title, close, cancel = close, visualOnly, textInput, chi
       </button>
     </div>
     {children}
-    {error && <div role="alert" className="kg-negative">{error} <button onClick={clearError}>×</button></div>}
+    {error && <div role="alert" className="kg-negative">{error} <button aria-label={en ? 'Dismiss error' : '关闭错误提示'} onClick={clearError}>×</button></div>}
   </dialog>
 }
 
@@ -403,7 +403,7 @@ export function Main() {
 // Only a remount of this same game page and tab should resume its scroll.
 let lastFrame
 const Panel = memo(function Panel(state) {
-  const { selectTab, act, changeView } = useContext(Commands)
+  const { selectTab, act, changeView, en } = useContext(Commands)
   const { view, state:{pageGeneration} } = useContext(Game)
   const frame = useRef(null)
   useLayoutEffect(() => {
@@ -430,7 +430,7 @@ const Panel = memo(function Panel(state) {
   const allRaces = collapse => act(collapse ? 'trade:collapseAll' : 'trade:expandAll')
   const group = state.groups.some(g => g.id === view.group) ? view.group : 'all'
   return <div className="kg-middle">
-    <nav className="kg-tabs" data-web-keys="link" aria-label="游戏">
+    <nav className="kg-tabs" data-web-keys="link" aria-label={en ? 'Game' : '游戏'}>
       <Links wrap>{state.tabs.map(tab =>
         <button key={tab.id} aria-pressed={state.tab === tab.id}
           data-tab={tab.id} data-leader-trait={tab.leaderTrait || undefined} title={tab.leaderTip || undefined}
@@ -582,7 +582,7 @@ export function Resources() {
 }
 
 function Queue() {
-  const { state, view, changeView, send, hover } = useContext(Game)
+  const { state, view, changeView, send, hover, en } = useContext(Game)
   const q = state.queue
   const source = q.sources.find(s => s.id === view.queueType) ?? q.sources[0]
   const options = useMemo(() => {
@@ -595,10 +595,10 @@ function Queue() {
   const enqueue = e => send({ op:'queue', change:'add', type:source.id, id:option.id, stage:option.stage, ...modifiers(e) })
   return <div className="kg-queue">
     <div className="kg-enqueue">
-    <select value={source?.id ?? ''} onChange={e => changeView({ queueType:e.target.value, queueIndex:0 })} aria-label="类型">
+    <select value={source?.id ?? ''} onChange={e => changeView({ queueType:e.target.value, queueIndex:0 })} aria-label={en ? 'Queue type' : '类型'}>
       {q.sources.map(s => <option key={s.id} value={s.id}>{s.label}</option>)}
     </select>
-    <select value={option ? index : ''} onChange={e => changeView({queueIndex:Number(e.target.value)})} aria-label="项目">
+    <select value={option ? index : ''} onChange={e => changeView({queueIndex:Number(e.target.value)})} aria-label={en ? 'Queue item' : '项目'}>
       {!option && <option value="">-</option>}
       {options.map((o,i) => <option key={o.id} value={i}>{o.label}</option>)}
     </select>
@@ -613,7 +613,7 @@ function Queue() {
       {!item.invalid && Object.entries({ remove:'-', drop:'x', down:'↓', up:'↑' }).map(([change, glyph]) =>
         (change === 'up' && !i || change === 'down' && i === q.items.length-1 || change === 'drop' && !item.count)
           ? null : <button key={change} data-web-keys="link" data-change={change}
-            aria-label={!['zh','zht'].includes(state.language) ? {remove:'Remove one',drop:'Remove group',down:'Move down',up:'Move up'}[change] :
+            aria-label={en ? {remove:'Remove one',drop:'Remove group',down:'Move down',up:'Move up'}[change] :
               {remove:'移除一个',drop:'移除整组',down:'下移',up:'上移'}[change]}
             onClick={() => send({ op:'queue', change, index:i, id:item.id, type:item.type,
               count:item.count, token:item.token })}>[{glyph}]</button>)}

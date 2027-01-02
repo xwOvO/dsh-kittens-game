@@ -50,6 +50,13 @@ test('README language variants link to each other and keep the same sections', (
     assert.match(readme, /^## Agent\b/m, 'Agent should have its own section')
   }
   assert.equal(pkg.files.includes('README.zh.md'), true, 'ship the Chinese README in the package')
+  const guides = ['docs/dsh-automation.en.md','docs/dsh-automation.md']
+  for (const [i,readme] of [en,zh].entries()) {
+    const guide = readFileSync(new URL('../' + guides[i],import.meta.url),'utf8')
+    assert.ok(readme.includes('](./' + guides[i] + ')'))
+    assert.ok(guide.includes('](./' + guides[1-i].split('/').at(-1) + ')'))
+    assert.ok(pkg.files.includes(guides[i]))
+  }
 })
 
 test('DSH host entry registers a restricted service and its disposer unloads it', async () => {

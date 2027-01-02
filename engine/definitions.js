@@ -1,3 +1,4 @@
+import { playerError } from './errors.js'
 // Only three upstream tabs declare controllers and prices inside render().
 // Supply local collectors while those factories run synchronously in the VM.
 // No live class, prototype, button, or manager is patched or registered.
@@ -7,7 +8,7 @@ const extend = (base, values) => Object.assign(Object.create(base), values)
 // The rendered control describes a target, not an instruction to undo an
 // identical change that another pane might have just made.
 export function setChecked(current, requested, change) {
-  if (typeof requested !== 'boolean') throw new Error('操作已过期或当前不可用')
+  if (typeof requested !== 'boolean') throw playerError('stale')
   if (requested !== !!current) return change(requested)
 }
 
@@ -107,7 +108,7 @@ export function createDeclarations(ctx) {
 
   let collecting = false
   return function declarations(tab) {
-    if (collecting) throw new Error('上游标签页不支持嵌套读取')
+    if (collecting) throw playerError('nestedTab')
     const result = extend(tab, {
       inherited: empty, updateTab: empty, racePanels: [], children: [], buttons: []
     })

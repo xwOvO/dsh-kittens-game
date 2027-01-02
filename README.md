@@ -17,7 +17,9 @@ You can also ask an agent in Creator mode to install it.
 
 Open the **kittens** tab. The plugin downloads the game files from the [original repository](https://github.com/nuclear-unicorn/kittensgame), verifies them, and runs them from a local cache.
 
-If the download fails, follow the ZIP link in the game panel. Drop the downloaded ZIP into the panel or use the file picker. The plugin extracts and verifies the files, installs them, and starts the game. Returning to the panel won't restart the download.
+New games use the DSH interface language. To switch an existing game to English, save first (**保存**), then choose **选项 → 语言 → English → 应用更改**. Changing language reloads your last save.
+
+If the download fails, select **Download original ZIP**. Drop the ZIP into the game panel or select **Choose ZIP file**. The plugin extracts and verifies the files, installs them, and starts the game. Returning to the panel won't restart the download.
 
 ## Agent tasks
 
@@ -29,7 +31,7 @@ Agent tasks **consume tokens**.
 2. In **Content**, describe what you want the agent to do. Under **Run**, choose when it should act.
 3. Select **Review permissions**. Check the instructions, timing and permissions, then select **Authorize and create**.
 
-[See available actions, limits and approval rules](./docs/dsh-automation.md) (in Chinese).
+[See available actions, limits and approval rules](./docs/dsh-automation.en.md)
 
 ## Saves
 

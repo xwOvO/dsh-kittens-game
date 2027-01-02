@@ -1,6 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { receiveFrame } from './patch.js'
 
+// DSH sets the document language from its own locale preference.
+export function hostLanguage() {
+  return /^zh(?:[-_]|$)/i.test(document.documentElement.lang || navigator.language) ? 'zh' : 'en'
+}
+
 // DSH unmounts the game view when switching conversations. Navigation is a
 // property of the one shared game instance, not of the conversation, so every
 // panel remembers and synchronizes the same durable view.
@@ -61,6 +66,8 @@ export function useSession(request) {
   const [pane] = useState(() => crypto.getRandomValues(new Uint32Array(2)).join("-"))
   const seq = useRef(0)
   const viewRef = useRef(view)
+  const [initialLanguage] = useState(hostLanguage)
+  const uiLanguage = useRef(initialLanguage)
   const generation = useRef()
   const startupFailed = useRef(false)
   const pageGeneration = useRef()
@@ -107,6 +114,7 @@ export function useSession(request) {
         }
         const previous = frame.current
         command.after = previous?.cursor || ''
+        command.uiLanguage = uiLanguage.current
         const reply = await request(command)
         if (cloud) {
           // A slow cloud reply may predate many local actions or a new save.
@@ -114,7 +122,7 @@ export function useSession(request) {
           if (mounted.current) await send()
           return reply
         }
-        const received = receiveFrame(previous, reply)
+        const received = receiveFrame(previous, reply, command.uiLanguage === 'en')
         const next = received.state
         const sameView = command.view === viewRef.current
         // A successful cold recovery must still attach to the game if
@@ -124,6 +132,7 @@ export function useSession(request) {
           // A superseded view must not authorize clicks on the old UI to
           // mutate a replacement save the player hasn't seen yet.
           generation.current = next.generation
+          uiLanguage.current = ['zh','zht'].includes(next.language) ? 'zh' : 'en'
           startupFailed.current = false
           frame.current = received
           if (pageGeneration.current && pageGeneration.current !== next.pageGeneration) {
@@ -149,7 +158,8 @@ export function useSession(request) {
         if (!cloud) frame.current = null
         if (!generation.current) startupFailed.current = true
         if (mounted.current) setFailure(previous => ({ message: err.message || String(err),
-          setup: err.setup || (!generation.current ? previous?.setup : undefined), retrying:err.retrying }))
+          setup: err.setup || (!generation.current ? previous?.setup : undefined),
+          downloadFailed:err.downloadFailed, retrying:err.retrying }))
       } finally { if (!cloud) pending.current-- }
     }
     // Start cloud work after prior clicks, without blocking play or polling.
@@ -217,7 +227,7 @@ export function useSession(request) {
       document.removeEventListener('visibilitychange', visibility)
     }
   }, [send, adoptSharedView])
-  return { state, view, changeView, send, countClick, error: failure?.message, setup: failure?.setup,
+  return { state, initialLanguage, downloadFailed:failure?.downloadFailed, view, changeView, send, countClick, error: failure?.message, setup: failure?.setup,
     retry: () => { setFailure(previous => previous && {...previous,message:null}); return send({op:'state'}, true) },
     importSource: zip => send({op:'importSource',zip}, true),
     clearError: () => setFailure(null) }

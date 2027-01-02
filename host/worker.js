@@ -1,4 +1,5 @@
 import { parentPort, workerData } from 'node:worker_threads'
+import { playerError } from '../engine/errors.js'
 import { Session } from '../engine/session.js'
 import { GameError, taskBindings } from '../engine/agent.js'
 import { storeAt } from './storage.js'
@@ -43,9 +44,9 @@ function publishBindings() {
   parentPort.postMessage({bindings:taskBindings(session.automation.goals)})
 }
 
-async function start(zip) {
+async function start(zip, uiLanguage) {
   try { store.lock() } catch (error) {
-    if (error.code === 'EEXIST') throw new Error('另一实例正在使用这份存档，请先关闭该实例')
+    if (error.code === 'EEXIST') throw playerError('busy')
     throw error
   }
   try {
@@ -71,7 +72,10 @@ async function start(zip) {
       throw error
     })
     shutdown.signal.throwIfAborted()
-    session = new Session(source, record, (record, previous) => store.commit(record, previous),
+    // The host preference only seeds a new game. Never reload an existing
+    // game or change its language when another panel connects.
+    const initial = record ?? {language:uiLanguage === 'en' ? 'en' : 'zh'}
+    session = new Session(source, initial, (record, previous) => store.commit(record, previous),
       createBulletins(store,shutdown.signal), signal => readGoldPrice(AbortSignal.any([shutdown.signal, signal])))
     publishBindings()
     session.automation.connect((event,goal,previous) => {
@@ -104,7 +108,7 @@ async function start(zip) {
   }
 }
 
-parentPort.on('message', async ({ seq, op, payload }) => {
+parentPort.on('message', async ({ seq, op, payload, uiLanguage }) => {
   try {
     if (op === 'close') {
       shutdown.abort()
@@ -127,7 +131,7 @@ parentPort.on('message', async ({ seq, op, payload }) => {
       if (starting) await starting.catch(() => {})
       shutdown.signal.throwIfAborted()
       if (!session) {
-        starting ??= start(payload).finally(() => { starting = undefined })
+        starting ??= start(payload,uiLanguage).finally(() => { starting = undefined })
         await starting
       }
       parentPort.postMessage({seq})
@@ -136,7 +140,7 @@ parentPort.on('message', async ({ seq, op, payload }) => {
     if (!session) {
       // Concurrent panels share one download and one session. A failed
       // attempt releases the lock so the next request can retry.
-      starting ??= start().finally(() => { starting = undefined })
+      starting ??= start(undefined,uiLanguage).finally(() => { starting = undefined })
       await starting
     }
     let value
@@ -196,7 +200,7 @@ parentPort.on('message', async ({ seq, op, payload }) => {
         value = session.propose(payload)
         updates.advance()
         break
-      default: throw new Error('未知的宿主操作')
+      default: throw playerError('hostAction')
     }
     parentPort.postMessage({ seq, value })
   } catch (error) {
@@ -205,10 +209,9 @@ parentPort.on('message', async ({ seq, op, payload }) => {
       parentPort.postMessage({seq,error:code,code})
     } else {
       // Node filesystem errors can contain the full cache and staging paths.
-      const message = error.path || error.dest
-        ? '无法读写本地游戏文件，请检查磁盘空间和读写权限后重试。'
-        : error.message || '游戏操作失败'
-      parentPort.postMessage({seq,error:message,setup:error.setup})
+      const failure = error.path || error.dest ? playerError('files') : error.message ? error : playerError('failed')
+      parentPort.postMessage({seq,error:failure.message,english:failure.english,
+        downloadFailed:failure.downloadFailed,setup:error.setup})
     }
   }
 })
