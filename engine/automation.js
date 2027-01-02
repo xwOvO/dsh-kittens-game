@@ -259,8 +259,9 @@ export class Automation {
     if (this.goals.length) return structuredClone({ schema:1, saveId:this.saveId, goals:this.goals })
   }
 
-  connect(emit) {
+  connect(emit, yieldStep) {
     this.emit = emit
+    this.yieldStep = yieldStep
     // Storage may have committed a terminal state just before the host exited.
     // Reconcile it on startup without ever replaying a purchase.
     for (const goal of this.goals) {
@@ -295,6 +296,7 @@ export class Automation {
   }
 
   invalidate(goal) {
+    if (this.batch?.goal === goal) this.batch.revoked = true
     for (const [key,quote] of this.quotes) if (quote.goalId === goal.id) this.quotes.delete(key)
     this.batchReceipts.delete(goal)
     this.reviews.delete(goal.id)
@@ -322,6 +324,8 @@ export class Automation {
       const goal = this.goals.find(g => g.id === row.id && g.scheduleId === row.scheduleId && g.owner === row.owner)
       if (!isBound(goal)) continue
       const prior = this.schedules.get(goal)
+      if (this.batch?.goal === goal && row.messageId !== prior?.messageId &&
+          row.messageId !== this.batch.messageId) this.batch.revoked = true
       const retimed = row.timing && goal.noticeVersion >= 4 && !goal.condition &&
         JSON.stringify(timingOf(goal)) !== JSON.stringify(row.timing)
       // A quick pause and resume can leave the same receipt with a newer
@@ -862,13 +866,35 @@ export class Automation {
   // A group is an ordered set of independent clicks, not an atomic purchase.
   // Check the entire request before spending. Then re-price each click against
   // the original quote, even after our own previous click changed the game.
-  playRoutine(goal,quote,{actions,id,count = 1,snapshot,trigger},delivery,busy) {
+  playRoutine(goal,quote,args,delivery,busy) {
+    const batch = {goal,messageId:delivery.messageId}
+    const steps = this.routineSteps(batch,quote,args,delivery,busy)
+    if (this.yieldStep && args.actions) return this.runBatch(batch,steps)
+    let step = steps.next()
+    while (!step.done) step = steps.next()
+    return step.value
+  }
+
+  async runBatch(batch,steps) {
+    this.batch = batch
+    try {
+      for (;;) {
+        const step = steps.next()
+        if (step.done) return step.value
+        await this.yieldStep()
+      }
+    } finally { this.batch = undefined }
+  }
+
+  *routineSteps(batch,quote,{actions,id,count = 1,snapshot,trigger},delivery,busy) {
+    const {goal} = batch
     const s = this.session
     const steps = actions ?? [{id,trigger}]
     const skipped = []
     if (actions) {
       check(new Set(actions.map(a => a.id.split('/')[0])).size === actions.length,'invalid_arguments')
       check(actions.length <= publicGoal(goal,delivery,this.session.runtime.g).round.remaining,'round_limit')
+      const pages = new Map()
       for (const item of actions) {
         if (quote.triggers) {
           check(quote.triggers.includes(item.trigger),'invalid_trigger')
@@ -877,7 +903,7 @@ export class Automation {
             continue
           }
         } else if (item.trigger !== undefined) check(item.trigger === goal.watches?.[0]?.id,'invalid_trigger')
-        const plan = validatePlay(s,quote,item.id,1,goal)
+        const plan = validatePlay(s,quote,item.id,1,goal,pages)
         check(!plan.confirmation,'single_action_only')
       }
     }
@@ -886,6 +912,7 @@ export class Automation {
     let stopped
     for (const item of steps) {
       try {
+        check(!batch.revoked,'schedule_changed')
         const now = Date.now()
         verifyDelivery(goal,delivery,now)
         check(quote.expires > now && s.generation === quote.generation &&
@@ -904,6 +931,9 @@ export class Automation {
         }
         const {goal:updated,snapshot:used,...receipt} = result
         results.push(receipt)
+        // Both the pending marker and the receipt are durable before we
+        // let the Worker handle reads, pauses and revocations.
+        if (results.length + skipped.length < steps.length) yield
       } catch (error) {
         // Never report a failed or uncertain write as a normal partial run.
         if (!results.length || !(error instanceof GameError) || goal.pending ||
@@ -914,7 +944,7 @@ export class Automation {
     }
     if (!results.length) return this.skippedTriggers(goal,delivery,busy,snapshot,skipped)
     const receipt = actions ? {results,stopped,skipped:skipped.length ? skipped : undefined} : results[0]
-    if (actions) this.batchReceipts.set(goal,{snapshot,ids:JSON.stringify(actions),messageId:delivery.messageId,receipt})
+    if (actions && !batch.revoked) this.batchReceipts.set(goal,{snapshot,ids:JSON.stringify(actions),messageId:delivery.messageId,receipt})
     const response = {...receipt,goal:publicGoal(goal,delivery,this.session.runtime.g)}
     // Read-only extras must never turn an already saved click into a retry.
     try {
@@ -924,7 +954,7 @@ export class Automation {
       const done = new Set([...results,...skipped].map(r => r.id.split('/')[0]))
       const targets = quote.query.targets.filter(target => !done.has(target) &&
         (!quote.query.fromWatch || goal.watches.some(w => w.target === target && response.goal.triggered.includes(w.id))))
-      if (targets.length && goal.status === 'active' && response.goal.round.remaining &&
+      if (!batch.revoked && targets.length && goal.status === 'active' && response.goal.round.remaining &&
           !goal.review && !goal.pending && !blocked(s,busy) && !conditionBlock(s.runtime.g,goal,delivery)) {
         const next = this.inspect(goal.owner,{...quote.query,targets},busy,delivery)
         const {snapshot,resources,choices,unavailable,catnipReserve} = next

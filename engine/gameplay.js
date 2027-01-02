@@ -388,7 +388,7 @@ function commonFacts(runtime,state,args) {
 // Build the same projection for discovery and final validation. A target
 // narrows a long page to one button and its side controls. Never pass a
 // model-supplied view, command, selection, count modifier or handler through.
-export function gameplay(session,args,goal,validating = false) {
+export function gameplay(session,args,goal,validating = false,routinePages) {
   check([5,6].includes(goal?.noticeVersion),'outside_goal')
   const {runtime} = session
   const {g,t} = runtime
@@ -400,12 +400,16 @@ export function gameplay(session,args,goal,validating = false) {
     args.census !== undefined || args.job || args.trait
   const view = {tab:tab === 'Queue' ? 'Bonfire' : tab}
   if (tab === 'Village') Object.assign(view,{census:args.census,job:args.job,trait:args.trait})
-  const {page} = catalog(runtime,view,() => true)
+  // Only a synchronous list of routine targets shares this projection.
+  // No controller, plan or inventory survives a write or a yield.
+  const cached = routinePages?.get(tab)
+  const page = cached?.page ?? catalog(runtime,view,() => true).page
   const extra = Object.hasOwn(groups,args.catalog)
-  const state = inspectGame(session,{tab:view.tab,target:gameButton(target) ? target : undefined,
+  const state = cached ? {...cached.state} : inspectGame(session,{tab:view.tab,target:!routinePages && gameButton(target) ? target : undefined,
     catalog:extra ? undefined : args.catalog},goal,page)
   if (extra) state.catalog = Object.fromEntries(groups[args.catalog][1](g).map(row => [args.catalog+':'+row.name,label(row)]))
-  const basics = new Map(state.choices.map(c => [c.id,c]))
+  const basics = cached?.basics ?? new Map(state.choices.map(c => [c.id,c]))
+  if (routinePages && !cached) routinePages.set(tab,{page,basics,state:{...state}})
   const plans = new Map()
   state.choices = []
   const add = (item,plan) => {
@@ -483,6 +487,10 @@ export function gameplay(session,args,goal,validating = false) {
   if (target) {
     state.choices = state.choices.filter(c => c.id.split('/')[0] === target)
     for (const id of plans.keys()) if (id.split('/')[0] !== target) plans.delete(id)
+    if (routinePages) {
+      if (focus.kind === 'craft') state.target = {output:1 + g.getResCraftRatio(focus.name)}
+      return {state,plans}
+    }
     const choice = state.choices.find(c => c.id === args.target)
     if (state.target && target === args.target) Object.assign(state.target,choice)
     else state.target = extraFacts(g,focus,choice)
@@ -505,12 +513,13 @@ export function routineGameplay(session,targets,goal,activeResources) {
   check(Array.isArray(targets) && targets.length && targets.length <= maxTargets &&
     new Set(targets).size === targets.length && targets.every(routineTarget),'invalid_arguments')
   const choices = [], plans = new Map(), unavailable = []
+  const pages = new Map()
   const relevant = new Set(activeResources ?? goal.watches?.map(rule => rule.id))
   let inventory, catnipReserve
   for (const target of targets) {
     // Reuse the exact controller/pricing path used at execution, without
     // assembling a whole tab's explanatory text or a second focused view.
-    const {state,plans:live} = gameplay(session,{target},goal,true)
+    const {state,plans:live} = gameplay(session,{target},goal,true,pages)
     inventory ??= state.resources
     catnipReserve ??= state.village.catnipReserve
     if (!state.choices.length) unavailable.push(target)
@@ -532,10 +541,10 @@ export function routineGameplay(session,targets,goal,activeResources) {
   return {state:{resources,choices,catnipReserve,unavailable:unavailable.length ? unavailable : undefined},plans}
 }
 
-export function validatePlay(session,quote,id,count,goal) {
+export function validatePlay(session,quote,id,count,goal,routinePages) {
   check(quote.quotes.has(id),'not_quoted')
   const query = quote.query.targets ? {target:id.split('/')[0]} : {...quote.query,catalog:undefined}
-  const plan = gameplay(session,query,goal,true).plans.get(id)
+  const plan = gameplay(session,query,goal,true,routinePages).plans.get(id)
   check(plan,'unavailable')
   check(Number.isSafeInteger(count) && count >= 1 && count <= (plan.repeat ? 20 : 1),'invalid_count')
   check(!plan.choice.blocked,plan.choice.blocked)

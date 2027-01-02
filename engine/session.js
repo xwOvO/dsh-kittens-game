@@ -114,6 +114,7 @@ export class Session {
     this.revision = 0
     this.proposal = null
     this.backlog = 0
+    this.backlogSliceMs = Infinity
     this.quantities = new Map()
     this.navigation = new Map()
     this.automation = new Automation(this,record)
@@ -226,8 +227,8 @@ export class Session {
 
   tick() {
     // The Web Worker keeps posting ticks while window.confirm blocks the
-    // page. They run as a backlog once the prompt is answered.
-    if (this.runtime.signals.prompt) { this.backlog++; return }
+    // page. New arrivals join the tail while an answer is still catching up.
+    if (this.runtime.signals.prompt || this.backlog) { this.backlog++; return }
     this.advance()
   }
 
@@ -239,15 +240,23 @@ export class Session {
     if (this.proposal && this.proposal.expires <= Date.now()) this.proposal = null
   }
 
-  drainBacklog() {
-    while (this.backlog > 0 && !this.runtime.signals.prompt) {
+  get catchingUp() {
+    return this.backlog > 0 && !this.runtime.signals.prompt
+  }
+
+  drainBacklog(budget = this.backlogSliceMs) {
+    if (!this.catchingUp) return
+    const end = performance.now() + budget
+    // Never yield in the middle of a tick, a save or a prompt callback.
+    do {
       this.backlog--
       this.advance()
-    }
+    } while (this.catchingUp && performance.now() < end)
   }
 
   state(view = {}) {
     const { state } = snapshot(this.runtime, view)
+    if (this.catchingUp) state.catchingUp = this.backlog
     if (state.options && this.bulletins) state.options.onlineBulletin = this.bulletins.online
     if (['Time','Trade','Religion'].includes(state.tab)) {
       // Only a quantity issued to a panel may be used, never an arbitrary batch from
@@ -287,6 +296,7 @@ export class Session {
   }
 
   propose(request) {
+    requireState(!this.catchingUp,'catchingUp')
     const state = this.inspect(request.tab)
     const item = state.choices.find(choice => choice.id === request.id)
     requireState(!this.proposal && !this.runtime.signals.prompt && item?.enabled &&
@@ -346,6 +356,7 @@ export class Session {
     const rt = this.runtime
     const { g, signals } = rt
     requireState(cmd.generation === this.generation)
+    requireState(!this.catchingUp || op === 'view' || op === 'clicks','catchingUp')
     let clicks = 0
     if (cmd.clicks !== undefined) {
       requireState(Number.isSafeInteger(cmd.clicks) && cmd.clicks > 0 && cmd.clicks <= 10000)
@@ -363,7 +374,7 @@ export class Session {
     // UI-only clicks must not invalidate proposals or execute gameplay.
     if (op === 'clicks') { countClicks(); return }
     if (op === 'view') {
-      if (!signals.prompt && this.currentView(cmd,view,true) &&
+      if (!signals.prompt && !this.catchingUp && this.currentView(cmd,view,true) &&
           rt.selectView(view,cmd.reopen === true,cmd.reopen === 'options',true)) {
         if (rt.activeView.tab === 'Village') {
           this.revision++
@@ -466,6 +477,10 @@ export class Session {
   }
 
   close() {
-    try { this.runtime.finishTickOnClose(); this.save(undefined,'close') } finally { this.runtime.dispose() }
+    try {
+      this.drainBacklog(Infinity)
+      this.runtime.finishTickOnClose()
+      this.save(undefined,'close')
+    } finally { this.runtime.dispose() }
   }
 }

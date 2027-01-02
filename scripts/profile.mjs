@@ -10,10 +10,53 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { launchBrowser } from './platform.mjs'
 import { preview } from './dev.mjs'
 import { advancedSave, source } from '../tests/source.mjs'
+import { receiveFrame } from '../client/patch.js'
+import { Session } from '../engine/session.js'
+import { storeAt } from '../host/storage.js'
+import { createUpdates } from '../host/updates.js'
 
-const dir = mkdtempSync(join(tmpdir(),'dsh-kittens-game-profile-'))
-const host = await preview({dir, source: source.root})
-let browser
+// The upstream save starts on a negative day. During that interval every
+// production rate is hidden and short samples understate normal traffic.
+function frames(session,masked) {
+  const updates = createUpdates(session)
+  let frame
+  function read(tab) {
+    const view = {tab}
+    const json = JSON.stringify(updates.request({op:'state',view,after:frame?.cursor}))
+    frame = receiveFrame(frame,JSON.parse(json))
+    assert.deepEqual(frame.state,JSON.parse(JSON.stringify(session.state(view))))
+    const rate = frame.state.main.find(r => r.id === 'catnip').rate
+    assert.ok(masked ? rate === '???' : rate && rate !== '???')
+    return Buffer.byteLength(json)
+  }
+  const initialBytes = read('Bonfire')
+  const switchBytes = read('Workshop')
+  const sizes = []
+  for (let i=0; i<25; i++) {
+    updates.tick()
+    sizes.push(read('Workshop'))
+  }
+  const peak = Math.max(...sizes)
+  assert.ok(peak < 32_000,'steady updates only')
+  console.log(masked ? 'Masked production' : 'Normal production', {
+    initialBytes,switchBytes,steadyPeakBytes:peak,steadyMeanBytes:Math.round(sizes.reduce((a,b) => a+b)/sizes.length)
+  })
+}
+
+function fixture() {
+  const s = new Session(source,{save:advancedSave()})
+  try {
+    s.tick()
+    frames(s,true)
+    for (let i=0; i<2000 && s.runtime.g.calendar.day<1; i++) s.tick()
+    assert.ok(s.runtime.g.calendar.day >= 1)
+    const record = s.record()
+    frames(s,false)
+    return record
+  } finally { s.runtime.dispose() }
+}
+
+let browser, host
 const clients = []
 let bytes = 0, requests = 0, peak = 0
 async function attach() {
@@ -21,6 +64,8 @@ async function attach() {
   await page.route('**/*', r => r.request().url().startsWith(host.origin + '/') ? r.continue() : r.abort())
   await page.goto(host.origin)
   await page.locator('[data-action=gather]').waitFor()
+  await page.locator('.kg-tabs button').nth(10).waitFor()
+  assert.match(await page.locator('[data-resource=catnip] .kg-cap + td').first().innerText(),/\d/)
   const cdp = await page.context().newCDPSession(page)
   await cdp.send('Performance.enable')
   await cdp.send('Network.enable')
@@ -79,26 +124,30 @@ async function sample(name, baseline = 0) {
   }
   return hostMs
 }
-try {
-  browser = await launchBrowser()
-  const page = await attach()
-  await page.locator('.kg-menu button').nth(1).click()
-  await page.locator('.kg-modal .kg-standard').nth(1).click()
-  await page.locator('textarea[aria-label=import]').fill(advancedSave())
-  await page.locator('.kg-modal input[type=checkbox]').check()
-  await page.locator('.kg-modal .kg-standard').click()
-  await page.locator('.kg-tabs button').nth(10).waitFor()
-  await page.mouse.move(1,1)
-  await page.keyboard.press('Backquote')
-  await page.locator('.kg-root').waitFor({state:'detached'})
-  const base = await sample('Detached · engine baseline')
-  await page.getByText('kittens',{exact:true}).click()
-  await page.locator('.kg-tabs button').nth(10).waitFor()
-  await sample('One panel', base)
-  await Promise.all([attach(),attach()])
-  await sample('Three panels', base)
-} finally {
-  await browser?.close()
-  await host.close()
-  rmSync(dir,{recursive:true,force:true,maxRetries:5})
+const record = fixture()
+if (!process.argv.includes('--engine-only')) await profileBrowser()
+
+async function profileBrowser() {
+  const dir = mkdtempSync(join(tmpdir(),'dsh-kittens-game-profile-'))
+  const store = storeAt(dir)
+  try {
+    store.lock()
+    try { store.commit(record) } finally { store.unlock() }
+    host = await preview({dir,source:source.root})
+    browser = await launchBrowser()
+    const page = await attach()
+    await page.mouse.move(1,1)
+    await page.keyboard.press('Backquote')
+    await page.locator('.kg-root').waitFor({state:'detached'})
+    const base = await sample('Detached · engine baseline')
+    await page.getByText('kittens',{exact:true}).click()
+    await page.locator('.kg-tabs button').nth(10).waitFor()
+    await sample('One panel', base)
+    await Promise.all([attach(),attach()])
+    await sample('Three panels', base)
+  } finally {
+    await browser?.close()
+    await host?.close()
+    rmSync(dir,{recursive:true,force:true,maxRetries:5})
+  }
 }

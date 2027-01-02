@@ -256,7 +256,7 @@ function Options({ theme, setHostTheme, close, cancel }) {
   }
   // Keep the draft in this component while an in-game confirmation takes
   // over the dialog. Never send the import until the user submits it.
-  if (state.prompt) return null
+  if (state.prompt || state.catchingUp) return null
   const isImport = mode === 'import'
   if (mode) return <Modal title={l['ui.option.' + mode + '.button']} close={() => {
     changeDraft('')
@@ -390,7 +390,8 @@ export function GamePanel({ request, css }) {
     setTooltip(null)
     changeView({ tab, focus:'', totals:false })
   }, [changeView,setTooltip])
-  useGameKeys(host, state?.tabs, session.view.tab || state?.tab, state?.prompt || target?.reader || modal, selectTab)
+  const blocked = !!(state?.prompt || state?.catchingUp)
+  useGameKeys(host, state?.tabs, session.view.tab || state?.tab, blocked || target?.reader || modal, selectTab)
   useEffect(() => {
     const root = host.current
     if (!target || !root) return
@@ -507,9 +508,9 @@ export function GamePanel({ request, css }) {
       ref={host}
       onKeyDownCapture={webControlKeys}
       onMouseMoveCapture={e => { pointer.current = [e.clientX,e.clientY] }}
-      onClickCapture={state && !state.prompt ? session.countClick : undefined}>
+      onClickCapture={state && !blocked ? session.countClick : undefined}>
       {!state ? <Connecting/> : <>
-        <Header open={dialog} cloud={modal === 'cloud' && !state.prompt}/>
+        <Header open={dialog} cloud={modal === 'cloud' && !blocked}/>
         <div className="kg-board" data-centered={centered} onScrollCapture={scrollBoard}>
           <Resources/><React.Fragment key={state.pageGeneration}><Main/><Log centered={centered} center={center}/></React.Fragment>
         </div>
@@ -520,12 +521,15 @@ export function GamePanel({ request, css }) {
           <External href="https://discord.gg/2arBf9K">Discord</External>
           <button onClick={() => dialog('credits')}>credits</button>
         </Links></footer>
-        {state.proposal && !state.prompt && <Proposal/>}
+        {state.proposal && !blocked && <Proposal/>}
         {!modal && <Tooltip target={target} host={host}/>}
-        {!modal && !state.prompt && target?.reader && <Modal title={chinese(state.language) ? '完整说明' : 'Full details'}
+        {!modal && !blocked && target?.reader && <Modal title={chinese(state.language) ? '完整说明' : 'Full details'}
           visualOnly close={endReader}><TooltipReader id={target.id}/></Modal>}
         {modal === 'options' && <Options theme={activeTheme} setHostTheme={setHostTheme} close={() => dialog('')} cancel={() => dialog('', false)}/>}
         {state.prompt ? <Prompt key={state.prompt.id}/> :
+          state.catchingUp ? <Modal title={en ? 'Catching up…' : '正在补算进度…'}>
+            <span role="status">{en ? state.catchingUp+' ticks remaining' : '剩余 '+state.catchingUp+' 步'}</span>
+          </Modal> :
           modal === 'automation' ? state.automation && <Automation key={state.generation} close={() => dialog('')}/> :
           modal && modal !== 'cloud' && modal !== 'options' && <Modal title={modal === 'app' ? state.labels['menu.getTheApp'] : 'Kittens Game'} close={() => dialog('')}>
             {modal === 'app' ? <Links>
@@ -538,7 +542,7 @@ export function GamePanel({ request, css }) {
               <p>dsh-kittens-game · {chinese(state.language) ? '非官方本地插件' : 'Unofficial local plugin'}</p>
             </>}
           </Modal>}
-        {error && !modal && !state.prompt && <div role="alert" className="kg-error">{error}<button aria-label={en ? 'Dismiss error' : '关闭错误提示'} onClick={clearError}>×</button></div>}
+        {error && !modal && !blocked && <div role="alert" className="kg-error">{error}<button aria-label={en ? 'Dismiss error' : '关闭错误提示'} onClick={clearError}>×</button></div>}
       </>}
     </div>
   </Game.Provider></Commands.Provider></ThemePalette.Provider>

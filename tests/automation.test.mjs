@@ -1099,6 +1099,87 @@ test('compact targets share inventory and return verified changes and fresh rema
   assert.equal(restored.a.goals[0].used,4)
 })
 
+test('one read per routine tab, live prices per committed step and no replay after a partial run',integration,async t => {
+  const {s,g,a,send,proof,inspect} = gameplay(t)
+  const targets = ['craft:beam','craft:slab','craft:plate','craft:steel','craft:gear','craft:scaffold','craft:concrate','craft:alloy']
+  const read = t.mock.method(s,'inspect')
+  const quote = inspect({targets})
+  assert.equal(read.mock.callCount(),1)
+  for (const target of targets) {
+    const one = inspect({targets:[target]})
+    assert.deepEqual(one.choices,quote.choices.filter(c => c.id.split('/')[0] === target))
+  }
+  const records = []
+  s.persist = data => records.push(data)
+  a.connect(a.emit,async () => {
+    assert.equal(records.length,2)
+    assert.equal(records[0].automation.goals[0].pending,quote.snapshot)
+    assert.equal(records[1].automation.goals[0].pending,undefined)
+    assert.equal(records[1].automation.goals[0].used,1)
+    g.workshop.getCraft('slab').prices = [{name:'minerals',val:1}]
+  })
+  const args = {goalId,snapshot:quote.snapshot,actions:actionsFor(...targets)}
+  const result = await send('act',args,proof)
+  assert.equal(result.results.length,1)
+  assert.deepEqual(result.stopped,{id:'craft:slab',code:'quote_changed'})
+  assert.equal((await send('act',args,proof)).duplicate,true)
+  assert.equal(records.length,2)
+  assert.equal(s.revision,1)
+})
+
+test('a batch cannot continue past revocation, a replacement delivery or another panel mutation',integration,async t => {
+  for (const interrupt of ['pause-resume','stop','replace','player']) {
+    const {s,a,send,proof,inspect} = gameplay(t)
+    const targets = ['craft:beam','craft:slab','craft:plate']
+    a.reconcile([scheduleRow('active')])
+    const {snapshot} = inspect({targets})
+    const args = {goalId,snapshot,actions:actionsFor(...targets)}
+    a.connect(a.emit,async () => {
+      assert.equal(s.revision,1)
+      if (interrupt === 'pause-resume') {
+        a.reconcile([scheduleRow('paused')])
+        a.reconcile([scheduleRow('active')])
+      }
+      if (interrupt === 'stop') a.stop(goalId,s.generation)
+      if (interrupt === 'replace') a.reconcile([scheduleRow('active',{messageId:'next'})])
+      if (interrupt === 'player') s.execute({op:'pause',generation:s.generation,checked:true})
+    })
+    const result = await send('act',args,proof)
+    assert.equal(result.results.length,1)
+    assert.ok(result.results[0].saved)
+    assert.equal(result.stopped.code,interrupt === 'player' ? 'stale_snapshot' : 'schedule_changed')
+    assert.equal(result.goal.used,1)
+    assert.equal(a.batch,undefined)
+    const restored = game(t,s.record())
+    assert.throws(() => restored.send('act',args,proof))
+    assert.equal(restored.s.revision,0)
+  }
+})
+
+test('a Worker serves a panel and accepts stop between two durable steps',integration,async t => {
+  const dir = mkdtempSync(join(tmpdir(),'kittens-batch-'))
+  const seed = gameplay(t)
+  const store = storeAt(dir)
+  store.lock()
+  try { store.commit(seed.s.record()) } finally { store.unlock() }
+  const service = createService({dir,source:source.root,workerFactory:offlineWorker})
+  t.after(async () => { await service.close(); rmSync(dir,{recursive:true,force:true}) })
+  const targets = ['craft:beam','craft:slab','craft:plate','craft:steel']
+  const proof = delivery()
+  const {snapshot} = await service.automation('inspect',owner,{goalId,targets},proof)
+  const {generation} = (await panelRequest(service,'state')).state
+  const [result,read,stopped] = await Promise.all([
+    service.automation('act',owner,{goalId,snapshot,actions:actionsFor(...targets)},proof),
+    panelRequest(service,'state'),
+    panelRequest(service,'stopAutomation',{id:goalId,generation})
+  ])
+  assert.ok(read.state.revision > 0 && read.state.revision < targets.length)
+  assert.equal(result.stopped.code,'schedule_changed')
+  assert.equal(stopped.state.revision,result.results.length)
+  assert.equal(stopped.state.automation.rows[0].status,'cancelled')
+  assert.equal(store.read().automation.goals[0].used,result.results.length)
+})
+
 test('grouped actions stop on changed shared costs, report the committed prefix and never replay it',integration,async t => {
   const {inspect,act,s,g} = scheduledTools(t)
   const trade = 'tradeBtn:nagas'

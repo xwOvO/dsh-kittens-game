@@ -125,14 +125,25 @@ async function download(root, shutdown, names, verify) {
       if (existing && existsSync(join(existing, name))) copyFileSync(sourcePath(existing, name), path)
       else missing.push(name)
     }
-    for (let i = 0; i < missing.length; i += 5) {
-      const batch = missing.slice(i, i + 5)
-      const files = await Promise.all(batch.map(name => downloadFile(name, signal)))
-      signal.throwIfAborted()
-      for (const [index, name] of batch.entries()) {
-        writeFileSync(join(stage, name), files[index], { flag: 'wx' })
+    let cursor = 0
+    async function takeFiles() {
+      while (cursor < missing.length) {
+        signal.throwIfAborted()
+        const name = missing[cursor++]
+        const data = await downloadFile(name, signal)
+        signal.throwIfAborted()
+        writeFileSync(join(stage, name), data, { flag: 'wx' })
       }
     }
+    const workers = Array.from({length:Math.min(5,missing.length)}, takeFiles)
+    try { await Promise.all(workers) }
+    catch (error) {
+      // Finish cancellation before the staging directory is removed.
+      cancel.abort()
+      await Promise.allSettled(workers)
+      throw error
+    }
+    signal.throwIfAborted()
     verify(stage)
     if (existsSync(root)) installMissing(stage, root, missing)
     else retryFileAccess(() => renameSync(stage, root))

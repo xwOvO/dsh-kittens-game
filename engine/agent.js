@@ -280,7 +280,7 @@ export function actionQuote(choice) {
 export function blocked(session, cloudBusy) {
   if (session.runtime.g.devMode || session.runtime.g.isReadOnly()) return 'invalid_game_mode'
   if (session.runtime.g.isPaused) return 'paused'
-  if (session.runtime.signals.prompt) return 'confirmation_pending'
+  if (session.runtime.signals.prompt || session.catchingUp) return 'confirmation_pending'
   if (session.proposal) return 'proposal_pending'
   if (session.saveError) return 'save_failed'
   if (cloudBusy) return 'cloud_busy'

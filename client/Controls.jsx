@@ -32,15 +32,15 @@ export function Modal({ title, close, cancel = close, visualOnly, textInput, chi
   }
   const closeLabel = state.labels['ui.close']
   return <dialog ref={ref} className={('kg-modal '+className).trim()} data-game-ui-only={visualOnly ? '' : undefined}
-    onCancel={e => { e.preventDefault(); dismiss(cancel) }} aria-label={title}>
+    onCancel={e => { e.preventDefault(); if (cancel) dismiss(cancel) }} aria-label={title}>
     <div className="kg-modal-heading">
       <strong tabIndex={iconClose ? -1 : undefined}>{title}</strong>
       {actions}
-      <button className={iconClose ? 'kg-close' : undefined} onClick={() => dismiss(close)} aria-label={closeLabel}>
+      {close && <button className={iconClose ? 'kg-close' : undefined} onClick={() => dismiss(close)} aria-label={closeLabel}>
         {iconClose ? <svg aria-hidden="true" width="18" height="18" viewBox="0 0 18 18">
           <path d="M3 3l12 12M15 3L3 15" fill="none" stroke="currentColor" strokeWidth="1.3"/>
         </svg> : closeLabel}
-      </button>
+      </button>}
     </div>
     {children}
     {error && <div role="alert" className="kg-negative">{error} <button aria-label={en ? 'Dismiss error' : '关闭错误提示'} onClick={clearError}>×</button></div>}

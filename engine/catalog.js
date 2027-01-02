@@ -13,6 +13,16 @@ export function catalog(runtime, view = {}, quote) {
   const button = (id, b) => b && describe(runtime, actions, id, b, view, quote?.(id))
   const model = (id, kind, opts) => button(id, adapter.control(kind, opts))
   const list = (type, items) => items.map(item => model(type + ':' + item.name, type, { id: item.name }))
+  // These upstream research controllers only read metadata and game flags
+  // in updateVisible. Skip price and link construction for hidden rows.
+  function research(type, items) {
+    const {controller} = adapter.control(type)
+    return list(type, items.filter(metadata => {
+      const probe = {metadata}
+      controller.updateVisible(probe)
+      return probe.visible
+    }))
+  }
   const buttons = (prefix, controls) => controls.map(([key, b]) => button(prefix + ':' + key, b))
   const register = (id, label, handler, enabled = true, description) => {
     if (enabled) actions.set(id, handler)
@@ -77,16 +87,16 @@ export function catalog(runtime, view = {}, quote) {
     }
     case 'Science': {
       const science = g.science
-      section('tech', '', list('tech', science.techs),
+      section('tech', '', research('tech', science.techs),
         { toggles: [toggle('science', 'hideResearched', 'science.toggleResearched.label')] })
       if (science.policies.some(p => p.unlocked)) {
-        section('policies', t('policy.panel.label'), list('policies', science.policies),
+        section('policies', t('policy.panel.label'), research('policies', science.policies),
           { note: plain(t('msg.policy.exclusivity')), toggles: ['policyToggleResearched','policyToggleBlocked']
             .filter((_,i) => science.policies.some(p => i ? p.blocked : p.researched))
             .map(key => toggle('science', key, 'science.' + key + '.label')) })
       }
       if ((science.get('metaphysics').researched && g.resPool.get('paragon').value > 0) || g.prestige.perks.some(p => p.researched)) {
-        const perks = list('perks', g.prestige.perks)
+        const perks = research('perks', g.prestige.perks)
         for (const [name, handler] of [
           ['burnParagon', () => g.discardParagon()],
           ['turnHGOff', () => g.religion.turnHGOff()]
@@ -100,7 +110,7 @@ export function catalog(runtime, view = {}, quote) {
     }
     case 'Workshop': {
       const w = g.workshop
-      section('upgrades', t('workshop.upgradePanel.label'), list('upgrades', w.upgrades),
+      section('upgrades', t('workshop.upgradePanel.label'), research('upgrades', w.upgrades),
         { before: t('workshop.craft.effectiveness', [g.getDisplayValueExt(100 * g.getCraftRatio(), false, false, 0)]),
           toggles: [toggle('workshop', 'hideResearched', 'workshop.toggleResearched.label', adapter.refreshWorkshopBatches)] })
       if (g.science.get('construction').researched) {
@@ -120,7 +130,7 @@ export function catalog(runtime, view = {}, quote) {
         })
       }
       if (g.bld.getBuildingExt('zebraWorkshop').meta.val > 0) {
-        section('zebra', t('workshop.zebraUpgradesPanel.label'), list('zebraUpgrades', w.zebraUpgrades))
+        section('zebra', t('workshop.zebraUpgradesPanel.label'), research('zebraUpgrades', w.zebraUpgrades))
       }
       break
     }

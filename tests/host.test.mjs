@@ -78,6 +78,80 @@ test('first use downloads into the digest-named user-data cache and reuses it of
   assert.equal(files.length, count)
 })
 
+test('a free download slot starts the sixth file before a slow first file finishes', integration, async t => {
+  const dir = folder(t)
+  let live = 0, peak = 0, started = 0
+  const first = Promise.withResolvers()
+  t.mock.method(globalThis,'fetch',async url => {
+    const n = ++started
+    peak = Math.max(peak,++live)
+    if (n === 1) await first.promise
+    else await Promise.resolve()
+    live--
+    return new Response(source.contents.get(url.split(commit+'/')[1]))
+  })
+  const pending = resolveSource(new AbortController().signal,dir)
+  await delay(0)
+  const filled = started
+  first.resolve()
+  assert.equal((await pending).digest,digest)
+  assert.ok(filled > 5)
+  assert.equal(started,sourceFiles.length)
+  assert.equal(peak,5)
+})
+
+test('a failed download cancels all peers before clearing the staging directory', integration, async t => {
+  const dir = folder(t)
+  let count = 0, finished = 0
+  t.mock.method(globalThis,'fetch',async (url,{signal}) => {
+    if (++count === 5) return new Response(null,{status:404})
+    try { await delay(1000,undefined,{signal}) }
+    finally {
+      await delay(1)
+      if (signal.aborted && readdirSync(join(dir,'sources')).length === 1) finished++
+    }
+    return new Response(null,{status:500})
+  })
+  await assert.rejects(resolveSource(new AbortController().signal,dir),/HTTP 404/)
+  assert.equal(count,5)
+  assert.equal(finished,4)
+  assert.deepEqual(readdirSync(join(dir,'sources')),[])
+})
+
+test('long confirmations yield progress to another pane and finish every scheduled tick', integration, async t => {
+  const dir = folder(t)
+  const seed = new Session(source,{save:advancedSave()})
+  const store = storeAt(dir)
+  store.lock()
+  try { store.commit(seed.record()) } finally { store.unlock(); seed.runtime.dispose() }
+  const promptTicks = 3000
+  const service = createService({dir,source:source.root,workerFactory:options =>
+    offlineWorker({...options,workerData:{...options.workerData,promptTicks}})})
+  t.after(() => service.close())
+  const {generation} = (await rpc(service,{op:'state'})).state
+  const {prompt} = (await rpc(service,{op:'wipe',generation})).state
+  const inspect = () => service.agent.inspect('Bonfire')
+  const before = await inspect()
+  const answer = await rpc(service,{op:'answer',generation,id:prompt.id,accept:false})
+  assert.equal(answer.state.prompt,null)
+  assert.ok(answer.state.catchingUp > 0 && answer.state.catchingUp < promptTicks)
+  const peer = () => rpc(service,{op:'state',pane:'other',generation})
+  const first = await peer()
+  assert.ok(first.state.catchingUp > 0)
+  assert.match(await rpc(service,{op:'act',generation,id:'gather'},false),/补算/)
+  let current = first
+  for (let i=0; current.state.catchingUp && i<250; i++) {
+    await delay(20)
+    current = await peer()
+  }
+  assert.equal(current.state.catchingUp,undefined)
+  assert.equal(current.state.revision,answer.state.revision)
+  const after = await inspect()
+  assert.equal(after.generation,generation)
+  assert.ok(after.tick >= before.tick + promptTicks)
+  assert.ok(current.state.lastSaved > first.state.lastSaved)
+})
+
 test('setup filesystem errors hide private paths and keep existing files intact', async t => {
   const dir = folder(t)
   const blocked = join(dir,'sources')

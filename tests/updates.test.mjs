@@ -33,6 +33,49 @@ function setup(t, save) {
   return {s,frames,tick,window}
 }
 
+test('idle ticks reuse frames but keep the game clock, writes and asynchronous updates live', integration, t => {
+  for (const paused of [true,false]) {
+    const {s,frames} = setup(t)
+    const send = (op,fields) => frames.request({op,generation:s.generation,...fields}).state
+    const state = paused ? send('pause',{checked:true}) : send('wipe')
+    s.runtime.signals.dirty = false
+    const read = t.mock.method(s,'state')
+    let frame
+    for (let i=0; i<200; i++) {
+      frames.tick()
+      const reply = wire(frames.request({op:'state',after:frame?.cursor}))
+      frame = receiveFrame(frame,reply)
+      assert.deepEqual(frame.state,wire(state))
+    }
+    assert.equal(read.mock.callCount(),40)
+    assert.equal(s.backlog,paused ? 0 : 200)
+    s.runtime.signals.dirty = true
+    frames.tick()
+    send('state')
+    assert.equal(read.mock.callCount(),41)
+    s.availableUpdate = 'new'
+    frames.advance()
+    assert.equal(send('state').availableUpdate,'new')
+    if (paused) {
+      s.runtime.g.resPool.get('catnip').value = 100
+      s.runtime.g.bld.get('field').unlocked = true
+      const build = send('act',{id:'buildings:field'})
+      assert.ok(build.undo)
+      s.runtime.g.undoChange.ttl = 1
+      frames.tick()
+      assert.equal(send('state').undo,null)
+      s.proposal = {expires:0}
+      frames.tick()
+      assert.equal(send('state').proposal,null)
+      assert.equal(send('pause',{checked:false}).paused,false)
+    } else {
+      assert.equal(send('answer',{id:state.prompt.id,accept:false}).prompt,null)
+      assert.equal(s.backlog,0)
+    }
+    assert.equal(send('state').revision,s.revision)
+  }
+})
+
 test('fast changes of focus reconstruct the exact view and preserve unchanged rows', integration, t => {
   const {window,tick} = setup(t,advancedSave())
   const read = window()

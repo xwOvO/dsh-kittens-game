@@ -39,6 +39,7 @@ const messages = {
   queue:['未知队列操作', 'Unknown queue action.'],
   quantity:['批量操作数量已过期，请重试', 'The batch quantity has changed. Try again.'],
   prompt:['请先处理确认窗口', 'Respond to the game prompt first.'],
+  catchingUp:['正在补算进度，请稍后再试。', 'Catching up. Please try again in a moment.'],
   price:['价格已变化，请重新生成建议', 'The cost has changed. Request a new proposal.'],
   undo:['可撤销操作已变化，请重试', 'The action you can undo has changed. Check it and try again.'],
   saveChanged:['本地进度已变化，请重新确认导入', 'Local progress has changed. Review and confirm the import again.'],

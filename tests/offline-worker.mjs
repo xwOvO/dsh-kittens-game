@@ -32,5 +32,17 @@ if (workerData?.offlineFixture) {
     if (bulletinLog) appendFileSync(bulletinLog,'GET\n')
     return Response.json({motdContent:'Offline bulletin fixture'})
   }
+  // Simulate the elapsed wall ticks of a long-lived confirmation without
+  // sleeping in CI. Only test Workers can opt in, never a panel message.
+  if (workerData.promptTicks) {
+    const {Session} = await import('../engine/session.js')
+    const execute = Session.prototype.execute
+    Session.prototype.execute = function(cmd,...args) {
+      if (cmd.op === 'answer' && this.runtime.signals.prompt) {
+        while (this.backlog < workerData.promptTicks) this.tick()
+      }
+      return execute.call(this,cmd,...args)
+    }
+  }
   await import(entry)
 }

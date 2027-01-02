@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { tmpdir } from 'node:os'
+import { runInContext } from 'node:vm'
 import { readSource } from '../engine/source.js'
 import { Session } from '../engine/session.js'
 import { readGoldPrice } from '../host/market.js'
@@ -62,6 +63,31 @@ test('Bonfire filters include newly unlocked buildings in another pane without r
   assert.equal(row('library').filters.available,true)
   fresh('Bonfire')
   assert.equal(row('field').filters.allEnabled,false)
+})
+
+test('research visibility probes agree with full upstream models as filters change', integration, t => {
+  const {s,tick} = game(t,{save:advancedSave()})
+  tick(1)
+  const {g,adapter} = s.runtime
+  const control = t.mock.method(adapter,'control')
+  for (const hidden of [true,false]) {
+    g.science.hideResearched = g.workshop.hideResearched = g.prestige.hideResearched = hidden
+    g.science.policyToggleBlocked = g.science.policyToggleResearched = hidden
+    for (const [tab,types] of [
+      ['Workshop',{upgrades:g.workshop.upgrades}],
+      ['Science',{tech:g.science.techs,policies:g.science.policies,perks:g.prestige.perks}]
+    ]) {
+      control.mock.resetCalls()
+      const items = s.state({tab}).sections.flatMap(section => section.items)
+      const constructed = control.mock.calls.map(c => c.arguments[0])
+      for (const [kind,rows] of Object.entries(types)) {
+        const expected = rows.filter(({name:id}) => adapter.control(kind,{id}).controller.fetchModel({id}).visible)
+        assert.deepEqual(items.filter(i => i.id.startsWith(kind+':')).map(i => i.id),
+          Array.from(expected,entry => kind+':'+entry.name))
+        assert.ok(constructed.filter(k => k === kind).length <= expected.length+1)
+      }
+    }
+  }
 })
 
 test('a delayed job menu click still means All, never an inserted batch or the wrong assignment', integration, t => {
@@ -396,6 +422,95 @@ test('reset and wipe require explicit answers and keep recoverable backups', int
     assert.equal(s.runtime.g.opts.hodl, true)
     assert.equal(game(t, backup).s.runtime.g.resPool.get('catnip').value, 5)
   }
+})
+
+test('a sliced answer preserves tick order, saves and the next prompt across panes', integration, t => {
+  const writes = []
+  const {s,send,tick} = game(t,undefined,() => writes.push(g.ticks))
+  const {g} = s.runtime
+  s.backlogSliceMs = 0 // one complete tick per slice, independent of machine speed
+  g.opts.enableRedshift = true
+  g.ticksBeforeSave = 2
+  const initial = send('wipe').prompt
+  tick(6)
+  assert.equal(s.state().catchingUp,undefined)
+  const second = send('answer',{id:initial.id,accept:true}).prompt
+  assert.ok(second)
+  assert.equal(g.ticks,0)
+  tick(1)
+  const answer = {id:second.id,accept:false}
+  assert.equal(send('answer',answer).catchingUp,6)
+  assert.equal(g.ticks,1)
+  assert.throws(() => send('answer',answer),/补算/)
+  assert.throws(() => send('act',{id:'gather'}),/补算/)
+  assert.throws(() => send('import',{save:advancedSave(),confirmed:true}),/补算/)
+  assert.throws(() => s.propose({id:'gather'}),/补算/)
+  assert.equal(send('view',{view:{pane:'other'}}).catchingUp,6)
+  tick(1)
+  assert.equal(s.backlog,7)
+  s.drainBacklog()
+  assert.deepEqual(writes,[2])
+  const original = g.updateModel.bind(g)
+  t.mock.method(g,'updateModel',() => { original(); g.wipe() },{times:1})
+  s.drainBacklog()
+  assert.equal(s.backlog,5)
+  assert.ok(s.state().prompt)
+  assert.equal(s.state().catchingUp,undefined)
+  s.drainBacklog()
+  assert.equal(s.backlog,5)
+  send('answer',{id:s.state().prompt.id,accept:false})
+  assert.equal(s.backlog,4)
+  s.close()
+  assert.equal(g.ticks,8)
+  assert.deepEqual(writes,[2,8])
+})
+
+test('sliced and synchronous ticks match through redshift, production and autosaves', integration, t => {
+  const run = budget => {
+    const saves = []
+    const {s,tick,send} = game(t,undefined,() => saves.push(g.ticks))
+    const {g} = s.runtime
+    runInContext('Math.random = () => 0.5',s.runtime.ctx)
+    g.opts.enableRedshift = true
+    g.bld.get('field').val = g.bld.get('field').on = 2
+    tick(3)
+    const {prompt} = send('wipe')
+    tick(900)
+    g.time.timestamp = Date.now()-60000
+    s.backlogSliceMs = budget
+    send('answer',{id:prompt.id,accept:false})
+    while (s.catchingUp) s.drainBacklog()
+    assert.equal(g.ticks,903)
+    assert.equal(saves.length,2)
+    assert.ok(g.resPool.get('catnip').value > 0)
+    return [g.calendar.year,g.calendar.season,g.calendar.day,g.resPool.get('catnip').value,g.ticksBeforeSave,saves]
+  }
+  assert.deepEqual(run(0),run(Infinity))
+})
+
+test('paused backlog stops on a failed replacement and resumes on the restored game', integration, t => {
+  let fail = true
+  const {s,send,tick} = game(t,undefined,() => { if (fail) throw new Error('disk') })
+  s.backlogSliceMs = 0
+  const {g} = s.runtime
+  send('pause',{checked:true})
+  const prompt = send('reset').prompt
+  tick(10)
+  assert.throws(() => send('answer',{id:prompt.id,accept:true}),/disk/)
+  assert.equal(s.runtime.g,g)
+  assert.equal(s.state().catchingUp,9)
+  fail = false
+  s.drainBacklog(Infinity)
+  assert.equal(g.isPaused,true)
+  assert.equal(g.ticks,0)
+  assert.equal(s.backlog,0)
+  const wipe = send('wipe').prompt
+  tick(10)
+  const final = send('answer',{id:wipe.id,accept:true}).prompt
+  const restarted = send('answer',{id:final.id,accept:true})
+  assert.equal(s.backlog,0)
+  assert.equal(restarted.catchingUp,undefined)
+  assert.notEqual(s.runtime.g,g)
 })
 
 test('unavailable storage leaves the clock and export running and retries only fresh progress', integration, t => {

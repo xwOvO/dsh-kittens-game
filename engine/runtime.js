@@ -77,7 +77,7 @@ function installPrimitives() {
 
 // Adapt just the pinned Web request at our jQuery boundary. The original
 // timer, fetchBcoinPrice callback, quote cache and save code all run as-is.
-function installMarket(ctx, g, readGold) {
+function installMarket(ctx, g, readGold, signals) {
   const offline = ctx.$.ajax
   const url = 'https://api.coingecko.com/api/v3/simple/price?ids=bitcoin&vs_currencies=usd'
   let pending
@@ -87,6 +87,7 @@ function installMarket(ctx, g, readGold) {
     const cancel = new AbortController()
     const request = readGold(cancel.signal).then(price => {
       if (cancel.signal.aborted || !g.opts.hodl || price == null) return null
+      signals.dirty = true
       return { bitcoin: { usd: price } }
     }).finally(() => {
       if (pending?.cancel === cancel) pending = undefined
@@ -138,12 +139,13 @@ export function boot(source, { save, language = 'zh', startup = true, bulletins,
   for (const file of ['core.js', ...managers, 'game.js']) run(file)
 
   const g = ctx.game = ctx.gamePage = new ctx.com.nuclearunicorn.game.ui.GamePage()
-  const cancelQuote = installMarket(ctx, g, readGold)
+  const cancelQuote = installMarket(ctx, g, readGold, signals)
   // Refresh on the engine's own clock. A failed fetch is unknown, not an
   // empty bulletin, and preserves the previous successful response.
   let bulletinEpoch = 0
   function applyBulletin(bulletin) {
     if (!bulletin) return
+    signals.dirty = true
     const server = g.server
     server.motdTitle = bulletin.title
     server.showMotd = bulletin.show

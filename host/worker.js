@@ -1,4 +1,5 @@
 import { parentPort, workerData } from 'node:worker_threads'
+import { setTimeout as delay } from 'node:timers/promises'
 import { playerError } from '../engine/errors.js'
 import { Session } from '../engine/session.js'
 import { GameError, taskBindings } from '../engine/agent.js'
@@ -11,7 +12,7 @@ import { readGoldPrice } from './market.js'
 const store = storeAt(workerData.dir)
 const shutdown = new AbortController()
 let timer, session, fatal, updates, starting, versionCheck, sourceRoot, cloud, firstTick
-let lastVersionCheck = 0
+let lastVersionCheck = 0, deferredTicks = 0, batch, pump
 const languageDownloads = new Map()
 
 function ensureLanguage(language) {
@@ -42,6 +43,39 @@ function updateNotice() {
 // A paused task stays in the host's watch list, but not in its tool routes.
 function publishBindings() {
   parentPort.postMessage({bindings:taskBindings(session.automation.goals)})
+}
+
+function failTick(error) {
+  clearInterval(timer)
+  fatal = error
+}
+
+function catchUp() {
+  if (pump || fatal || shutdown.signal.aborted || !session?.catchingUp) return
+  pump = setImmediate(() => {
+    pump = undefined
+    try {
+      session.drainBacklog()
+      updates.advance()
+      catchUp()
+    } catch (error) { failTick(error) }
+  })
+}
+
+function tick() {
+  // A batch receipt compares resources just before and after its own clicks.
+  // Keep clock events in order without including passive income in the diff.
+  if (batch) { deferredTicks++; return }
+  try {
+    updates.tick()
+    if (!session.catchingUp) cloud.tick()
+    updateNotice()
+  } catch (error) { failTick(error) }
+  firstTick.resolve()
+  if (!fatal && !session.catchingUp && !cloud.state().busy && session.automation.goals.length) {
+    try { session.automation.observe() }
+    catch { console.warn('Kittens · 检查委托状态失败，请核对本地存档。') }
+  }
 }
 
 async function start(zip, uiLanguage) {
@@ -77,29 +111,18 @@ async function start(zip, uiLanguage) {
     const initial = record ?? {language:uiLanguage === 'en' ? 'en' : 'zh'}
     session = new Session(source, initial, (record, previous) => store.commit(record, previous),
       createBulletins(store,shutdown.signal), signal => readGoldPrice(AbortSignal.any([shutdown.signal, signal])))
+    session.backlogSliceMs = 12
     publishBindings()
     session.automation.connect((event,goal,previous) => {
       if (!shutdown.signal.aborted) parentPort.postMessage({automation:{event,goal,previous}})
+    }, () => {
+      updates.advance()
+      return delay(0)
     })
     cloud = createCloud({session,dir:workerData.dir,signal:shutdown.signal,changed:() => updates.advance()})
     updates = createUpdates(session, cloud)
     firstTick = Promise.withResolvers()
-    timer = setInterval(() => {
-      try {
-        session.tick()
-        cloud.tick()
-        updateNotice()
-        updates.advance()
-      } catch (error) {
-        clearInterval(timer)
-        fatal = error
-      }
-      firstTick.resolve()
-      if (!fatal && !cloud.state().busy && session.automation.goals.length) {
-        try { session.automation.observe() }
-        catch { console.warn('Kittens · 检查委托状态失败，请核对本地存档。') }
-      }
-    }, 1000 / session.runtime.g.ticksPerSecond)
+    timer = setInterval(tick, 1000 / session.runtime.g.ticksPerSecond)
   } catch (error) {
     session?.runtime.dispose()
     session = null
@@ -114,7 +137,9 @@ parentPort.on('message', async ({ seq, op, payload, uiLanguage }) => {
       shutdown.abort()
       if (starting) await starting.catch(() => {})
       clearInterval(timer)
+      clearImmediate(pump)
       firstTick?.resolve()
+      if (batch) await batch
       await Promise.allSettled([...languageDownloads.values(), versionCheck])
       try {
         if (session && !fatal) session.close()
@@ -143,6 +168,15 @@ parentPort.on('message', async ({ seq, op, payload, uiLanguage }) => {
       starting ??= start(undefined,uiLanguage).finally(() => { starting = undefined })
       await starting
     }
+    // A batch owns ordinary writes. Only reads, pause and permission
+    // changes can interleave with its independently committed steps.
+    if (op === 'automation') await firstTick.promise
+    const concurrent = op === 'schedules' || op === 'inspect' ||
+      op === 'automation' && ['cancel','list','get','panelBinding'].includes(payload.command) ||
+      op === 'request' && ['state','view','clicks','pause','stopAutomation'].includes(payload.op)
+    while (batch && !concurrent) await batch
+    shutdown.signal.throwIfAborted()
+    if (fatal) throw fatal
     let value
     switch (op) {
       case 'init': break // start() published the validated bindings before this reply
@@ -155,18 +189,24 @@ parentPort.on('message', async ({ seq, op, payload, uiLanguage }) => {
         }
         break
       case 'automation':
-        // A cold game initializes capacities and offline production on tick 1.
-        await firstTick.promise
-        shutdown.signal.throwIfAborted()
-        if (fatal) throw fatal
         try {
           value = session.automation.request(payload,cloud.state().busy)
+          if (value instanceof Promise) {
+            // Waiters only need the barrier. The initiating RPC owns errors.
+            batch = value.catch(() => {})
+            try { value = await value }
+            finally {
+              batch = undefined
+              while (deferredTicks && !fatal) { deferredTicks--; tick() }
+            }
+          }
         } finally {
           if (['bind','amend','watch'].includes(payload.command)) publishBindings()
           updates.advance()
         }
         break
       case 'request':
+        if (session.catchingUp && ['reviewAutomation','cloud'].includes(payload.op)) throw playerError('catchingUp')
         if (payload.op === 'reviewAutomation') {
           let error
           try { session.automation.review(payload,cloud.state().busy) }
@@ -190,6 +230,7 @@ parentPort.on('message', async ({ seq, op, payload, uiLanguage }) => {
         }
         if (payload.op === 'language' && payload.generation === session.generation && !session.runtime.signals.prompt) {
           await ensureLanguage(payload.language)
+          while (batch) await batch
           shutdown.signal.throwIfAborted()
           if (fatal) throw fatal
         }
@@ -213,5 +254,8 @@ parentPort.on('message', async ({ seq, op, payload, uiLanguage }) => {
       parentPort.postMessage({seq,error:failure.message,english:failure.english,
         downloadFailed:failure.downloadFailed,setup:error.setup})
     }
+  } finally {
+    // Also continue after a failed reset restores the old runtime.
+    catchUp()
   }
 })

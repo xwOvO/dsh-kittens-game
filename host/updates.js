@@ -35,9 +35,24 @@ function changes(prev, next) {
 export function createUpdates(session, cloud) {
   const views = new Map()
   const recent = new Map()
-  let serial = 0, epoch = 0, generation = session.generation
+  let serial = 0, epoch = 0, idleTicks = 0, generation = session.generation
   return {
     advance() { epoch++ },
+    tick() {
+      // A prompt queues time without changing the page. Paused games still
+      // run scheduled events, undo, proposal expiry and Village aliases.
+      const {g,signals,adapter} = session.runtime
+      const idle = signals.prompt || g.isPaused && !g.undoChange && !session.proposal &&
+        !g.timer.scheduledHandlers.length && !adapter.fractured()
+      session.tick()
+      // Refresh time-based labels at least once a second. Writes, cloud
+      // notifications and asynchronous game data bypass this throttle.
+      if (!idle || signals.dirty || ++idleTicks >= g.ticksPerSecond) {
+        signals.dirty = false
+        idleTicks = 0
+        epoch++
+      }
+    },
     request(cmd) {
       let {view = {}} = cmd
       const {after} = cmd
